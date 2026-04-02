@@ -67,6 +67,7 @@
 #include "em_cmd_unassoc_sta_query.h"
 #include "em_cmd_client_assoc_ctrl_req.h"
 #include "em_cmd_beacon_query.h"
+#include "em_cmd_backhaul_steer.h"
 
 extern em_network_topo_t *g_network_topology;
 
@@ -911,7 +912,9 @@ invalid:
     }
     */
 
-    //em_ctrl->io_process(em_bus_event_type_steer_wifi_backhaul, subdoc->buff, json_len);
+    /* The terminating NUL is copied too, the event buffer is parsed as a string. */
+    em_ctrl->io_process(em_bus_event_type_backhaul_steer, subdoc->buff,
+        static_cast<unsigned int>(json_len + 1));
     free(json_buff);
     cJSON_Delete(root);
 
@@ -4086,6 +4089,226 @@ int dm_easy_mesh_ctrl_t::analyze_client_assoc(em_bus_event_t *evt, em_cmd_t *pcm
         tmp = pcmd[num];
         num++;
     }
+
+    return num;
+}
+
+static const unsigned char *radio_bsta_mac(dm_easy_mesh_t *dm, dm_radio_t *radio_obj);
+
+/* 20 MHz global operating class of a channel on a band, 0 if the band does not have the channel. */
+static unsigned int bh_steer_20mhz_op_class(em_freq_band_t band, unsigned int channel)
+{
+    switch (band) {
+        case em_freq_band_24:
+            if ((channel >= 1) && (channel <= 13)) {
+                return 81;
+            }
+            return (channel == 14) ? 82 : 0;
+
+        case em_freq_band_5:
+            if ((channel >= 36) && (channel <= 48)) {
+                return (((channel - 36) % 4) == 0) ? 115 : 0;
+            } else if ((channel >= 52) && (channel <= 64)) {
+                return (((channel - 52) % 4) == 0) ? 118 : 0;
+            } else if ((channel >= 100) && (channel <= 144)) {
+                return (((channel - 100) % 4) == 0) ? 121 : 0;
+            } else if ((channel >= 149) && (channel <= 161)) {
+                return (((channel - 149) % 4) == 0) ? 124 : 0;
+            } else if ((channel >= 165) && (channel <= 177)) {
+                return (((channel - 165) % 4) == 0) ? 125 : 0;
+            }
+            return 0;
+
+        case em_freq_band_6:
+            if (channel == 2) {
+                return 136;
+            }
+            return ((channel >= 1) && (channel <= 233) && (((channel - 1) % 4) == 0)) ? 131 : 0;
+
+        default:
+            return 0;
+    }
+}
+
+int dm_easy_mesh_ctrl_t::analyze_backhaul_steer(em_bus_event_t *evt, em_cmd_t *cmd[])
+{
+    cJSON *obj, *wfa_obj, *net_obj, *dev_list_obj, *dev_obj, *steer_obj, *tmp_obj;
+    int num = 0;
+    unsigned int i;
+    em_subdoc_info_t *subdoc;
+    em_cmd_backhaul_steer_params_t bsteer_param;
+    dm_easy_mesh_t *dm, *tgt_dm = NULL;
+    dm_radio_t *radio;
+    mac_address_t tgt_ruid;
+    em_freq_band_t tgt_band = em_freq_band_unknown;
+    bool bsta_found = false, fallback_found = false;
+    mac_address_t fallback_sta_mac;
+
+    memset(&bsteer_param, 0, sizeof(em_cmd_backhaul_steer_params_t));
+
+    subdoc = &evt->u.subdoc;
+    obj = cJSON_Parse(subdoc->buff);
+    if (obj == NULL) {
+        em_printfout("Failed to parse: %s", subdoc->buff);
+        return 0;
+    }
+
+    /* Layout produced by cmd_steerwifibh():
+     * wfa-dataelements:SteerWiFiBackhaul / Network / DeviceList[0] /
+     * { ID, SteerWiFiBackhaul: { TargetBSS, Channel, TimeOut } } */
+    wfa_obj = cJSON_GetObjectItem(obj, "wfa-dataelements:SteerWiFiBackhaul");
+    net_obj = (wfa_obj != NULL) ? cJSON_GetObjectItem(wfa_obj, "Network") : NULL;
+    dev_list_obj = (net_obj != NULL) ? cJSON_GetObjectItem(net_obj, "DeviceList") : NULL;
+    dev_obj = (cJSON_IsArray(dev_list_obj) == true) ? cJSON_GetArrayItem(dev_list_obj, 0) : NULL;
+    steer_obj = (dev_obj != NULL) ? cJSON_GetObjectItem(dev_obj, "SteerWiFiBackhaul") : NULL;
+    if (steer_obj == NULL) {
+        em_printfout("Failed to get SteerWiFiBackhaul object");
+        cJSON_Delete(obj);
+        return 0;
+    }
+
+    tmp_obj = cJSON_GetObjectItem(dev_obj, "ID");
+    const char *al_mac_str = cJSON_GetStringValue(tmp_obj);
+    if (al_mac_str == NULL) {
+        em_printfout("Device ID is missing or not a string");
+        cJSON_Delete(obj);
+        return 0;
+    }
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *> (al_mac_str), bsteer_param.al_mac);
+
+    tmp_obj = cJSON_GetObjectItem(steer_obj, "TargetBSS");
+    const char *bssid_str = cJSON_GetStringValue(tmp_obj);
+    if (bssid_str == NULL) {
+        em_printfout("TargetBSS is missing or not a string");
+        cJSON_Delete(obj);
+        return 0;
+    }
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *> (bssid_str), bsteer_param.target_bssid);
+
+    /* Channel is optional; it is encoded as a single octet in the 1905 TLV,
+     * so reject out-of-range values instead of silently truncating them. */
+    if ((tmp_obj = cJSON_GetObjectItem(steer_obj, "Channel")) != NULL) {
+        if (!cJSON_IsNumber(tmp_obj) || (cJSON_GetNumberValue(tmp_obj) < 0) ||
+            (cJSON_GetNumberValue(tmp_obj) > 255)) {
+            em_printfout("Channel is not a number in range 0-255");
+            cJSON_Delete(obj);
+            return 0;
+        }
+        bsteer_param.channel = static_cast<unsigned int>(cJSON_GetNumberValue(tmp_obj));
+    }
+
+    if ((tmp_obj = cJSON_GetObjectItem(steer_obj, "TimeOut")) != NULL) {
+        if (!cJSON_IsNumber(tmp_obj) || (cJSON_GetNumberValue(tmp_obj) < 0)) {
+            em_printfout("TimeOut is not a valid number");
+            cJSON_Delete(obj);
+            return 0;
+        }
+        bsteer_param.timeout = static_cast<unsigned int>(cJSON_GetNumberValue(tmp_obj));
+    }
+
+    cJSON_Delete(obj);
+
+    /* Locate the target BSS in the data model to learn the radio it is on;
+     * the 1905 Backhaul Steering Request TLV carries the operating class and
+     * channel of the target BSS, which the TR-181 command does not supply.
+     * The backhaul STA entry of a child carries the BSSID of its parent, it
+     * is not the target BSS. */
+    for (dm = get_first_dm(); dm != NULL; dm = get_next_dm(dm)) {
+        for (i = 0; i < dm->get_num_bss(); i++) {
+            if ((dm->m_bss[i].m_bss_info.vap_mode != em_vap_mode_sta) &&
+                (memcmp(dm->m_bss[i].m_bss_info.bssid.mac, bsteer_param.target_bssid,
+                    sizeof(mac_address_t)) == 0)) {
+                memcpy(tgt_ruid, dm->m_bss[i].m_bss_info.ruid.mac, sizeof(mac_address_t));
+                tgt_dm = dm;
+                break;
+            }
+        }
+        if (tgt_dm != NULL) {
+            break;
+        }
+    }
+    if (tgt_dm != NULL) {
+        radio = tgt_dm->get_radio(tgt_ruid);
+        if (radio == NULL) {
+            em_printfout("Radio of the target BSS not found in the data model");
+            return 0;
+        }
+        tgt_band = radio->get_radio_info()->band;
+
+        for (i = 0; i < tgt_dm->get_num_op_class(); i++) {
+            em_op_class_info_t *op_class_info = tgt_dm->get_op_class_info(i);
+            if ((op_class_info->id.type == em_op_class_type_current) &&
+                (memcmp(op_class_info->id.ruid, tgt_ruid, sizeof(mac_address_t)) == 0)) {
+                if ((bsteer_param.channel == 0) || (bsteer_param.channel == op_class_info->channel)) {
+                    bsteer_param.op_class = op_class_info->op_class;
+                    bsteer_param.channel = op_class_info->channel;
+                }
+                break;
+            }
+        }
+        /* A Channel other than the current one, or given while the current one is
+         * not known yet, goes with its own 20 MHz class. */
+        if ((bsteer_param.op_class == 0) && (bsteer_param.channel != 0)) {
+            bsteer_param.op_class = bh_steer_20mhz_op_class(tgt_band, bsteer_param.channel);
+        }
+        if (bsteer_param.op_class == 0) {
+            em_printfout("No operating class for the target radio and channel %d", bsteer_param.channel);
+            return 0;
+        }
+    } else if (bsteer_param.channel == 0) {
+        em_printfout("TargetBSS not found in the data model and no Channel given");
+        return 0;
+    }
+
+    /* The TR-181 command does not carry the backhaul STA MAC either; pick the
+     * steered device's backhaul STA whose radio operates on the band of the
+     * target BSS, so that steering to a BSS on another band selects the
+     * matching (possibly inactive) backhaul STA interface. A target BSS that
+     * is not in the data model is still requested, the agent reports whether
+     * it can be reached: the backhaul STA is then the first one whose band has
+     * the given channel, with the 20 MHz operating class of that channel. */
+    dm = get_data_model(GLOBAL_NET_ID, bsteer_param.al_mac);
+    if (dm == NULL) {
+        em_printfout("Device not found in the data model");
+        return 0;
+    }
+    for (i = 0; i < dm->get_num_radios(); i++) {
+        const unsigned char *bsta_mac;
+
+        radio = dm->get_radio(i);
+        if ((radio == NULL) || ((bsta_mac = radio_bsta_mac(dm, radio)) == NULL)) {
+            continue;
+        }
+        if (tgt_dm == NULL) {
+            if ((bsteer_param.op_class = bh_steer_20mhz_op_class(radio->get_radio_info()->band,
+                    bsteer_param.channel)) != 0) {
+                memcpy(bsteer_param.sta_mac, bsta_mac, sizeof(mac_address_t));
+                bsta_found = true;
+                break;
+            }
+            continue;
+        }
+        if (radio->get_radio_info()->band == tgt_band) {
+            memcpy(bsteer_param.sta_mac, bsta_mac, sizeof(mac_address_t));
+            bsta_found = true;
+            break;
+        }
+        if (fallback_found == false) {
+            memcpy(fallback_sta_mac, bsta_mac, sizeof(mac_address_t));
+            fallback_found = true;
+        }
+    }
+    if ((bsta_found == false) && (fallback_found == true)) {
+        memcpy(bsteer_param.sta_mac, fallback_sta_mac, sizeof(mac_address_t));
+        bsta_found = true;
+    }
+    if (bsta_found == false) {
+        em_printfout("No backhaul STA known for the device");
+        return 0;
+    }
+
+    cmd[num] = new em_cmd_backhaul_steer_t(bsteer_param);
+    num++;
 
     return num;
 }

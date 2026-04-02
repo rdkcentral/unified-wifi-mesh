@@ -1082,6 +1082,119 @@ void em_ctrl_t::handle_beacon_metrics_query(em_bus_event_t *evt)
     }
 }
 
+void em_ctrl_t::handle_backhaul_steer(em_bus_event_t *evt)
+{
+    em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
+    int num;
+
+    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
+    } else if ((num = m_data_model.analyze_backhaul_steer(evt, pcmd)) <= 0) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_no_change);
+    } else if (m_orch->submit_commands(pcmd, static_cast<unsigned int>(num)) > 0) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_success);
+    } else {
+        m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
+    }
+}
+
+/* Publishes the outcome of a Backhaul Steering Request northbound as the
+ * TR-181 BackhaulChange event, carrying the Backhaul Steering Response TLV
+ * contents and, on failure, the Error Code TLV reason. The rows of the Device
+ * table are not registered on the bus and an event cannot be subscribed on
+ * the table itself, so the event is on the Network object and carries the
+ * DeviceID of the steered device. */
+void em_ctrl_t::handle_bh_steer_result(em_bus_event_t *evt)
+{
+    em_bh_steer_result_t *result = reinterpret_cast<em_bh_steer_result_t *>(evt->u.raw_buff);
+    mac_addr_str_t dev_str, sta_str, bssid_str;
+    const char *reason = NULL;
+
+    if (evt->data_len < sizeof(em_bh_steer_result_t)) {
+        em_printfout("BH steer result event too short");
+        return;
+    }
+
+    // The result ends the command that waits for it.
+    em_t *em = static_cast<em_t *>(hash_map_get_first(m_em_map));
+    while (em != nullptr) {
+        if (em->end_bh_steer_wait(result->sta_mac, result->target_bssid) == true) {
+            break;
+        }
+        em = static_cast<em_t *>(hash_map_get_next(m_em_map, em));
+    }
+
+    dm_easy_mesh_t::macbytes_to_string(result->al_mac, dev_str);
+    dm_easy_mesh_t::macbytes_to_string(result->sta_mac, sta_str);
+    dm_easy_mesh_t::macbytes_to_string(result->target_bssid, bssid_str);
+
+    cJSON *obj = cJSON_CreateObject();
+    if (obj == nullptr) {
+        em_printfout("Failed to allocate JSON object for BackhaulChange");
+        return;
+    }
+
+    cJSON_AddStringToObject(obj, "DeviceID", dev_str);
+    cJSON_AddStringToObject(obj, "MACAddress", sta_str);
+    cJSON_AddStringToObject(obj, "TargetBSSID", bssid_str);
+    cJSON_AddStringToObject(obj, "ResultCode", (result->result_code == 0) ? "Success" : "Failure");
+    if (result->has_error_code) {
+        switch (result->error_reason) {
+            case em_error_code_sta_associated_with_bss:
+                reason = "Associated";
+                break;
+            case em_error_code_sta_not_associated_with_bss:
+                reason = "Not_Associated";
+                break;
+            case em_error_code_client_cap_report_failure:
+                reason = "Capability_Report_Failure";
+                break;
+            case em_error_code_bh_steer_rejected_channel:
+                reason = "Reject_Channel";
+                break;
+            case em_error_code_bh_steer_signal_weak_or_not_found:
+                reason = "Reject_Weak";
+                break;
+            case em_error_code_bh_steer_rejected_by_target_bss:
+                reason = "Reject_Association";
+                break;
+            default:
+                break;
+        }
+    }
+    if (reason != NULL) {
+        cJSON_AddStringToObject(obj, "ReasonCode", reason);
+    }
+
+    char *str = cJSON_Print(obj);
+    cJSON_Delete(obj);
+
+    if (str == nullptr) {
+        em_printfout("Failed to serialize BackhaulChange JSON");
+        return;
+    }
+
+    wifi_bus_desc_t *desc = get_bus_descriptor();
+    if (desc == nullptr) {
+        em_printfout("Bus descriptor is null");
+        free(str);
+        return;
+    }
+
+    raw_data_t raw;
+    memset(&raw, 0, sizeof(raw));
+    raw.data_type = bus_data_type_string;
+    raw.raw_data.bytes = reinterpret_cast<unsigned char *>(str);
+    raw.raw_data_len = static_cast<unsigned int>(strlen(str));
+
+    bus_error_t rc = desc->bus_event_publish_fn(m_data_model.get_bus_hdl(), DEVICE_WIFI_DATAELEMENTS_BACKHAUL_CHANGE, &raw);
+    em_printfout("BackhaulChange %s (rc %d): device=%s sta=%s target=%s result=%s",
+        (rc == bus_error_success) ? "published" : "not published", rc,
+        dev_str, sta_str, bssid_str, (result->result_code == 0) ? "Success" : "Failure");
+
+    free(str);
+}
+
 void em_ctrl_t::handle_dirty_dm()
 {
 	m_data_model.handle_dirty_dm();
@@ -1286,6 +1399,14 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
         case em_bus_event_type_client_assoc_ctrl_req:
            handle_client_assoc(evt);
            break;
+
+        case em_bus_event_type_backhaul_steer:
+            handle_backhaul_steer(evt);
+            break;
+
+        case em_bus_event_type_bh_steer_result:
+            handle_bh_steer_result(evt);
+            break;
 
         default:
             break;
@@ -1960,6 +2081,21 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
             }
             break;
 
+        case em_msg_type_bh_steering_req:
+            break; // outgoing from ctrl, not received
+
+        case em_msg_type_bh_steering_rsp:
+            em = static_cast<em_t *>(hash_map_get_first(m_em_map));
+            while (em != NULL) {
+                if (em->is_al_interface_em() == false &&
+                    memcmp(em->get_data_model()->get_agent_al_interface_mac(),
+                           hdr->src, sizeof(mac_address_t)) == 0) {
+                    break;
+                }
+                em = static_cast<em_t *>(hash_map_get_next(m_em_map, em));
+            }
+            break;
+
         default:
             printf("%s:%d: Frame: 0x%04x not handled in controller\n", __func__, __LINE__, htons(cmdu->type));
             em = NULL;
@@ -2014,6 +2150,9 @@ void em_ctrl_t::start_complete()
         { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_DISASSOCIATION), bus_element_type_event,
             { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
             { bus_data_type_property, false, 0, 0, 0, NULL } },
+        { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_BACKHAUL_CHANGE), bus_element_type_event,
+            { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
+            { bus_data_type_string, false, 0, 0, 0, NULL } },
         { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_NETWORK_SETSSID_CMD), bus_element_type_method,
             { NULL, NULL , NULL, NULL, NULL, tr_181_t::setssid_handler}, slow_speed, ZERO_TABLE,
             { bus_data_type_property, false, 0, 0, 0, NULL } },
