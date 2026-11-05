@@ -1345,11 +1345,16 @@ int em_capability_t::handle_ap_radio_basic_cap(unsigned char *buff, unsigned int
 			op_class_info.op_class = static_cast<unsigned int> (basic_cap_op_class->op_class);
 			op_class_info.id.op_class = op_class_info.op_class;
 			op_class_info.max_tx_power = static_cast<int8_t> (basic_cap_op_class->max_tx_eirp);
-			op_class_info.num_channels = static_cast<unsigned int> (basic_cap_op_class->num);
+			unsigned int num_channels = static_cast<unsigned int> (basic_cap_op_class->num);
+			op_class_info.num_channels = num_channels;
+			if (op_class_info.num_channels > EM_MAX_CHANNELS_IN_LIST) {
+				em_printfout("Truncating channel count %u", op_class_info.num_channels);
+				op_class_info.num_channels = EM_MAX_CHANNELS_IN_LIST;
+			}
 			for (j = 0; j < op_class_info.num_channels; j++) {
 				op_class_info.channels[j] = static_cast<unsigned int> (basic_cap_op_class->channels.channel[j]);
 			}
-			basic_cap_op_class = reinterpret_cast<em_op_class_t *>(reinterpret_cast<unsigned char *> (basic_cap_op_class) + sizeof(em_op_class_t) + op_class_info.num_channels);
+			basic_cap_op_class = reinterpret_cast<em_op_class_t *>(reinterpret_cast<unsigned char *> (basic_cap_op_class) + sizeof(em_op_class_t) + num_channels);
  			op_class_obj = &dm->m_op_class[0];
 			op_class_obj = &dm->m_op_class[0];
 			// now check if the op_class already exists
