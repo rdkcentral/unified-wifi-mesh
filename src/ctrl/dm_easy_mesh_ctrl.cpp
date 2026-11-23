@@ -7266,6 +7266,7 @@ bus_error_t dm_easy_mesh_ctrl_t::device_tget_inner(char *event_name, raw_data_t 
         for (size_t i = 0; i < n; i++) {
             snprintf(tmp[i], sizeof(tmp[i]), "%s", util::mac_to_string(di->link_children[i].if_mac).c_str());
         }
+        memset(val_str, 0, sizeof(val_str));
         dm_ctrl->fill_comma_sep(tmp.data(), n, val_str);
         dm_ctrl->property_append_tail(&property, root, idx, "BackhaulDownMACAddress", val_str);
         if (di->link_has_parent) {
