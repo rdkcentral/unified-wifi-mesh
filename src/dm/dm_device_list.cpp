@@ -390,11 +390,12 @@ bool dm_device_list_t::compare_db(db_client_t& db_client, const dm_device_t& sta
         info.cached_mem = sta.m_device_info.cached_mem;
         info.cpu_load = sta.m_device_info.cpu_load;
         info.cpu_temp = sta.m_device_info.cpu_temp;
-        em_device_info_copy_link(&info, &sta.m_device_info);
         // Runtime-only Ethernet stats are never persisted to the DB; copy them from sta
         // so they do not cause a spurious mismatch and an unnecessary db_update.
         bool same;
         {
+            std::lock_guard<std::mutex> link_lock(em_link_data_mutex());
+            em_device_info_copy_link(&info, &sta.m_device_info);
             std::lock_guard<std::mutex> lock(em_eth_data_mutex());
             info.num_eth_ports = sta.m_device_info.num_eth_ports;
             memcpy(info.eth_ports, sta.m_device_info.eth_ports, sizeof(info.eth_ports));
