@@ -24,6 +24,8 @@
 #include "em_cmd.h"
 #include "dm_easy_mesh.h"
 #include <iomanip>
+#include <memory>
+#include <string>
 
 #ifdef AL_SAP
 #include "al_service_access_point.h"
@@ -22924,8 +22926,6 @@ TEST(dm_easy_mesh_t, UpdateScanResults_negative_Static_NullScanResult)
     });
     std::cout << "Exiting UpdateScanResults_negative_Static_NullScanResult test" << std::endl;
 }
-#include <memory>
-#include <string>
 
 /*
  * dm_easy_mesh_t::print_config(): every count the function loops over is limited to its array capacity.
