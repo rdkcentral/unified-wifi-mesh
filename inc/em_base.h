@@ -231,6 +231,7 @@ static const mac_address_t EM_GLOBAL_MAC_ADDRESS = {0xff, 0xff, 0xff, 0xff, 0xff
 #define EM_MAX_HAUL_TYPES   8
 #define EM_MAX_OPCLASS  64
 #define EM_MAX_AP_MLD   64
+#define EM_MAX_BSTA_AFFILIATES  EM_MAX_BANDS
 #define EM_MAX_ASSOC_STA_MLD   64
 #define EM_MAX_PRE_SET_CHANNELS   6
 
@@ -3278,6 +3279,7 @@ typedef enum {
     em_bus_event_type_client_disassoc_stats,
     em_bus_event_type_backhaul_change,
     em_bus_event_type_ap_mld_update,
+    em_bus_event_type_bsta_mld_update,
     em_bus_event_type_backhaul_steer,
     em_bus_event_type_bh_steer_result,
 
@@ -3484,6 +3486,12 @@ typedef struct {
     unsigned int num_ap_mld;
     em_ap_mld_info_t info[em_haul_type_max];
 } em_bus_event_type_ap_mld_update_params_t;
+
+typedef struct {
+    mac_address_t dev;
+    bool clear;
+    em_bsta_mld_info_t info;
+} em_bus_event_type_bsta_mld_update_params_t;
 
 typedef struct {
     mac_address_t dev;
