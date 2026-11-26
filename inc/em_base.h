@@ -3276,6 +3276,7 @@ typedef enum {
     em_bus_event_type_topo_publish,
     em_bus_event_type_metrics_updated,
     em_bus_event_type_client_disassoc_stats,
+    em_bus_event_type_backhaul_change,
     em_bus_event_type_ap_mld_update,
     em_bus_event_type_backhaul_steer,
     em_bus_event_type_bh_steer_result,
