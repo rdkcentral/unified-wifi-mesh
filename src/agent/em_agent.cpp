@@ -274,6 +274,22 @@ void em_agent_t::handle_ap_mld_update(em_bus_event_t *evt)
     }
 }
 
+void em_agent_t::handle_bsta_mld_update(em_bus_event_t *evt)
+{
+    em_bus_event_type_bsta_mld_update_params_t update;
+
+    if (evt->data_len != sizeof(update)) {
+        em_printfout("Invalid BSTA MLD update length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&update, evt->u.raw_buff, sizeof(update));
+    if (update.clear) {
+        m_data_model.clear_bsta_mld_info();
+    } else {
+        m_data_model.update_bsta_mld_info(&update.info);
+    }
+}
+
 void em_agent_t::handle_m2ctrl_configuration(em_bus_event_t *evt)
 {
     unsigned int num;
@@ -1629,6 +1645,10 @@ void em_agent_t::handle_bus_event(em_bus_event_t *evt)
 
         case em_bus_event_type_ap_mld_update:
             handle_ap_mld_update(evt);
+            break;
+
+        case em_bus_event_type_bsta_mld_update:
+            handle_bsta_mld_update(evt);
             break;
 		
 	case em_bus_event_type_onewifi_private_cb:
