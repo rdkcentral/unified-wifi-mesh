@@ -71,8 +71,17 @@ void em_ctrl_t::handle_dm_commit(em_bus_event_t *evt)
     dm_network_t *net, *pnet;
     dm_network_ssid_t *net_ssid, *pnet_ssid;
 
+    if (evt == NULL) {
+        em_printfout("DM commit: null event\n");
+        return;
+    }
     info = &evt->u.commit;
 
+    size_t net_id_len = strnlen(info->net_id, sizeof(info->net_id));
+    if (net_id_len >= sizeof(new_dm.m_device.m_device_info.id.net_id)) {
+        em_printfout("DM commit: invalid or oversized network ID\n");
+        return;
+    }
     dm_easy_mesh_t::macbytes_to_string(info->mac, mac_str);
     dm = m_data_model.get_data_model(info->net_id, info->mac);
     if (dm == NULL) {
@@ -80,7 +89,8 @@ void em_ctrl_t::handle_dm_commit(em_bus_event_t *evt)
         em_printfout("data model mac: %s and info->net_id : %s\n",mac_str, info->net_id);
         memcpy(new_dm.m_device.m_device_info.id.dev_mac, info->mac, sizeof(mac_addr_t));
         memcpy(new_dm.m_device.m_device_info.intf.mac, info->mac, sizeof(mac_addr_t));
-        strncpy(new_dm.m_device.m_device_info.id.net_id, info->net_id, strlen(info->net_id) + 1);
+        memcpy(new_dm.m_device.m_device_info.id.net_id, info->net_id, net_id_len);
+        new_dm.m_device.m_device_info.id.net_id[net_id_len] = '\0';
         em_printfout("data model dev mac: %s and int.mac: %s\n", util::mac_to_string(new_dm.m_device.m_device_info.id.dev_mac).c_str(),
             util::mac_to_string(new_dm.m_device.m_device_info.intf.mac).c_str());
 
