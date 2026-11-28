@@ -821,6 +821,7 @@ class em_configuration_t {
 	 *
 	 * @param[in] buff Pointer to the buffer containing the topology response data.
 	 * @param[in] len Length of the data in the buffer.
+	 * @param[out] radio_count Number of radios in the AP Operational BSS TLV.
 	 *
 	 * @returns int Status code indicating success or failure.
 	 * @retval 0 on success.
@@ -828,7 +829,7 @@ class em_configuration_t {
 	 *
 	 * @note Ensure the buffer is properly allocated and the length is correct before calling this function.
 	 */
-	int handle_topology_response(unsigned char *buff, unsigned int len);
+	int handle_topology_response(unsigned char *buff, unsigned int len, unsigned int &radio_count);
     
 	/**!
 	 * @brief Handles topology notifications.

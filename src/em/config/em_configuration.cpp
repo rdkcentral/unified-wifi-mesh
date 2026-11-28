@@ -2156,6 +2156,57 @@ em_profile_type_t em_configuration_t::get_peer_profile(const mac_address_t al_ma
     return (profile == em_profile_type_reserved) ? em_profile_type_1 : profile;
 }
 
+static bool is_em_config_topology_sync_pending(const std::vector<em_t *> &radios)
+{
+    // Return true if any pending radio is running the em_config topo_sync operation.
+    return std::any_of(radios.begin(), radios.end(), [](em_t *radio) {
+        // Only radios already waiting for topology sync can identify this sync attempt.
+        if (radio->get_state() != em_state_ctrl_topo_sync_pending) {
+            return false;
+        }
+
+        em_cmd_t *cmd = radio->get_current_cmd();
+        // A null command cannot identify an em_config topology sync.
+        if (cmd == nullptr) {
+            return false;
+        }
+        // Other command types, including sta_assoc, do not require every radio to be pending.
+        if (cmd->get_type() != em_cmd_type_em_config) {
+            return false;
+        }
+        // em_config commands only use the all-radio rule for their topo_sync operation.
+        return cmd->get_orch_op() == dm_orch_type_topo_sync;
+    });
+}
+
+static bool is_topology_response_complete(unsigned int response_radio_count,
+                                          const std::vector<em_t *> &radios,
+                                          bool require_all_radios_pending)
+{
+    // Zero means the AP Operational BSS TLV did not provide a usable radio count.
+    if (response_radio_count == 0) {
+        return false;
+    }
+    // A response with fewer or more radios than the controller tracks is incomplete or stale.
+    if (static_cast<size_t>(response_radio_count) != radios.size()) {
+        return false;
+    }
+
+    // Single-radio refreshes need a full radio-count response, but not every radio pending.
+    if (!require_all_radios_pending) {
+        return true;
+    }
+
+    // An em_config topology sync cannot complete without a registered radio set to check.
+    if (radios.empty()) {
+        return false;
+    }
+    // For em_config topology sync, every registered radio must still be in the pending state.
+    return std::all_of(radios.begin(), radios.end(), [](em_t *radio) {
+        return radio->get_state() == em_state_ctrl_topo_sync_pending;
+    });
+}
+
 void em_configuration_t::set_peer_profile(const mac_address_t al_mac, em_profile_type_t profile)
 {
     if (dm_easy_mesh_t *dm = get_peer_dm(al_mac)) {
@@ -2163,8 +2214,10 @@ void em_configuration_t::set_peer_profile(const mac_address_t al_mac, em_profile
     }
 }
 
-int em_configuration_t::handle_topology_response(unsigned char *buff, unsigned int len)
+int em_configuration_t::handle_topology_response(unsigned char *buff, unsigned int len,
+                                                   unsigned int &radio_count)
 {
+    radio_count = 0;
     em_tlv_t *tlv;
     unsigned int tmp_len;
     int ret = 0;
@@ -2273,6 +2326,7 @@ int em_configuration_t::handle_topology_response(unsigned char *buff, unsigned i
         }
         return rc;
     }
+    radio_count = reinterpret_cast<em_ap_op_bss_t *>(tlv->value)->radios_num;
 
 
     while ((tmp_len >= sizeof(em_tlv_t)) && (tlv->type != em_tlv_type_eom)) {
@@ -6426,10 +6480,9 @@ void em_configuration_t::process_msg(unsigned char *data, unsigned int len)
 			break;
 
         case em_msg_type_topo_resp:
-            // Accept topo_resp if this radio is in topo_sync_pending, OR if any
-            // AL radio for sta_assoc (sta_assoc dispatches only one radio so the response
-            // may land on a different radio than the one that sent the query).
-            get_mgr()->get_all_em_for_al_mac(get_data_model()->get_agent_al_interface_mac(), em_radios);
+            // Resolve the radios from the responding agent. A topology response can
+            // refresh BSS data even when no radio is waiting for a topology sync.
+            get_mgr()->get_all_em_for_al_mac(hdr->src, em_radios);
             any_al_topo_sync_pending = false;
             for (auto *radio : em_radios) {
                 if (radio->get_state() == em_state_ctrl_topo_sync_pending) {
@@ -6437,19 +6490,35 @@ void em_configuration_t::process_msg(unsigned char *data, unsigned int len)
                     break;
                 }
             }
-            if ((get_service_type() == em_service_type_ctrl) &&
-                (get_state() == em_state_ctrl_topo_sync_pending || any_al_topo_sync_pending)) {
-                if (handle_topology_response(data, len) == 0) {
-                    set_state(em_state_ctrl_topo_synchronized);
+            if (get_service_type() == em_service_type_ctrl) {
+                const bool this_radio_topo_sync_pending =
+                    get_state() == em_state_ctrl_topo_sync_pending;
+                const bool topology_sync_pending =
+                    this_radio_topo_sync_pending || any_al_topo_sync_pending;
+                const bool require_all_radios_pending =
+                    is_em_config_topology_sync_pending(em_radios);
+                unsigned int response_radio_count = 0;
+                if (handle_topology_response(data, len, response_radio_count) == 0) {
+                    if (topology_sync_pending &&
+                        !is_topology_response_complete(response_radio_count, em_radios,
+                                                       require_all_radios_pending)) {
+                        em_printfout("Topology response data was processed, but radio count or em_config sync state is incomplete (response=%u radios, controller=%u radios); leaving radios in topo sync pending",
+                            response_radio_count, static_cast<unsigned int>(em_radios.size()));
+                        em_radios.clear();
+                        break;
+                    }
                     static_cast<em_t*>(this)->set_ssid_mismatch(false);
-                    std::vector<em_t *> em_radios;
                     dm_easy_mesh_t *dm = get_data_model();
                     em_printfout("Topology response handled successfully by em radio:%s agent al_mac:%s src_mac:%s",
                         util::mac_to_string(get_radio_interface_mac()).c_str(), util::mac_to_string(dm->get_agent_al_interface_mac()).c_str(),
                         util::mac_to_string(hdr->src).c_str());
-                    get_mgr()->get_all_em_for_al_mac(hdr->src, em_radios);
+                    if (topology_sync_pending) {
+                        set_state(em_state_ctrl_topo_synchronized);
+                    }
                     for (auto &em : em_radios) {
-                        em->set_state(em_state_ctrl_topo_synchronized);
+                        if (em->get_state() == em_state_ctrl_topo_sync_pending) {
+                            em->set_state(em_state_ctrl_topo_synchronized);
+                        }
                         em->set_ssid_mismatch(false);
                         printf("%s:%d em_msg_type_topo_resp handle success, state: %s\n", __func__, __LINE__, em_t::state_2_str(em->get_state()));
                     }
