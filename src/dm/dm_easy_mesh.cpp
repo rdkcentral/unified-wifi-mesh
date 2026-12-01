@@ -2356,16 +2356,33 @@ int dm_easy_mesh_t::name_from_mac_address(const mac_address_t *mac, char *ifname
     return (found == true) ? 0:-1;
 }
 
+webconfig_subdoc_data_t *dm_easy_mesh_t::alloc_wifi_data()
+{
+    if (m_wifi_data == nullptr) {
+        m_wifi_data = static_cast<webconfig_subdoc_data_t*>(calloc(1, sizeof(webconfig_subdoc_data_t)));
+        if (m_wifi_data == nullptr) {
+            em_printfout("Error: Failed to allocate %zu bytes for webconfig data", sizeof(webconfig_subdoc_data_t));
+        }
+    }
+
+    return m_wifi_data;
+}
+
 rdk_wifi_radio_t *dm_easy_mesh_t::get_radio_data(em_interface_t *interface)
 {
 	unsigned int i;
 	rdk_wifi_radio_t *radio;
 
+	if (interface == nullptr) {
+		em_printfout("Error: interface is not initialized");
+		return nullptr;
+	}
+
 	if ( m_wifi_data == nullptr )
-        {
-              printf("%s:%d: m_wifi_data is not initialized \n",__func__,__LINE__);
-              return nullptr;
-        }
+	{
+		em_printfout("Error: m_wifi_data is not initialized");
+		return nullptr;
+	}
 
 	for (i = 0; i < m_wifi_data->u.decoded.num_radios; i++) {
 		radio = &m_wifi_data->u.decoded.radios[i];
@@ -4606,7 +4623,6 @@ int dm_easy_mesh_t::init()
     m_sta_assoc_map = hash_map_create();
     m_sta_dassoc_map = hash_map_create();
     m_ap_mld_map = hash_map_create();
-    m_wifi_data = static_cast<webconfig_subdoc_data_t*> (malloc(sizeof(webconfig_subdoc_data_t)));
     memset(&m_db_cfg_param, 0, sizeof(em_db_cfg_param_t));
 
     // Initialize MLO policy for both fronthaul and backhaul
