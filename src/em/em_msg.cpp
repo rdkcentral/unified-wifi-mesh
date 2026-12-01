@@ -37,13 +37,19 @@ bool em_msg_t::get_tlv(em_tlv_t *itlv)
     unsigned int len;
 
     tlv = reinterpret_cast<em_tlv_t *> (m_buff); len = m_len;
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    while ((len >= sizeof(em_tlv_t)) && (tlv->type != em_tlv_type_eom)) {
+        uint16_t tlv_len = htons(tlv->len);
+        if (len < sizeof(em_tlv_t) + tlv_len) {
+            em_printfout("get_tlv: Truncated TLV 0x%02x: remaining len=%u, required=%zu",
+                tlv->type, len, sizeof(em_tlv_t) + tlv_len);
+            return false;
+        }
         if (tlv->type == itlv->type) {
-            memcpy(itlv->value, tlv->value, htons(tlv->len));
+            memcpy(itlv->value, tlv->value, tlv_len);
             return true;
         }
-        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + htons(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + tlv_len);
     }
 
     return false;
@@ -56,14 +62,25 @@ bool em_msg_t::get_client_mac_info(mac_address_t *mac)
     em_client_info_t *cltinfo;
 
     tlv = reinterpret_cast<em_tlv_t *> (m_buff); len = m_len;
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    while ((len >= sizeof(em_tlv_t)) && (tlv->type != em_tlv_type_eom)) {
+        uint16_t tlv_len = htons(tlv->len);
+        if (len < sizeof(em_tlv_t) + tlv_len) {
+            em_printfout("get_client_mac_info: Truncated TLV 0x%02x: remaining len=%u, required=%zu",
+                tlv->type, len, sizeof(em_tlv_t) + tlv_len);
+            return false;
+        }
         if (tlv->type == em_tlv_type_client_info) {
+            if (tlv_len < sizeof(em_client_info_t)) {
+                em_printfout("get_client_mac_info: Client Info TLV too small: tlv_len=%u, required=%zu",
+                    tlv_len, sizeof(em_client_info_t));
+                return false;
+            }
             cltinfo = reinterpret_cast<em_client_info_t *> (tlv->value);
             memcpy(mac, &cltinfo->client_mac_addr, sizeof(mac_address_t));
             return true;
         }
-        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + htons(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + tlv_len);
     }
     return false;
 }
@@ -249,23 +266,49 @@ bool em_msg_t::get_bss_id(mac_address_t *mac)
     unsigned int len;
 
     tlv = reinterpret_cast<em_tlv_t *> (m_buff); len = m_len;
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    while ((len >= sizeof(em_tlv_t)) && (tlv->type != em_tlv_type_eom)) {
+        uint16_t tlv_len = htons(tlv->len);
+        if (len < sizeof(em_tlv_t) + tlv_len) {
+            em_printfout("get_bss_id: Truncated TLV 0x%02x: remaining len=%u, required=%zu",
+                tlv->type, len, sizeof(em_tlv_t) + tlv_len);
+            return false;
+        }
         if (tlv->type == em_tlv_type_client_info) {
+            if (tlv_len < sizeof(mac_address_t)) {
+                em_printfout("get_bss_id: Client Info TLV too small: tlv_len=%u, required=%zu",
+                    tlv_len, sizeof(mac_address_t));
+                return false;
+            }
             memcpy(mac, tlv->value, sizeof(mac_address_t));
             return true;
         } else if (tlv->type == em_tlv_type_client_assoc_event) {
+            if (tlv_len < 2 * sizeof(mac_address_t)) {
+                em_printfout("get_bss_id: Client Assoc Event TLV too small: tlv_len=%u, required=%zu",
+                    tlv_len, 2 * sizeof(mac_address_t));
+                return false;
+            }
             memcpy(mac, tlv->value + sizeof(mac_address_t), sizeof(mac_address_t));
             return true;
         } else if (tlv->type == em_tlv_type_ap_metrics) {
+            if (tlv_len < sizeof(mac_address_t)) {
+                em_printfout("get_bss_id: AP Metrics TLV too small: tlv_len=%u, required=%zu",
+                    tlv_len, sizeof(mac_address_t));
+                return false;
+            }
             memcpy(mac, tlv->value, sizeof(mac_address_t));
             return true;
         } else if (tlv->type == em_tlv_type_bssid) {
+            if (tlv_len < sizeof(mac_address_t)) {
+                em_printfout("get_bss_id: BSSID TLV too small: tlv_len=%u, required=%zu",
+                    tlv_len, sizeof(mac_address_t));
+                return false;
+            }
             memcpy(mac, tlv->value, sizeof(mac_address_t));
             return true;
         }
 
-        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + htons(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + tlv_len);
     }
 
     return false;
@@ -372,13 +415,24 @@ bool em_msg_t::get_freq_band(em_freq_band_t *band)
     unsigned int len;
 
     tlv = reinterpret_cast<em_tlv_t *> (m_buff); len = m_len;
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    while ((len >= sizeof(em_tlv_t)) && (tlv->type != em_tlv_type_eom)) {
+        uint16_t tlv_len = htons(tlv->len);
+        if (len < sizeof(em_tlv_t) + tlv_len) {
+            em_printfout("get_freq_band: Truncated TLV 0x%02x: remaining len=%u, required=%zu",
+                tlv->type, len, sizeof(em_tlv_t) + tlv_len);
+            return false;
+        }
         if ((tlv->type == em_tlv_type_supported_freq_band) || (tlv->type == em_tlv_type_autoconf_freq_band)) {
+            if (tlv_len < sizeof(unsigned char)) {
+                em_printfout("get_freq_band: Freq Band TLV 0x%02x too small: tlv_len=%u, required=%zu",
+                    tlv->type, tlv_len, sizeof(unsigned char));
+                return false;
+            }
             memcpy(reinterpret_cast<unsigned char *> (band), tlv->value, sizeof(unsigned char));
             return true;
         }
-        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + htons(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + tlv_len);
     }
 
     return false;
@@ -417,12 +471,18 @@ em_tlv_t *em_msg_t::get_tlv(em_tlv_type_t type)
     unsigned int len;
 
     tlv = reinterpret_cast<em_tlv_t *> (m_buff); len = m_len;
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    while ((len >= sizeof(em_tlv_t)) && (tlv->type != em_tlv_type_eom)) {
+        uint16_t tlv_len = htons(tlv->len);
+        if (len < sizeof(em_tlv_t) + tlv_len) {
+            em_printfout("get_tlv(type=0x%02x): Truncated TLV 0x%02x: remaining len=%u, required=%zu",
+                type, tlv->type, len, sizeof(em_tlv_t) + tlv_len);
+            return NULL;
+        }
         if (tlv->type == type) {
             return tlv; 
         }
-        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + ntohs(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + ntohs(tlv->len));
+        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + tlv_len);
     }
 
     return NULL;
@@ -437,12 +497,18 @@ em_tlv_t *em_msg_t::get_tlv(em_tlv_t* tlvs_buff, unsigned int buff_len, em_tlv_t
     em_tlv_t    *tlv = tlvs_buff;
     unsigned int len = buff_len;
 
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    while ((len >= sizeof(em_tlv_t)) && (tlv->type != em_tlv_type_eom)) {
+        uint16_t tlv_len = htons(tlv->len);
+        if (len < sizeof(em_tlv_t) + tlv_len) {
+            em_printfout("get_tlv(buff, type=0x%02x): Truncated TLV 0x%02x: remaining len=%u, required=%zu",
+                type, tlv->type, len, sizeof(em_tlv_t) + tlv_len);
+            return NULL;
+        }
         if (tlv->type == type) {
             return tlv; 
         }
-        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + ntohs(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + ntohs(tlv->len));
+        len -= static_cast<unsigned int> (sizeof(em_tlv_t) + tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + tlv_len);
     }
 
     return NULL;
