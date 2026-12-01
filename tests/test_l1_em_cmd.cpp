@@ -4144,17 +4144,18 @@ TEST(em_cmd_t, get_radio_out_of_range_index_returns_nullptr)
  * **Test Procedure:**@n
  * | Variation / Step | Description                                                           | Test Data                                                                                                                                                                                                     | Expected Result                               | Notes       |
  * | :--------------: | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ----------- |
- * | 01               | Invoke get_radio_data with a valid interface matching an allocated radio entry | cmd.m_data_model.m_wifi_data allocated with num_radios=1, radios[0].name="Interface1"; iface.name="Interface1", iface.mac=AA,BB,CC,DD,EE,1A, iface.media=em_media_type_ieee80211n_5 | Returned pointer should be non-null (radio pointer != nullptr) | Should Pass |
+ * | 01               | Invoke get_radio_data with a valid interface matching an allocated radio entry | cmd.m_data_model wifi data allocated via alloc_wifi_data() with num_radios=1, radios[0].name="Interface1"; iface.name="Interface1", iface.mac=AA,BB,CC,DD,EE,1A, iface.media=em_media_type_ieee80211n_5 | Returned pointer should be non-null (radio pointer != nullptr) | Should Pass |
  */
 TEST(em_cmd_t, get_radio_data_valid_match)
 {
     std::cout << "Entering get_radio_data_valid_match test" << std::endl;
     em_cmd_t cmd{};
-    cmd.m_data_model.m_wifi_data = static_cast<webconfig_subdoc_data_t*>(calloc(1, sizeof(webconfig_subdoc_data_t)));
-    ASSERT_NE(cmd.m_data_model.m_wifi_data, nullptr);
-    cmd.m_data_model.m_wifi_data->u.decoded.num_radios = 1;
-    strncpy(cmd.m_data_model.m_wifi_data->u.decoded.radios[0].name,
-            "Interface1", sizeof(cmd.m_data_model.m_wifi_data->u.decoded.radios[0].name) - 1);
+    cmd.m_data_model.alloc_wifi_data();
+    webconfig_subdoc_data_t *wifi_data = cmd.m_data_model.get_wifi_data();
+    ASSERT_NE(wifi_data, nullptr);
+    wifi_data->u.decoded.num_radios = 1;
+    strncpy(wifi_data->u.decoded.radios[0].name,
+            "Interface1", sizeof(wifi_data->u.decoded.radios[0].name) - 1);
     em_interface_t iface{};
     strncpy(iface.name, "Interface1", sizeof(iface.name) - 1);
     uint8_t sample_mac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x1A};
@@ -4164,8 +4165,6 @@ TEST(em_cmd_t, get_radio_data_valid_match)
     rdk_wifi_radio_t *radio = cmd.m_data_model.get_radio_data(&iface);
     EXPECT_NE(radio, nullptr);
     std::cout << "Returned radio pointer: " << radio << std::endl;
-    free(cmd.m_data_model.m_wifi_data);
-    cmd.m_data_model.m_wifi_data = nullptr;
     std::cout << "Exiting get_radio_data_valid_match test" << std::endl;
 }
 /**
@@ -4184,17 +4183,15 @@ TEST(em_cmd_t, get_radio_data_valid_match)
  * **Test Procedure:**
  * | Variation / Step | Description | Test Data | Expected Result | Notes |
  * | :----: | --------- | ---------- |-------------- | ----- |
- * | 01 | Initialize em_cmd_t object, allocate memory for wifi data, and invoke get_radio_data with a null interface pointer | input: interface = nullptr, m_wifi_data allocated = calloc(1, sizeof(webconfig_subdoc_data_t)); output: get_radio_data return value expected = nullptr | get_radio_data returns nullptr, and EXPECT_EQ verifies the returned value is nullptr | Should Pass |
+ * | 01 | Initialize em_cmd_t object, allocate memory for wifi data, and invoke get_radio_data with a null interface pointer | input: interface = nullptr, wifi data allocated = alloc_wifi_data(); output: get_radio_data return value expected = nullptr | get_radio_data returns nullptr, and EXPECT_EQ verifies the returned value is nullptr | Should Pass |
  */
 TEST(em_cmd_t, get_radio_data_null_interface_crashes)
 {
     std::cout << "Entering get_radio_data_null_interface_crashes test" << std::endl;
     em_cmd_t cmd{};
-    cmd.m_data_model.m_wifi_data = static_cast<webconfig_subdoc_data_t*>(calloc(1, sizeof(webconfig_subdoc_data_t)));
+    cmd.m_data_model.alloc_wifi_data();
     rdk_wifi_radio_t *ptr = cmd.m_data_model.get_radio_data(nullptr);
 	EXPECT_EQ(ptr, nullptr);
-    free(cmd.m_data_model.m_wifi_data);
-    cmd.m_data_model.m_wifi_data = nullptr;
     std::cout << "Exiting get_radio_data_null_interface_crashes test" << std::endl;
 }
 /**
@@ -4215,19 +4212,18 @@ TEST(em_cmd_t, get_radio_data_null_interface_crashes)
  * **Test Procedure:**
  * | Variation / Step | Description                                                                 | Test Data                                                                                                                           | Expected Result                                     | Notes           |
  * | :--------------: | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | --------------- |
- * | 01               | Initialize command object and allocate wifi_data structure                  | cmd.m_data_model.m_wifi_data = calloc(1, sizeof(webconfig_subdoc_data_t))                                                             | Memory allocation successful (not nullptr)          | Should be successful |
- * | 02               | Set num_radios field to 0 in the wifi_data structure                        | cmd.m_data_model.m_wifi_data->u.decoded.num_radios = 0                                                                               | num_radios is set to 0                               | Should be successful |
+ * | 01               | Initialize command object and allocate wifi_data structure                  | cmd.m_data_model.alloc_wifi_data()                                                                                                   | Memory allocation successful (not nullptr)          | Should be successful |
+ * | 02               | Set num_radios field to 0 in the wifi_data structure                        | cmd.m_data_model.get_wifi_data()->u.decoded.num_radios = 0                                                                           | num_radios is set to 0                               | Should be successful |
  * | 03               | Initialize interface with valid name, MAC and media type                    | iface.name = "Interface1", iface.mac = {0xAA,0xBB,0xCC,0xDD,0xEE,0x1A}, iface.media = em_media_type_ieee80211n_5                    | Interface is properly initialized                  | Should be successful |
  * | 04               | Call get_radio_data API with the initialized interface                      | Input: iface, Output: radio pointer                                                                                                  | Returns nullptr                                    | Should Pass     |
- * | 05               | Free the allocated wifi_data memory                                         | free(cmd.m_data_model.m_wifi_data)                                                                                                   | Memory is successfully freed                       | Should be successful |
+ * | 05               | Wifi data is freed automatically when the command object is destroyed       | em_cmd_t destructor calls deinit()                                                                                                   | No manual free needed                              | Should be successful |
  */
 TEST(em_cmd_t, get_radio_data_no_radios_returns_null)
 {
     std::cout << "Entering get_radio_data_no_radios_returns_null test" << std::endl;
     em_cmd_t cmd{};
-    cmd.m_data_model.m_wifi_data = static_cast<webconfig_subdoc_data_t*>(calloc(1, sizeof(webconfig_subdoc_data_t)));
-    ASSERT_NE(cmd.m_data_model.m_wifi_data, nullptr);
-    cmd.m_data_model.m_wifi_data->u.decoded.num_radios = 0;
+    ASSERT_NE(cmd.m_data_model.alloc_wifi_data(), nullptr);
+    cmd.m_data_model.get_wifi_data()->u.decoded.num_radios = 0;
     em_interface_t iface{};
     strncpy(iface.name, "Interface1", sizeof(iface.name) - 1);
     uint8_t sample_mac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x1A};
@@ -4235,8 +4231,6 @@ TEST(em_cmd_t, get_radio_data_no_radios_returns_null)
     iface.media = em_media_type_ieee80211n_5;
     rdk_wifi_radio_t *radio = cmd.m_data_model.get_radio_data(&iface);
     EXPECT_EQ(radio, nullptr);
-    free(cmd.m_data_model.m_wifi_data);
-    cmd.m_data_model.m_wifi_data = nullptr;
     std::cout << "Exiting get_radio_data_no_radios_returns_null test" << std::endl;
 }
 /**
