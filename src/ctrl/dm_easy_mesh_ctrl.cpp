@@ -5261,7 +5261,7 @@ int dm_easy_mesh_ctrl_t::set_device_list(cJSON *dev_list_obj)
 
 int dm_easy_mesh_ctrl_t::reset_config()
 {
-    
+    m_fwdnld_inventory.clear();
     dm_network_list_t::delete_list();
     dm_device_list_t::delete_list();
     dm_radio_list_t::delete_list();
@@ -5816,6 +5816,79 @@ dm_easy_mesh_t  *dm_easy_mesh_ctrl_t::get_data_model(const char *net_id, const u
     } else {
         return m_data_model_list.get_data_model(net_id, al_mac);
     }
+}
+
+dm_easy_mesh_t *dm_easy_mesh_ctrl_t::get_fwdnld_remote_model(const unsigned char *al_mac)
+{
+    if (!em_fwdnld_inventory_t::valid_mac(al_mac)) {
+        return nullptr;
+    }
+    auto *dm = get_data_model(GLOBAL_NET_ID, al_mac);
+    if (!dm || dm->is_controller() || dm->get_colocated() ||
+        memcmp(dm->get_agent_al_interface_mac(), al_mac, sizeof(mac_address_t)) != 0) {
+        return nullptr;
+    }
+    return dm;
+}
+
+void dm_easy_mesh_ctrl_t::update_fwdnld_inventory(const em_bus_event_type_m2_tx_params_t &update)
+{
+    if (update.firmware_identity_status == em_fwdnld_identity_not_observed) {
+        return;
+    }
+    auto *dm = get_fwdnld_remote_model(update.al);
+    if (!dm || !em_fwdnld_inventory_t::valid_mac(update.radio)) {
+        em_printfout("FW_INVENTORY: agent=%s ignored (invalid MAC, unknown or local device)",
+            util::mac_to_string(update.al).c_str());
+        return;
+    }
+
+    em_fwdnld_inventory_snapshot_t snapshot{};
+    const auto result = m_fwdnld_inventory.observe(update.al, dm->get_id(), update.radio,
+        update.firmware_identity_status, update.firmware_identity, snapshot);
+    using result_t = em_fwdnld_inventory_update_t;
+    if (result == result_t::ignored || result == result_t::full || result == result_t::no_memory) {
+        const char *reason = result == result_t::full ? "capacity" :
+            (result == result_t::no_memory ? "allocation failure" : "invalid model instance");
+        em_printfout("FW_INVENTORY: agent=%s ignored (%s)",
+            util::mac_to_string(update.al).c_str(), reason);
+        return;
+    }
+    em_printfout("FW_INVENTORY: agent=%s radio=%s state=%s inventory=%s",
+        util::mac_to_string(update.al).c_str(), util::mac_to_string(update.radio).c_str(),
+        em_fwdnld_inventory_t::state_name(snapshot.state),
+        result == result_t::updated ? "updated" : "unchanged");
+}
+
+em_fwdnld_inventory_snapshot_t dm_easy_mesh_ctrl_t::get_fwdnld_inventory(const unsigned char *al_mac)
+{
+    const auto *dm = get_fwdnld_remote_model(al_mac);
+    return dm ? m_fwdnld_inventory.snapshot(al_mac, dm->get_id()) : em_fwdnld_inventory_snapshot_t{};
+}
+
+void dm_easy_mesh_ctrl_t::remove_device(const char *key)
+{
+    // DeviceList supplies its existing network@MAC@media key. Reuse its lookup
+    // before removing the model; never keep an owning or borrowed model pointer.
+    const auto *dev = m_data_model_list.get_device(key);
+    if (dev && strcmp(dev->m_device_info.id.net_id, GLOBAL_NET_ID) == 0) {
+        m_fwdnld_inventory.erase(dev->m_device_info.intf.mac);
+    }
+    m_data_model_list.remove_device(key);
+}
+
+void dm_easy_mesh_ctrl_t::delete_data_model(const char *net_id, const unsigned char *al_mac)
+{
+    if (strcmp(net_id, GLOBAL_NET_ID) == 0) {
+        m_fwdnld_inventory.erase(al_mac);
+    }
+    m_data_model_list.delete_data_model(net_id, al_mac);
+}
+
+void dm_easy_mesh_ctrl_t::delete_all_data_models()
+{
+    m_fwdnld_inventory.clear();
+    m_data_model_list.delete_all_data_models();
 }
 
 void dm_easy_mesh_ctrl_t::init_tables()
@@ -11248,6 +11321,7 @@ int dm_easy_mesh_ctrl_t::init(const char *data_model_path, em_mgr_t *mgr, db_cli
 {
     int rc;
 
+    m_fwdnld_inventory.clear();
     m_data_model_list.init(mgr, get_dev_interface());
 
     m_db_client_type = db_type;

@@ -36,6 +36,7 @@
 #include "dm_easy_mesh_list.h"
 #include "em_network_topo.h"
 #include "dm_easy_mesh.h"
+#include "em_fwdnld_inventory.h"
 
 class em_cmd_t;
 class dm_easy_mesh_t;
@@ -224,6 +225,10 @@ private:
 
     dm_easy_mesh_list_t	m_data_model_list;
 	em_network_topo_t   *m_topology;
+
+    // Runtime only; controller event thread, never the radio or RBUS threads.
+    em_fwdnld_inventory_registry_t m_fwdnld_inventory{};
+    dm_easy_mesh_t *get_fwdnld_remote_model(const unsigned char *al_mac);
 
 	/**!
 	 * @brief Sets the device list.
@@ -1181,6 +1186,10 @@ public:
 	 * data model in the system.
 	 */
 	dm_easy_mesh_t	*get_data_model(const char *net_id, const unsigned char *al_mac);   
+
+        // Controller event thread only. Return an owned snapshot for US-05.
+        void update_fwdnld_inventory(const em_bus_event_type_m2_tx_params_t &update);
+        em_fwdnld_inventory_snapshot_t get_fwdnld_inventory(const unsigned char *al_mac);
     
 	/**!
 	 * @brief Creates a data model for the EasyMesh network.
@@ -1354,7 +1363,7 @@ public:
 	 *
 	 * @note Ensure that the key provided is valid and exists in the data model list to avoid unexpected behavior.
 	 */
-	void remove_device(const char *key) { m_data_model_list.remove_device(key); }
+	void remove_device(const char *key);
     
 	/**!
 	 * @brief Adds a device to the data model list.
@@ -1930,7 +1939,7 @@ public:
 	 *
 	 * @note Ensure that the identifiers provided are valid and exist in the data model list.
 	 */
-	void delete_data_model(const char *net_id, const unsigned char *al_mac) { m_data_model_list.delete_data_model(net_id, al_mac); }
+	void delete_data_model(const char *net_id, const unsigned char *al_mac);
     
 	/**!
 	 * @brief Deletes all data models from the list.
@@ -1941,7 +1950,7 @@ public:
 	 * @note Ensure that any necessary data is backed up before calling this function,
 	 * as it will permanently remove all data models.
 	 */
-	void delete_all_data_models() { m_data_model_list.delete_all_data_models(); }
+	void delete_all_data_models();
     
 	/**!
 	 * @brief Debugs the probe for the data model list.

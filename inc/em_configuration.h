@@ -23,6 +23,24 @@
 #include "em_crypto.h"
 #include "dm_easy_mesh.h"
 #include "ec_manager.h"
+#include "em_fwdnld_input.h"
+
+// Provisional Comcast protocol OUI allocation. Confirm with the OUI owner.
+constexpr uint16_t EM_FWDNLD_SERVICE_REQUEST_SUBTYPE = 0xf102;
+constexpr uint16_t EM_FWDNLD_SERVICE_RESPONSE_SUBTYPE = 0xf103;
+constexpr uint8_t EM_FWDNLD_SERVICE_VERSION = 2;
+constexpr size_t EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE = 22;
+constexpr size_t EM_FWDNLD_SERVICE_RESPONSE_VALUE_SIZE = 23;
+constexpr size_t EM_FWDNLD_SERVICE_RESPONSE_FRAME_SIZE = 51;
+constexpr size_t EM_FWDNLD_SERVICE_MAX_FRAME_SIZE = 51 + EM_FWDNLD_VERSION_MAX_LEN;
+
+enum class em_fwdnld_encode_result_t {
+    success, invalid_input, insufficient_capacity
+};
+
+enum class em_fwdnld_send_result_t {
+    sent, invalid_input, transport_unavailable, transport_failed
+};
 
 class em_cmd_t;
 class em_mgr_t;
@@ -242,7 +260,10 @@ class em_configuration_t {
 	 * enclosing TLV header, i.e. three bytes fewer than that for the value written here.
 	 */
 	int create_airties_device_info_tlv(unsigned char *buff, size_t buff_sz);
-    
+
+        /** Decode a firmware vendor TLV into a temporary M1-local record. */
+        bool handle_fwdnld_device_info_tlv(const unsigned char *buff, unsigned int len, em_fwdnld_device_info_t &info);
+
 	/**!
 	 * @brief Creates a client association event TLV.
 	 *
@@ -1036,6 +1057,14 @@ class em_configuration_t {
 	 */
 	int handle_airties_device_info_tlv(unsigned char *buff, unsigned int len);
 
+        /** Encode the optional firmware vendor TLV value from an owned identity snapshot. */
+        size_t create_fwdnld_device_info_tlv(const em_fwdnld_identity_t &identity, unsigned char *buff, size_t buff_sz);
+
+        em_fwdnld_send_result_t send_fwdnld_service_msg(
+            const em_fwdnld_al_mac_t &peer, const em_fwdnld_transaction_id_t &transaction,
+            uint16_t message_id, std::string_view target_version,
+            em_fwdnld_service_status_t status, bool response);
+
 	/**!
 	 * @brief Handles the vendor specific TLVs.
 	 *
@@ -1060,7 +1089,7 @@ class em_configuration_t {
 	 *
 	 * @returns The length of the created M1 message.
 	 */
-	unsigned short create_m1_msg(unsigned char *buff);
+	unsigned short create_m1_msg(unsigned char *buff, const em_fwdnld_identity_t *identity = nullptr);
     
 	/**!
 	 * @brief Creates an M2 message based on the provided buffer and haul type.
@@ -1750,7 +1779,40 @@ public:
 	* @note Ensure that the system is initialized before calling this function.
 	*/
 	int send_topology_query_msg();
-    
+
+    /** Build an unfragmented IEEE 1905 vendor CMDU. Caller supplies the AL identities
+     * and message ID; buffer and encoded_size are unchanged on failure.
+     */
+    static em_fwdnld_encode_result_t create_fwdnld_service_request_msg(
+        const em_fwdnld_al_mac_t &source, const em_fwdnld_al_mac_t &destination,
+        const em_fwdnld_transaction_id_t &transaction, uint16_t message_id,
+        std::string_view target_version, unsigned char *buff, size_t buff_sz,
+        size_t &encoded_size) noexcept;
+
+    static em_fwdnld_encode_result_t create_fwdnld_service_response_msg(
+        const em_fwdnld_al_mac_t &source, const em_fwdnld_al_mac_t &destination,
+        const em_fwdnld_transaction_id_t &transaction, uint16_t message_id,
+        em_fwdnld_service_status_t status, unsigned char *buff, size_t buff_sz,
+        size_t &encoded_size) noexcept;
+
+    // Distinguish unrelated vendor traffic from malformed firmware messages.
+    // Output remains unchanged unless a valid service message is decoded.
+    static em_fwdnld_service_kind_t decode_fwdnld_service_msg(
+        const unsigned char *buff, size_t len, em_fwdnld_service_message_t &output) noexcept;
+
+    /** Negotiate firmware service using the existing Controller AL node and send_frame().
+     * Successful submission does not imply Agent acknowledgement or firmware completion.
+     */
+    em_fwdnld_send_result_t send_fwdnld_service_request_msg(
+        const em_fwdnld_al_mac_t &agent,
+        const em_fwdnld_transaction_id_t &transaction, uint16_t message_id,
+        std::string_view target_version);
+
+    em_fwdnld_send_result_t send_fwdnld_service_response_msg(
+        const em_fwdnld_al_mac_t &controller,
+        const em_fwdnld_transaction_id_t &transaction, uint16_t message_id,
+        em_fwdnld_service_status_t status);
+
 	/**!
 	 * @brief Sends an auto-configuration renewal message.
 	 *

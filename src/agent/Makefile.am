@@ -53,6 +53,7 @@ onewifi_em_agent_SOURCES =  \
      $(top_srcdir)/src/em/em_sm.cpp \
      $(top_srcdir)/src/em/em_net_node.cpp \
      $(top_srcdir)/src/em/config/em_configuration.cpp \
+     $(top_srcdir)/src/em/config/em_fwdnld_device_info.cpp \
      $(top_srcdir)/src/em/prov/em_provisioning.cpp \
      $(top_srcdir)/src/em/prov/easyconnect/ec_configurator.cpp \
      $(top_srcdir)/src/em/prov/easyconnect/ec_crypto.cpp \

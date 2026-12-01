@@ -52,6 +52,7 @@ onewifi_em_ctrl_SOURCES =  \
      $(top_srcdir)/src/em/em_sm.cpp \
      $(top_srcdir)/src/em/em_net_node.cpp \
      $(top_srcdir)/src/em/config/em_configuration.cpp \
+     $(top_srcdir)/src/em/config/em_fwdnld_device_info.cpp \
      $(top_srcdir)/src/em/prov/easyconnect/ec_configurator.cpp \
      $(top_srcdir)/src/em/prov/easyconnect/ec_crypto.cpp \
      $(top_srcdir)/src/em/prov/easyconnect/ec_ctrl_configurator.cpp \
@@ -113,6 +114,7 @@ onewifi_em_ctrl_SOURCES =  \
      $(top_srcdir)/src/ctrl/tr_181/wfa_data_model/tr_181.cpp \
      $(top_srcdir)/src/ctrl/tr_181/wfa_data_model/tr_181_method.cpp \
      $(top_srcdir)/src/ctrl/tr_181/wfa_data_model/tr_181_helper.cpp\
+     $(top_srcdir)/src/ctrl/tr_181/wfa_data_model/em_fwdnld_input.cpp \
      $(top_srcdir)/src/db/db_client.cpp \
      $(top_srcdir)/src/db/db_client_local.cpp \
      $(top_srcdir)/src/db/db_client_cloud.cpp \
@@ -152,6 +154,8 @@ onewifi_em_ctrl_SOURCES =  \
      $(top_srcdir)/src/dm/dm_scan_result_list.cpp \
      $(top_srcdir)/src/orch/em_orch.cpp  \
      $(top_srcdir)/src/orch/em_orch_ctrl.cpp \
+     $(top_srcdir)/src/orch/em_orch_fwdnld.cpp \
+     $(top_srcdir)/src/orch/em_orch_fwdnld_selector.cpp \
      $(top_srcdir)/src/util_crypto/aes_siv.c \
      $(top_srcdir)/src/utils/util.cpp \
      $(top_srcdir)/src/utils/timer.cpp
@@ -236,6 +240,7 @@ onewifi_em_ctrl_test_SOURCES = $(onewifi_em_ctrl_SOURCES) \
 	$(top_srcdir)/tests/test_l1_em_cmd_sta_disassoc.cpp \
 	$(top_srcdir)/tests/test_l1_em_net_node.cpp \
 	$(top_srcdir)/tests/test_l1_em_orch_ctrl.cpp \
+	$(top_srcdir)/tests/test_l1_em_fwdnld_service.cpp \
 	$(top_srcdir)/tests/test_l1_em_dev_test_ctrl.cpp \
 	$(top_srcdir)/src/al-sap/al_service_utils.cpp \
 	$(top_srcdir)/tests/test_l1_al_service_utils.cpp \

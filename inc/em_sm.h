@@ -20,13 +20,14 @@
 #define EM_SM_H
 
 #include "em_base.h"
+#include <atomic>
 
 class em_sm_t {
-	
-	em_state_t	m_state;
+
+	std::atomic<em_state_t> m_state{em_state_agent_unconfigured};
 
 public:
-	
+
 	/**!
 	 * @brief Sets the state of the entity.
 	 *
@@ -60,9 +61,9 @@ public:
 	 *
 	 * @returns The current state of type em_state_t.
 	 */
-	em_state_t get_state() { return m_state; }
+	em_state_t get_state() { return m_state.load(std::memory_order_relaxed); }
 
-	
+
 	/**!
 	 * @brief Initializes the state machine for the specified service type.
 	 *

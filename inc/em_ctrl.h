@@ -44,7 +44,7 @@ class em_ctrl_t : public em_mgr_t {
 
     dm_easy_mesh_ctrl_t m_data_model;
     em_cmd_ctrl_t   *m_ctrl_cmd;
-    em_orch_ctrl_t *m_orch;
+    em_orch_ctrl_t *m_orch = nullptr;
 
     /* BSS a STA last left, keyed by agent AL MAC and STA MAC. Client Disassociation Stats carries no BSSID.
      * Read and written on the controller event thread only. */
@@ -86,6 +86,9 @@ class em_ctrl_t : public em_mgr_t {
 public:
 
     static em_ctrl_t *get_em_ctrl_instance();
+
+    // Validated RBUS request; ownership transfers only on successful admission.
+    em_fwdnld_admission_t cmd_fwdnld(em_fwdnld_request_t &&request);
 
 	dm_easy_mesh_ctrl_t *get_dm_ctrl() { return &m_data_model; }
 

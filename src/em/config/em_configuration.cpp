@@ -46,6 +46,9 @@
 #include <ctime>
 #include <vector>
 #include <algorithm>
+#include <array>
+#include <cstring>
+#include <exception>
 #include "em_configuration.h"
 #include "em_mgr.h"
 #include "em_msg.h"
@@ -992,6 +995,252 @@ int em_configuration_t::create_device_info_type_tlv(unsigned char *buff)
     tlv->len = htons(tlv_len);
 
     return tlv_len;
+}
+
+size_t em_configuration_t::create_fwdnld_device_info_tlv(const em_fwdnld_identity_t &identity, unsigned char *buff, size_t buff_sz)
+{
+    if (!em_fwdnld_validate_identity(&identity))
+        return 0;
+
+    return em_fwdnld_encode_device_info(&identity.device_info, comcast_vendor_oui, buff, buff_sz);
+}
+
+bool em_configuration_t::handle_fwdnld_device_info_tlv(const unsigned char *buff, unsigned int len,
+    em_fwdnld_device_info_t &info)
+{
+    return em_fwdnld_decode_device_info(buff, len, comcast_vendor_oui, &info);
+}
+
+namespace {
+
+constexpr size_t fwdnld_tlv_offset = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t);
+constexpr size_t fwdnld_value_offset = fwdnld_tlv_offset + sizeof(em_tlv_t);
+constexpr size_t fwdnld_frame_overhead = fwdnld_value_offset + sizeof(em_tlv_t);
+constexpr size_t fwdnld_min_eth_frame = 60; // Ethernet minimum, excluding FCS
+static_assert(sizeof(em_raw_hdr_t) == 14 && sizeof(em_cmdu_t) == 8 && sizeof(em_tlv_t) == 3,
+    "Unexpected IEEE 1905 wire header size");
+static_assert(EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE == EM_VENDOR_OUI_SIZE +
+    sizeof(uint16_t) + sizeof(uint8_t) + em_fwdnld_transaction_id_t{}.size(),
+    "Unexpected firmware service TLV value size");
+static_assert(EM_FWDNLD_SERVICE_RESPONSE_FRAME_SIZE ==
+    fwdnld_frame_overhead + EM_FWDNLD_SERVICE_RESPONSE_VALUE_SIZE,
+    "Unexpected firmware service response frame size");
+static_assert(EM_FWDNLD_VERSION_MAX_LEN <= 255, "Target version length must fit in one octet");
+using encode_result = em_fwdnld_encode_result_t;
+using service_kind = em_fwdnld_service_kind_t;
+using service_status = em_fwdnld_service_status_t;
+
+uint16_t fwdnld_read_u16(const unsigned char *p) noexcept
+{
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8U) | p[1]);
+}
+
+encode_result create_fwdnld_service_msg(const em_fwdnld_al_mac_t &source,
+    const em_fwdnld_al_mac_t &destination, const em_fwdnld_transaction_id_t &transaction,
+    uint16_t message_id, std::string_view target_version, service_status status,
+    bool response, unsigned char *buff, size_t buff_sz, size_t &encoded_size) noexcept
+{
+    if (!buff || message_id == 0 || !em_fwdnld_valid_al_mac(source) ||
+            !em_fwdnld_valid_al_mac(destination) || source == destination ||
+            !em_fwdnld_valid_transaction_id(transaction)) {
+        return encode_result::invalid_input;
+    }
+    // Reuse the identity text validator (no embedded NUL, controls or blank version).
+    char validated[EM_FWDNLD_VERSION_MAX_LEN + 1]{};
+    if (response ? !em_fwdnld_valid_service_status(status) :
+            !em_fwdnld_copy_text(reinterpret_cast<const uint8_t *>(target_version.data()),
+                target_version.size(), validated, sizeof(validated))) {
+        return encode_result::invalid_input;
+    }
+    const size_t value_length = EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE + 1 +
+        (response ? 0 : target_version.size());
+    const size_t required = fwdnld_frame_overhead + value_length;
+    if (buff_sz < required) {
+        return encode_result::insufficient_capacity;
+    }
+
+    // Stage locally: neither caller output nor encoded_size changes on error.
+    std::array<unsigned char, EM_FWDNLD_SERVICE_MAX_FRAME_SIZE> frame{};
+    em_raw_hdr_t hdr{};
+    std::memcpy(hdr.dst, destination.data(), destination.size());
+    std::memcpy(hdr.src, source.data(), source.size());
+    hdr.type = htons(ETH_P_1905);
+    std::memcpy(frame.data(), &hdr, sizeof(hdr));
+
+    em_cmdu_t cmdu{};
+    cmdu.type = htons(em_msg_type_topo_vendor);
+    cmdu.id = htons(message_id); // caller supplies the original MID for a response
+    cmdu.last_frag_ind = 1;
+    std::memcpy(frame.data() + sizeof(hdr), &cmdu, sizeof(cmdu));
+
+    em_tlv_t vendor{};
+    vendor.type = em_tlv_type_vendor_specific;
+    vendor.len = htons(static_cast<uint16_t>(value_length));
+    std::memcpy(frame.data() + fwdnld_tlv_offset, &vendor, sizeof(vendor));
+
+    unsigned char *value = frame.data() + fwdnld_value_offset;
+    std::memcpy(value, comcast_vendor_oui, EM_VENDOR_OUI_SIZE);
+    const uint16_t subtype = htons(response ? EM_FWDNLD_SERVICE_RESPONSE_SUBTYPE :
+        EM_FWDNLD_SERVICE_REQUEST_SUBTYPE);
+    std::memcpy(value + EM_VENDOR_OUI_SIZE, &subtype, sizeof(subtype));
+    value[5] = EM_FWDNLD_SERVICE_VERSION;
+    std::memcpy(value + 6, transaction.data(), transaction.size());
+    value[EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE] = response ? static_cast<uint8_t>(status) :
+        static_cast<uint8_t>(target_version.size());
+    if (!response) {
+        std::memcpy(value + EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE + 1,
+            validated, target_version.size());
+    }
+
+    em_tlv_t eom{};
+    eom.type = em_tlv_type_eom;
+    std::memcpy(value + value_length, &eom, sizeof(eom));
+    std::memcpy(buff, frame.data(), required);
+    encoded_size = required;
+    return encode_result::success;
+}
+
+} // namespace
+
+em_fwdnld_encode_result_t em_configuration_t::create_fwdnld_service_request_msg(
+    const em_fwdnld_al_mac_t &source, const em_fwdnld_al_mac_t &destination,
+    const em_fwdnld_transaction_id_t &transaction, uint16_t message_id,
+    std::string_view target_version, unsigned char *buff, size_t buff_sz,
+    size_t &encoded_size) noexcept
+{
+    return create_fwdnld_service_msg(source, destination, transaction, message_id,
+        target_version, service_status::success, false, buff, buff_sz, encoded_size);
+}
+
+em_fwdnld_encode_result_t em_configuration_t::create_fwdnld_service_response_msg(
+    const em_fwdnld_al_mac_t &source, const em_fwdnld_al_mac_t &destination,
+    const em_fwdnld_transaction_id_t &transaction, uint16_t message_id,
+    em_fwdnld_service_status_t status, unsigned char *buff, size_t buff_sz,
+    size_t &encoded_size) noexcept
+{
+    return create_fwdnld_service_msg(source, destination, transaction, message_id,
+        {}, status, true, buff, buff_sz, encoded_size);
+}
+
+em_fwdnld_service_kind_t em_configuration_t::decode_fwdnld_service_msg(
+    const unsigned char *buff, size_t len, em_fwdnld_service_message_t &output) noexcept
+{
+    // Our protocol owns a vendor CMDU only when its first TLV identifies our OUI
+    // and subtype. Other vendor metrics and extensions keep their original path.
+    if (!buff || len < fwdnld_value_offset + 5 || fwdnld_read_u16(buff + 12) != ETH_P_1905 ||
+            fwdnld_read_u16(buff + 16) != em_msg_type_topo_vendor ||
+            buff[fwdnld_tlv_offset] != em_tlv_type_vendor_specific) {
+        return service_kind::not_service;
+    }
+    const unsigned char *value = buff + fwdnld_value_offset;
+    if (std::memcmp(value, comcast_vendor_oui, EM_VENDOR_OUI_SIZE) != 0) {
+        return service_kind::not_service;
+    }
+    const uint16_t subtype = fwdnld_read_u16(value + 3);
+    const bool response = subtype == EM_FWDNLD_SERVICE_RESPONSE_SUBTYPE;
+    if (!response && subtype != EM_FWDNLD_SERVICE_REQUEST_SUBTYPE) {
+        return service_kind::not_service;
+    }
+
+    const size_t value_length = fwdnld_read_u16(buff + fwdnld_tlv_offset + 1);
+    // First fragment only, last-fragment set, no relay or reserved bits.
+    if (buff[14] != 0 || buff[15] != 0 || buff[20] != 0 || buff[21] != 0x80 ||
+            value_length < EM_FWDNLD_SERVICE_RESPONSE_VALUE_SIZE ||
+            value_length > EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE + 1 + EM_FWDNLD_VERSION_MAX_LEN ||
+            len < fwdnld_frame_overhead + value_length) {
+        return service_kind::invalid;
+    }
+    const size_t required = fwdnld_frame_overhead + value_length;
+    if (len > std::max(required, fwdnld_min_eth_frame) ||
+            value[5] != EM_FWDNLD_SERVICE_VERSION) {
+        return service_kind::invalid;
+    }
+    const unsigned char *eom = value + value_length;
+    if (eom[0] != em_tlv_type_eom || fwdnld_read_u16(eom + 1) != 0) {
+        return service_kind::invalid;
+    }
+    em_fwdnld_service_message_t decoded{};
+    decoded.kind = response ? service_kind::response : service_kind::request;
+    std::copy_n(buff + 6, decoded.source.size(), decoded.source.begin());
+    std::copy_n(buff, decoded.destination.size(), decoded.destination.begin());
+    std::copy_n(value + 6, decoded.transaction.size(), decoded.transaction.begin());
+    decoded.message_id = fwdnld_read_u16(buff + 18);
+    if (!em_fwdnld_valid_al_mac(decoded.source) || !em_fwdnld_valid_al_mac(decoded.destination) ||
+            decoded.source == decoded.destination || decoded.message_id == 0 ||
+            !em_fwdnld_valid_transaction_id(decoded.transaction)) {
+        return service_kind::invalid;
+    }
+    if (response) {
+        decoded.status = static_cast<service_status>(value[EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE]);
+        if (value_length != EM_FWDNLD_SERVICE_RESPONSE_VALUE_SIZE ||
+                !em_fwdnld_valid_service_status(decoded.status)) {
+            return service_kind::invalid;
+        }
+    } else {
+        const size_t version_len = value[EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE];
+        if (value_length != EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE + 1 + version_len ||
+                !em_fwdnld_copy_text(value + EM_FWDNLD_SERVICE_COMMON_VALUE_SIZE + 1,
+                    version_len, decoded.target_version.data(), decoded.target_version.size())) {
+            return service_kind::invalid;
+        }
+    }
+    output = decoded;
+    return decoded.kind;
+}
+
+em_fwdnld_send_result_t em_configuration_t::send_fwdnld_service_request_msg(
+    const em_fwdnld_al_mac_t &agent, const em_fwdnld_transaction_id_t &transaction,
+    uint16_t message_id, std::string_view target_version)
+{
+    return send_fwdnld_service_msg(agent, transaction, message_id, target_version,
+        service_status::success, false);
+}
+
+em_fwdnld_send_result_t em_configuration_t::send_fwdnld_service_response_msg(
+    const em_fwdnld_al_mac_t &controller, const em_fwdnld_transaction_id_t &transaction,
+    uint16_t message_id, em_fwdnld_service_status_t status)
+{
+    return send_fwdnld_service_msg(controller, transaction, message_id, {}, status, true);
+}
+
+em_fwdnld_send_result_t em_configuration_t::send_fwdnld_service_msg(
+    const em_fwdnld_al_mac_t &peer, const em_fwdnld_transaction_id_t &transaction,
+    uint16_t message_id, std::string_view target_version,
+    em_fwdnld_service_status_t status, bool response)
+{
+    using result = em_fwdnld_send_result_t;
+    // Device-level messages always use the local AL transport.
+    if (get_service_type() != (response ? em_service_type_agent : em_service_type_ctrl) ||
+            !is_al_interface_em() || !get_mgr()) {
+        return result::transport_unavailable;
+    }
+    const auto *al = get_al_interface_mac();
+    if (!al) {
+        return result::transport_unavailable;
+    }
+    em_fwdnld_al_mac_t source{};
+    std::copy_n(al, source.size(), source.begin());
+    if (!em_fwdnld_valid_al_mac(source)) {
+        return result::transport_unavailable;
+    }
+
+    std::array<unsigned char, EM_FWDNLD_SERVICE_MAX_FRAME_SIZE> frame{};
+    size_t length = 0;
+    if (create_fwdnld_service_msg(source, peer, transaction, message_id, target_version,
+            status, response, frame.data(), frame.size(), length) != encode_result::success) {
+        return result::invalid_input;
+    }
+    try {
+        // Existing transport, with its platform-specific submission semantics.
+        const int ret = send_frame(frame.data(), static_cast<unsigned int>(length), false);
+#ifdef AL_SAP
+        return ret == 0 ? result::sent : result::transport_failed;
+#else
+        return ret == static_cast<int>(length) ? result::sent : result::transport_failed;
+#endif
+    } catch (const std::exception &) {
+        return result::transport_failed;
+    }
 }
 
 int em_configuration_t::create_airties_device_info_tlv(unsigned char *buff, size_t buff_sz)
@@ -3114,13 +3363,13 @@ std::vector<std::string> convert_wps_authtype_to_akm_strings(uint16_t authtype)
     return std::vector<std::string>(result.begin(), result.end());
 }
 
-unsigned short em_configuration_t::create_m1_msg(unsigned char *buff)
+unsigned short em_configuration_t::create_m1_msg(unsigned char *buff, const em_fwdnld_identity_t *identity)
 {
     data_elem_attr_t *attr;
     unsigned short size, len = 0;
     unsigned char *tmp;
     em_freq_band_t rf_band;
-	char *str;
+    const char *str;
 
     tmp = buff;
 
@@ -3273,7 +3522,7 @@ unsigned short em_configuration_t::create_m1_msg(unsigned char *buff)
     // manufacturer 
     attr = reinterpret_cast<data_elem_attr_t *> (tmp);
     attr->id = htons(attr_id_manufacturer);
-	str = get_current_cmd()->get_manufacturer();
+	str = identity ? identity->manufacturer : get_current_cmd()->get_manufacturer();
     size = static_cast<short unsigned int> (strlen(str));
     attr->len = htons(size);
     memcpy(attr->val, str, size);
@@ -3284,7 +3533,7 @@ unsigned short em_configuration_t::create_m1_msg(unsigned char *buff)
     // model name
     attr = reinterpret_cast<data_elem_attr_t *> (tmp);
     attr->id = htons(attr_id_model_name);
-	str = get_current_cmd()->get_manufacturer_model();
+	str = identity ? identity->model : get_current_cmd()->get_manufacturer_model();
     size = static_cast<short unsigned int> (strlen(str));
     attr->len = htons(size);
     memcpy(attr->val, str, size);
@@ -4084,12 +4333,65 @@ int em_configuration_t::create_autoconfig_wsc_m1_msg(unsigned char *buff, size_t
     unsigned char *tmp = buff;
     unsigned short sz = 0;
     unsigned short type = htons(ETH_P_1905);
+    const size_t frame_capacity = std::min(buff_sz, static_cast<size_t>(EM_MAX_MSG_SZ));
+    auto *mgr = get_mgr();
+    auto *cmd = get_current_cmd();
+    auto *dm = get_data_model();
+    if (!buff || !dst || !mgr || !cmd || !dm ||
+            frame_capacity < sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) + sizeof(em_tlv_t)) {
+        return -1;
+    }
+    em_fwdnld_identity_t identity{};
+    const bool have_identity = mgr->get_fwdnld_device_identity(identity) &&
+        em_fwdnld_validate_identity(&identity);
+
+    // The existing mandatory TLV builders do not accept a buffer capacity.
+    // Validate their variable-length inputs and stage them before writing the frame.
+    // This also makes short caller buffers safe when adding the optional extension.
+    if (dm->get_num_op_class() > EM_MAX_OPCLASS || dm->get_num_bss() > EM_MAX_BSSS ||
+            get_e_public_len() > DH_KEY_SZ) {
+        return -1;
+    }
+    for (unsigned int i = 0; i < dm->get_num_op_class(); ++i) {
+        const auto *op = dm->get_op_class_info(i);
+        if (!op || op->num_channels > EM_MAX_CHANNELS_IN_LIST) {
+            return -1;
+        }
+    }
+    const auto bounded = [](const char *str) {
+        return str && strnlen(str, sizeof(em_long_string_t)) < sizeof(em_long_string_t);
+    };
+    if (!bounded(cmd->get_serial_number()) || !bounded(cmd->get_manufacturer_model()) ||
+            (!have_identity && !bounded(cmd->get_manufacturer()))) {
+        return -1;
+    }
+    constexpr size_t radio_capacity = sizeof(em_ap_radio_basic_cap_t) +
+        EM_MAX_OPCLASS * (sizeof(em_op_class_t) + EM_MAX_CHANNELS_IN_LIST);
+    std::array<unsigned char, radio_capacity> radio_value{};
+    const int radio_len = create_ap_radio_basic_cap(radio_value.data());
+    if (radio_len <= 0 || static_cast<size_t>(radio_len) > radio_value.size()) {
+        return -1;
+    }
+    // All variable WSC strings above are bounded by em_long_string_t and the
+    // enrollee public key by DH_KEY_SZ; their worst case fits m_m1_msg storage.
+    std::array<unsigned char, sizeof(m_m1_msg)> wsc_value{};
+    const size_t wsc_len = create_m1_msg(wsc_value.data(), have_identity ? &identity : nullptr);
+    if (wsc_len == 0 || wsc_len > wsc_value.size()) {
+        return -1;
+    }
+    const size_t mandatory_len = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) +
+        5 * sizeof(em_tlv_t) + static_cast<size_t>(radio_len) + wsc_len +
+        sizeof(em_profile_2_ap_cap_t) + sizeof(em_ap_radio_advanced_cap_t);
+    if (mandatory_len > frame_capacity) {
+        em_printfout("Autoconfig WSC M1 exceeds frame capacity");
+        return -1;
+    }
 
     memcpy(tmp, const_cast<unsigned char *> (dst), sizeof(mac_address_t));
     tmp += sizeof(mac_address_t);
     len += static_cast<int> (sizeof(mac_address_t));
 
-    memcpy(tmp, get_current_cmd()->get_al_interface_mac(), sizeof(mac_address_t));
+    memcpy(tmp, cmd->get_al_interface_mac(), sizeof(mac_address_t));
     tmp += sizeof(mac_address_t);
     len += static_cast<int> (sizeof(mac_address_t));
 
@@ -4101,7 +4403,7 @@ int em_configuration_t::create_autoconfig_wsc_m1_msg(unsigned char *buff, size_t
 
     memset(tmp, 0, sizeof(em_cmdu_t));
     cmdu->type = htons(msg_type);
-    cmdu->id = htons(get_mgr()->get_next_msg_id());
+    cmdu->id = htons(mgr->get_next_msg_id());
     cmdu->last_frag_ind = 1;
 
     tmp += sizeof(em_cmdu_t);
@@ -4110,8 +4412,9 @@ int em_configuration_t::create_autoconfig_wsc_m1_msg(unsigned char *buff, size_t
     // AP radio basic capabilities 17.2.7
     tlv = reinterpret_cast<em_tlv_t *>(tmp);
     tlv->type = em_tlv_type_ap_radio_basic_cap;
-    sz = static_cast<short unsigned int> (create_ap_radio_basic_cap(tlv->value));
+    sz = static_cast<uint16_t>(radio_len);
     tlv->len = htons(sz);
+    memcpy(tlv->value, radio_value.data(), sz);
 
     tmp += (sizeof(em_tlv_t) + sz);
     len += static_cast<int> (sizeof(em_tlv_t) + sz);
@@ -4119,27 +4422,30 @@ int em_configuration_t::create_autoconfig_wsc_m1_msg(unsigned char *buff, size_t
     // One wsc tlv containing M1
     tlv = reinterpret_cast<em_tlv_t *>(tmp);
     tlv->type = em_tlv_type_wsc;
-    sz = static_cast<short unsigned int> (create_m1_msg(tlv->value));
+    sz = static_cast<uint16_t>(wsc_len);
     tlv->len = htons(sz);
+    memcpy(tlv->value, wsc_value.data(), sz);
 
     tmp += (sizeof(em_tlv_t) + sz);
     len += static_cast<int> (sizeof(em_tlv_t) + sz);
 
     m_m1_length = sz;
     memcpy(m_m1_msg, const_cast<unsigned char *> (tlv->value), m_m1_length);
-    
+
     // One profile 2 AP capability tlv 17.2.48
     tlv = reinterpret_cast<em_tlv_t *> (tmp);
     tlv->type = em_tlv_type_profile_2_ap_cap;
     tlv->len = htons(sizeof(em_profile_2_ap_cap_t));
+    memset(tlv->value, 0, sizeof(em_profile_2_ap_cap_t));
 
     tmp += (sizeof(em_tlv_t) + sizeof(em_profile_2_ap_cap_t));
-    len += static_cast<int> (sizeof(em_tlv_t) + sizeof(em_profile_2_ap_cap_t)); 
+    len += static_cast<int> (sizeof(em_tlv_t) + sizeof(em_profile_2_ap_cap_t));
 
     // One AP radio advanced capability tlv 17.2.52
     tlv = reinterpret_cast<em_tlv_t *> (tmp);
     tlv->type = em_tlv_type_ap_radio_advanced_cap;
     tlv->len = htons(sizeof(em_ap_radio_advanced_cap_t));
+    memset(tlv->value, 0, sizeof(em_ap_radio_advanced_cap_t));
 
     tmp += (sizeof(em_tlv_t) + sizeof(em_ap_radio_advanced_cap_t));
     len += static_cast<int> (sizeof(em_tlv_t) + sizeof(em_ap_radio_advanced_cap_t));
@@ -4148,8 +4454,8 @@ int em_configuration_t::create_autoconfig_wsc_m1_msg(unsigned char *buff, size_t
     /* Two headers are reserved: this TLV's own and the end of message TLV below. */
     size_t reserved = static_cast<size_t> (len) + 2 * sizeof(em_tlv_t);
     tlv = reinterpret_cast<em_tlv_t *> (tmp);
-    sz = (buff_sz > reserved) ? static_cast<short unsigned int> (
-             create_airties_device_info_tlv(tlv->value, buff_sz - reserved)) : 0;
+    sz = (frame_capacity > reserved) ? static_cast<short unsigned int> (
+             create_airties_device_info_tlv(tlv->value, frame_capacity - reserved)) : 0;
     /* Emit nothing when Airties Device Info TLV is dropped. */
     if (sz > 0) {
         tlv->type = em_tlv_type_vendor_specific;
@@ -4157,6 +4463,25 @@ int em_configuration_t::create_autoconfig_wsc_m1_msg(unsigned char *buff, size_t
 
         tmp += (sizeof(em_tlv_t) + sz);
         len += static_cast<int> (sizeof(em_tlv_t) + sz);
+    }
+
+    // Additional vendor subtype: do not modify the legacy Airties TLV.
+    // Reserve the entire TLV header and EOM before the codec writes anything.
+    if (have_identity) {
+        reserved = static_cast<size_t>(len) + 2 * sizeof(em_tlv_t);
+        const size_t fw_len = (frame_capacity > reserved) ?
+            create_fwdnld_device_info_tlv(identity,
+                reinterpret_cast<em_tlv_t *>(tmp)->value, frame_capacity - reserved) : 0;
+        if (fw_len != 0) {
+            tlv = reinterpret_cast<em_tlv_t *>(tmp);
+            tlv->type = em_tlv_type_vendor_specific;
+            tlv->len = htons(static_cast<uint16_t>(fw_len));
+            tmp += sizeof(em_tlv_t) + fw_len;
+            len += static_cast<int>(sizeof(em_tlv_t) + fw_len);
+            em_printfout("FW_IDENTITY: M1 firmware TLV emitted, value_len=%zu", fw_len);
+        } else {
+            em_printfout("FW_IDENTITY: M1 firmware TLV omitted (insufficient frame capacity)");
+        }
     }
 
     // End of message
@@ -4460,6 +4785,9 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
     uint16_t attr_len = 0;
 
 	dm = get_data_model();
+    if (!dm || !buff || len > sizeof(m_m1_msg)) {
+        return -1;
+    }
 	memset(&dev_info, 0, sizeof(em_device_info_t));
 
 	for (i = 0; i < dm->m_num_radios; i++) {
@@ -4477,31 +4805,52 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
 	}
     m_m1_length = len;
     memcpy(m_m1_msg, buff, m_m1_length);
-    
+
     attr = reinterpret_cast<data_elem_attr_t *> (buff); tmp_len = len;
 
     while (tmp_len > 0) {
-
-        id = htons(attr->id);
+        if (tmp_len < sizeof(data_elem_attr_t)) {
+            return -1;
+        }
+        attr_len = ntohs(attr->len);
+        if (attr_len > tmp_len - sizeof(data_elem_attr_t)) {
+            return -1;
+        }
+        id = ntohs(attr->id);
         if (id == attr_id_version) {
         } else if (id == attr_id_msg_type) {
-            if (attr->val[0] != em_wsc_msg_type_m1) {
+            if (attr_len != 1 || attr->val[0] != em_wsc_msg_type_m1) {
                 return -1;
             }
         } else if (id == attr_id_uuid_e) {
-            set_e_uuid(attr->val, htons(attr->len));
+            if (attr_len != sizeof(uuid_t)) {
+                return -1;
+            }
+            set_e_uuid(attr->val, attr_len);
             //printf("%s:%d: enrollee uuid length:%d\n", __func__, __LINE__, htons(attr->len));
         } else if (id == attr_id_mac_address) {
+            if (attr_len != sizeof(mac_address_t)) {
+                return -1;
+            }
             set_e_mac(attr->val);
             dm_easy_mesh_t::macbytes_to_string(attr->val, mac_str);
             //printf("%s:%d: enrollee mac address:%s\n", __func__, __LINE__, mac_str);
         } else if (id == attr_id_enrollee_nonce) {
-            set_e_nonce(attr->val, htons(attr->len));
+            if (attr_len != sizeof(em_nonce_t)) {
+                return -1;
+            }
+            set_e_nonce(attr->val, attr_len);
             //printf("%s:%d: enrollee nonce length:%d\n", __func__, __LINE__, htons(attr->len));
         } else if (id == attr_id_public_key) {
-            set_e_public(attr->val, htons(attr->len));
+            if (attr_len == 0 || attr_len > DH_KEY_SZ) {
+                return -1;
+            }
+            set_e_public(attr->val, attr_len);
             //printf("%s:%d: enrollee public key length:%d\n", __func__, __LINE__, htons(attr->len));
         } else if (id == attr_id_auth_type_flags) {
+            if (attr_len != sizeof(uint16_t)) {
+                return -1;
+            }
             uint16_t auth_flags = 0;
             memcpy(&auth_flags, attr->val, sizeof(uint16_t));
             auth_flags = ntohs(auth_flags);
@@ -4531,7 +4880,6 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
         } else if (id == attr_id_cfg_methods) {
         } else if (id == attr_id_wifi_wsc_state) {
         } else if (id == attr_id_manufacturer) {
-            attr_len = htons(attr->len);
             if (attr_len >= sizeof(dev_info.manufacturer)) {
                 em_printfout("Invalid manufacturer length %u", attr_len);
                 return -1;
@@ -4542,7 +4890,6 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
             //printf("%s:%d: Manufacturer:%s\n", __func__, __LINE__, dev_info.manufacturer);
             dm->set_db_cfg_param(db_cfg_type_device_list_update, "");
         } else if (id == attr_id_model_name) {
-            attr_len = htons(attr->len);
             if (attr_len >= sizeof(dev_info.manufacturer_model)) {
                 em_printfout("Invalid model name length %u", attr_len);
                 return -1;
@@ -4554,7 +4901,6 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
             //printf("%s:%d: Manufacturer Model:%s\n", __func__, __LINE__, dev_info.manufacturer_model);
         } else if (id == attr_id_model_number) {
         } else if (id == attr_id_serial_num) {
-            attr_len = htons(attr->len);
             if (attr_len >= sizeof(dev_info.serial_number)) {
                 em_printfout("Invalid serial number length %u", attr_len);
                 return -1;
@@ -4571,6 +4917,9 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
         } else if (id == attr_id_primary_device_type) {
         } else if (id == attr_id_device_name) {
         } else if (id == attr_id_rf_bands) {
+            if (attr_len != 1) {
+                return -1;
+            }
 			band = static_cast<em_freq_band_t> (translate_from_rfband_to_band(attr->val[0]));
 			printf("%s:%d Freq band = %d \n", __func__, __LINE__,band);
 			set_band(band);
@@ -4582,8 +4931,8 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
         } else if (id == attr_id_os_version) {
         }
 
-        tmp_len -= static_cast<unsigned int> (sizeof(data_elem_attr_t) + htons(attr->len));
-        attr = reinterpret_cast<data_elem_attr_t *> (reinterpret_cast<unsigned char *> (attr) + sizeof(data_elem_attr_t) + htons(attr->len));
+        tmp_len -= static_cast<unsigned int> (sizeof(data_elem_attr_t) + attr_len);
+        attr = reinterpret_cast<data_elem_attr_t *> (reinterpret_cast<unsigned char *> (attr) + sizeof(data_elem_attr_t) + attr_len);
     }
 
     return ret;
@@ -5618,7 +5967,7 @@ int em_configuration_t::handle_bss_config_res_msg(uint8_t *buff, unsigned int le
     em_printfout("Sent Agent List message to '" MACSTRFMT "'", MAC2STR(src_al_mac));
 
     // Set to WSC M2 Sent state, which can be used to kick off the rest
-    em_bus_event_type_m2_tx_params_t   raw;
+    em_bus_event_type_m2_tx_params_t   raw{};
 
     set_state(em_state_ctrl_wsc_m2_sent);
     memcpy(raw.al, src_al_mac, sizeof(mac_address_t));
@@ -6027,17 +6376,21 @@ int em_configuration_t::handle_autoconfig_wsc_m1(unsigned char *buff, unsigned i
     char *errors[EM_MAX_TLV_MEMBERS] = {0};
     em_tlv_t    *tlv;
     unsigned int tlv_len;
-    em_bus_event_type_m2_tx_params_t   raw;
+    em_bus_event_type_m2_tx_params_t   raw{};
 
-    const em_profile_type_t peer_profile = get_peer_profile(reinterpret_cast<em_raw_hdr_t *>(buff)->src);
-    em_printfout("Received autoconfig wsc m1 msg len:%u AL MAC: %s radio id %s peer profile %d", len,
-        util::mac_to_string(get_peer_mac()).c_str(), util::mac_to_string(get_radio_interface_mac()).c_str(), peer_profile);
-
-    /* len must cover the fixed headers, or the subtraction below wraps and the TLV walk overruns. */
-    if (len < static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t))) {
+    /* Check the fixed headers before reading the source address. */
+    if (!buff || len < static_cast<unsigned int>(sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t))) {
         em_printfout("Error: Message too short for header, len:%u", len);
         return -1;
     }
+    const auto *header = reinterpret_cast<const em_raw_hdr_t *>(buff);
+    const em_profile_type_t peer_profile = get_peer_profile(header->src);
+    em_printfout("Received autoconfig wsc m1 msg len:%u AL MAC: %s radio id %s peer profile %d", len,
+        util::mac_to_string(get_peer_mac()).c_str(), util::mac_to_string(get_radio_interface_mac()).c_str(), peer_profile);
+
+    em_fwdnld_identity_t identity{};
+    bool wsc_seen = false, wsc_valid = false;
+    bool firmware_seen = false, firmware_valid = false;
 
     if (em_msg_t(em_msg_type_autoconf_wsc, peer_profile, buff, len).validate(errors) == 0) {
         em_printfout("Received autoconfig wsc m1 msg failed validation");
@@ -6067,6 +6420,9 @@ int em_configuration_t::handle_autoconfig_wsc_m1(unsigned char *buff, unsigned i
         if (tlv->type == em_tlv_type_ap_radio_basic_cap) {
             handle_ap_radio_basic_cap(tlv->value, val_len);
         } else if (tlv->type == em_tlv_type_wsc) {
+            // Extract the standard identity from this M1, not from shared radio DM state.
+            wsc_valid = !wsc_seen && em_fwdnld_decode_wsc_identity(tlv->value, val_len, &identity);
+            wsc_seen = true;
             if (handle_wsc_m1(tlv->value, val_len) != 0) {
                 em_printfout("handle_wsc_m1 message failed");
                 return -1;
@@ -6075,7 +6431,14 @@ int em_configuration_t::handle_autoconfig_wsc_m1(unsigned char *buff, unsigned i
         } else if (tlv->type == em_tlv_type_ap_radio_advanced_cap) {
             handle_ap_radio_advanced_cap(tlv->value, val_len);
         } else if (tlv->type == em_tlv_type_vendor_specific) {
-            handle_vendor_specific_tlv(tlv->value, val_len);
+            if (em_fwdnld_is_device_info(tlv->value, val_len, comcast_vendor_oui)) {
+                // Reject ambiguous duplicate extensions. A bad optional extension must
+                // never prevent an otherwise valid M1/M2 onboarding exchange.
+                firmware_valid = !firmware_seen && handle_fwdnld_device_info_tlv(tlv->value, val_len, identity.device_info);
+                firmware_seen = true;
+            } else {
+                handle_vendor_specific_tlv(tlv->value, val_len);
+            }
         }
 
         tlv_len -= static_cast<unsigned int> (sizeof(em_tlv_t)) + val_len;
@@ -6104,10 +6467,22 @@ int em_configuration_t::handle_autoconfig_wsc_m1(unsigned char *buff, unsigned i
 	 orch->remove_em_config_cmd_for_em(get_radio_interface_mac());
     }
 
-	set_state(em_state_ctrl_wsc_m2_sent);
-	em_printfout("autoconfig wsc m2 send, len:%u", sz);
+    set_state(em_state_ctrl_wsc_m2_sent);
+    em_printfout("autoconfig wsc m2 send, len:%u", sz);
     memcpy(raw.al, const_cast<unsigned char *> (get_peer_mac()), sizeof(mac_address_t));
     memcpy(raw.radio, get_radio_interface_mac(), sizeof(mac_address_t));
+
+    // Only the normal WSC M1 producer publishes an identity observation.
+    // Source AL MAC must agree with the peer DM used to route the radio's M1.
+    if (!firmware_seen) {
+        raw.firmware_identity_status = em_fwdnld_identity_absent;
+    } else if (firmware_valid && wsc_valid && em_fwdnld_validate_identity(&identity) &&
+            memcmp(header->src, raw.al, sizeof(raw.al)) == 0) {
+        raw.firmware_identity_status = em_fwdnld_identity_valid;
+        raw.firmware_identity = identity;
+    } else {
+        raw.firmware_identity_status = em_fwdnld_identity_invalid;
+    }
 
 	get_mgr()->io_process(em_bus_event_type_m2_tx, reinterpret_cast<unsigned char *> (&raw), sizeof(em_bus_event_type_m2_tx_params_t));
 

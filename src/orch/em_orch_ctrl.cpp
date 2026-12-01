@@ -40,6 +40,386 @@
 #include "em_configuration.h"
 #include "em_orch_ctrl.h"
 #include "em_cmd_ctrl.h"
+#include "em_ctrl.h"
+#include "em_orch_fwdnld_selector.h"
+#include "em_mgr.h"
+#include <algorithm>
+#include <cstring>
+#include <openssl/rand.h>
+#include <utility>
+
+namespace {
+
+// The manager protects insertion/removal of EM nodes with m_mutex. Do not keep
+// a registry lock or node-map lock while submitting an IEEE 1905 frame.
+class fwdnld_node_map_lock_t {
+public:
+    explicit fwdnld_node_map_lock_t(pthread_mutex_t &mutex)
+        : m_mutex(mutex), m_locked(pthread_mutex_lock(&m_mutex) == 0)
+    {
+    }
+    ~fwdnld_node_map_lock_t()
+    {
+        if (m_locked) {
+            pthread_mutex_unlock(&m_mutex);
+        }
+    }
+    fwdnld_node_map_lock_t(const fwdnld_node_map_lock_t &) = delete;
+    fwdnld_node_map_lock_t &operator=(const fwdnld_node_map_lock_t &) = delete;
+    explicit operator bool() const { return m_locked; }
+
+private:
+    pthread_mutex_t &m_mutex;
+    bool m_locked;
+};
+
+const char *fwdnld_reservation_name(em_fwdnld_reservation_t result)
+{
+    switch (result) {
+        case em_fwdnld_reservation_t::reserved: return "reserved";
+        case em_fwdnld_reservation_t::duplicate: return "duplicate";
+        case em_fwdnld_reservation_t::busy: return "busy";
+        case em_fwdnld_reservation_t::invalid: return "invalid";
+        case em_fwdnld_reservation_t::not_ready: return "not_ready";
+        case em_fwdnld_reservation_t::full: return "full";
+    }
+    return "unknown";
+}
+
+const char *fwdnld_send_result_name(em_fwdnld_send_result_t result) noexcept
+{
+    switch (result) {
+        case em_fwdnld_send_result_t::sent: return "request_sent";
+        case em_fwdnld_send_result_t::invalid_input: return "invalid_input";
+        case em_fwdnld_send_result_t::transport_unavailable: return "transport_unavailable";
+        case em_fwdnld_send_result_t::transport_failed: return "transport_failed";
+    }
+    return "unknown";
+}
+
+} // namespace
+
+em_fwdnld_admission_t em_orch_ctrl_t::submit_fwdnld_request(em_fwdnld_request_t &&request)
+{
+    // Keep the complete request in the registry, the service request message carries no metadata.	
+    return m_fwdnld.admit(std::move(request));
+}
+
+const char *em_orch_ctrl_t::get_fwdnld_local_device_reason(dm_easy_mesh_t *dm)
+{
+    if (!dm)
+        return nullptr;
+
+    if (dm->is_controller())
+        return "controller_device";
+
+    if (dm->get_colocated())
+        return "colocated_agent";
+
+    const auto *al = dm->get_agent_al_interface_mac();
+    const auto *controller_al = dm->get_ctrl_al_interface_mac();
+
+    if (!em_fwdnld_inventory_t::valid_mac(al) || !em_fwdnld_inventory_t::valid_mac(controller_al))
+        return nullptr;
+
+    if (std::memcmp(al, controller_al, sizeof(mac_address_t)) == 0)
+        return "local_device";
+
+    // The Controller network model also records the colocated Agent AL MAC.
+    // Use this identity even if the Agent model's colocated flag is not set.
+    auto *controller_dm = m_mgr ? m_mgr->get_data_model(GLOBAL_NET_ID, controller_al) : nullptr;
+    if (controller_dm && controller_dm->is_controller()) {
+        const auto *colocated_al = controller_dm->get_network()->get_colocated_agent_interface_mac();
+        if (em_fwdnld_inventory_t::valid_mac(colocated_al) && std::memcmp(al, colocated_al, sizeof(mac_address_t)) == 0)
+            return "colocated_agent";
+    }
+    return nullptr;
+}
+
+bool em_orch_ctrl_t::is_fwdnld_agent_onboarded(const em_fwdnld_al_mac_t &agent)
+{
+    if (!m_mgr || !em_fwdnld_valid_al_mac(agent)) {
+        return false;
+    }
+    auto *dm = m_mgr->get_data_model(GLOBAL_NET_ID, agent.data());
+    if (!dm || get_fwdnld_local_device_reason(dm) || !std::equal(agent.begin(), agent.end(), dm->get_agent_al_interface_mac())) {
+        return false;
+    }
+
+    // A data model is created before WSC onboarding completes. Conservatively
+    // require at least one configured Controller-side radio for this exact model.
+    // This is a read-only check, not a radio orchestration operation.
+    fwdnld_node_map_lock_t lock(m_mgr->m_mutex);
+    if (!lock) {
+        return false;
+    }
+    for (auto *radio = static_cast<em_t *>(hash_map_get_first(m_mgr->m_em_map)); radio;
+            radio = static_cast<em_t *>(hash_map_get_next(m_mgr->m_em_map, radio))) {
+        if (!radio->is_al_interface_em() && radio->get_service_type() == em_service_type_ctrl &&
+                radio->get_data_model() == dm && radio->get_state() == em_state_ctrl_configured) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool em_orch_ctrl_t::dispatch_fwdnld_request(const em_fwdnld_request_t &request,
+    const em_fwdnld_al_mac_t &agent)
+{
+    using reservation = em_fwdnld_reservation_t;
+    using device_state = em_fwdnld_device_state_t;
+    const char *id = request.request_id.c_str();
+    const auto reject = [&](const char *reason) {
+        em_printfout("FW_DISPATCH: request=%s agent=" MACSTRFMT " status=%s", id,
+            MAC2STR(agent.data()), reason);
+        return false;
+    };
+
+    // Re-resolve the model and reuse the US-07 selector just before dispatch.
+    // A device can disappear or become ineligible after selection.
+    auto *ctrl = static_cast<em_ctrl_t *>(m_mgr);
+    auto *dm_ctrl = ctrl ? ctrl->get_dm_ctrl() : nullptr;
+    if (!dm_ctrl || !dm_ctrl->is_initialized()) {
+        return reject("controller_not_ready");
+    }
+    auto *dm = dm_ctrl->get_data_model(GLOBAL_NET_ID, agent.data());
+    if (!dm) 
+        return reject("agent_not_ready");
+    
+    if (const char *local_reason = get_fwdnld_local_device_reason(dm))
+        return reject(local_reason);
+    
+    if (!is_fwdnld_agent_onboarded(agent))
+        return reject("agent_not_ready");
+    
+    em_orch_fwdnld_selector_t selector{};
+    const auto reason = selector.observe(request, agent.data(), false,
+        dm_ctrl->get_fwdnld_inventory(agent.data()));
+    if (reason != em_orch_fwdnld_selector_t::reason::matched) {
+        return reject(em_orch_fwdnld_selector_t::reason_name(reason));
+    }
+
+    // The Controller creates its AL node under the "_al" key at startup.
+    // get_phy_al_node() instead looks for a separate, unsuffixed radio node,
+    // which need not exist on a Controller. The AL node survives delete_nodes().
+    em_t *transport = nullptr;
+    {
+        fwdnld_node_map_lock_t lock(m_mgr->m_mutex);
+        if (lock) {
+            transport = m_mgr->get_al_node();
+        }
+    }
+    if (!transport || transport->get_service_type() != em_service_type_ctrl ||
+            !transport->is_al_interface_em()) {
+        return reject("transport_unavailable");
+    }
+    const auto *source = transport->get_al_interface_mac();
+    const auto *expected_source = dm->get_ctrl_al_interface_mac();
+    if (!em_fwdnld_inventory_t::valid_mac(source) ||
+            !em_fwdnld_inventory_t::valid_mac(expected_source)) {
+        return reject("invalid_controller_al");
+    }
+    em_fwdnld_al_mac_t controller{};
+    std::copy_n(source, controller.size(), controller.begin());
+    if (!std::equal(controller.begin(), controller.end(), expected_source) || agent == controller) {
+        return reject("invalid_controller_al");
+    }
+
+    // The colocated Agent may share the Controller AL or have its own AL.
+    // Reject any local identity, not merely the last colocated model observed.
+    em_fwdnld_al_mac_t colocated = controller;
+    auto *controller_dm = dm_ctrl->get_data_model(GLOBAL_NET_ID, controller.data());
+    if (controller_dm && controller_dm->is_controller()) {
+        const auto *colocated_al = controller_dm->get_network()->get_colocated_agent_interface_mac();
+        if (em_fwdnld_inventory_t::valid_mac(colocated_al)) {
+            std::copy_n(colocated_al, colocated.size(), colocated.begin());
+        }
+    }
+
+    if (agent == colocated)
+        return reject("colocated_agent");
+
+    for (auto *local = dm_ctrl->get_first_dm(); local; local = dm_ctrl->get_next_dm(local)) {
+        const char *local_reason = get_fwdnld_local_device_reason(local);
+        if (!local_reason) {	    
+            continue;
+        }
+        const auto *local_mac = local->get_agent_al_interface_mac();
+        if (!em_fwdnld_inventory_t::valid_mac(local_mac)) {
+            continue;
+        }
+        if (std::equal(agent.begin(), agent.end(), local_mac)) {
+            return reject("local_reason");
+        }
+        if (local->get_colocated()) {
+            std::copy_n(local_mac, colocated.size(), colocated.begin());
+        }
+    }
+
+    em_fwdnld_transaction_id_t transaction{};
+    if (RAND_bytes(transaction.data(), static_cast<int>(transaction.size())) != 1 ||
+            !em_fwdnld_valid_transaction_id(transaction)) {
+        return reject("transaction_id_failed");
+    }
+    const uint16_t message_id = m_mgr->get_next_msg_id();
+    const auto reserved = m_fwdnld.reserve_device(id, agent, controller, colocated,
+        transaction, message_id);
+    if (reserved != reservation::reserved) {
+        em_printfout("FW_DISPATCH: request=%s agent=" MACSTRFMT " status=reservation_rejected reason=%s",
+            id, MAC2STR(agent.data()), fwdnld_reservation_name(reserved));
+        return false;
+    }
+
+    // Synchronous submission only. Neither the registry lock nor the map lock
+    // is held across transport I/O; no generic command or radio state is changed.
+    const auto result = transport->send_fwdnld_service_request_msg(agent, transaction,
+        message_id, request.target_version);
+    const auto outcome = result == em_fwdnld_send_result_t::sent ?
+        device_state::request_sent : device_state::failed;
+    if (!m_fwdnld.finish_device(id, agent, transaction, outcome)) {
+        return reject("transaction_update_failed");
+    }
+    em_printfout("FW_DISPATCH: request=%s agent=" MACSTRFMT " mid=0x%04x status=%s", id,
+        MAC2STR(agent.data()), static_cast<unsigned int>(message_id), fwdnld_send_result_name(result));
+    return outcome == device_state::request_sent;
+}
+
+void em_orch_ctrl_t::handle_fwdnld_service_response(const em_fwdnld_service_message_t &response)
+{
+    using result_t = em_orch_fwdnld_t::response_result;
+    const auto result = m_fwdnld.record_service_response(response);
+    const char *status = "unknown_transaction";
+    switch (result.result) {
+        case result_t::recorded:
+            switch (response.status) {
+                case em_fwdnld_service_status_t::success: status = "service_accepted"; break;
+                case em_fwdnld_service_status_t::already_current: status = "already_current"; break;
+                case em_fwdnld_service_status_t::service_busy: status = "service_busy"; break;
+                case em_fwdnld_service_status_t::service_not_ready: status = "service_not_ready"; break;
+                case em_fwdnld_service_status_t::internal_error: status = "internal_error"; break;
+            }
+            break;
+        case result_t::duplicate: status = "duplicate_response"; break;
+        case result_t::mismatch: status = "response_mismatch"; break;
+        case result_t::unknown: break;
+        case result_t::expired: status = "response_expired"; break;
+        case result_t::not_pending: status = "response_not_pending"; break;
+    }
+    em_printfout("FW_SERVICE: request=%s agent=" MACSTRFMT " mid=0x%04x code=%u status=%s",
+        result.request_id.data(), MAC2STR(response.source.data()), static_cast<unsigned int>(response.message_id),
+        static_cast<unsigned int>(response.status), status);
+    // US-09 stops at negotiation. An accepted record retains its metadata for
+    // the future Layer-3 handoff; duplicates and rejections never initiate work.
+}
+
+void em_orch_ctrl_t::process_fwdnld_requests()
+{
+    // Controller event thread only; one immutable AL selection per admission.
+    const auto progress = m_fwdnld.process();
+    for (size_t i = 0; i < progress.device_notice_count; ++i) {
+        const auto &notice = progress.device_notices[i];
+        em_printfout("FW_SERVICE: request=%s agent=" MACSTRFMT " mid=0x%04x status=%s",
+            notice.request_id.data(), MAC2STR(notice.agent.data()), static_cast<unsigned int>(notice.message_id),
+            notice.state == em_fwdnld_device_state_t::response_timeout ? "response_timeout" : "handoff_timeout");
+    }
+    auto *ctrl = static_cast<em_ctrl_t *>(m_mgr);
+    auto *dm_ctrl = ctrl ? ctrl->get_dm_ctrl() : nullptr;
+    using status = em_orch_fwdnld_t::selection_status;
+    using reason = em_orch_fwdnld_selector_t::reason;
+
+    for (size_t i = 0; i < progress.notice_count; ++i) {
+        const auto &notice = progress.notices[i];
+        const char *id = notice.request_id.data();
+        if (notice.kind == em_orch_fwdnld_t::notice_kind::retention_expired) {
+            em_printfout("FW_REQUEST: request=%s status=retention_expired released_devices=%zu",
+                id, notice.released_devices);
+            continue;
+        }
+        if (notice.kind == em_orch_fwdnld_t::notice_kind::expired) {
+            em_printfout("FW_SELECTION: request=%s status=expired", id);
+            continue;
+        }
+        em_fwdnld_request_t request{};
+        if (!dm_ctrl || !dm_ctrl->is_initialized() || !m_fwdnld.copy_request(id, request)) {
+            m_fwdnld.cancel_request(id);
+            em_printfout("FW_SELECTION: request=%s status=controller_not_ready", id);
+            continue;
+        }
+
+        em_orch_fwdnld_selector_t selector{};
+        for (auto *dm = dm_ctrl->get_first_dm(); dm; dm = dm_ctrl->get_next_dm(dm)) {
+            const auto *al = dm->get_agent_al_interface_mac();
+            if (!em_fwdnld_inventory_t::valid_mac(al) || dm_ctrl->get_data_model(GLOBAL_NET_ID, al) != dm) {
+                continue;
+            }
+
+	    // Local devices are not remote candidates, regardless of radio state.
+            if (const char *local_reason = get_fwdnld_local_device_reason(dm)) {
+                em_printfout("FW_SELECTION: request=%s agent=" MACSTRFMT " reason=%s",
+                    id, MAC2STR(al), local_reason);
+                continue;
+            }
+            em_fwdnld_al_mac_t agent{};
+            std::copy_n(al, agent.size(), agent.begin());
+            if (!is_fwdnld_agent_onboarded(agent)) {
+                em_printfout("FW_SELECTION: request=%s agent=" MACSTRFMT " reason=agent_not_ready",
+                    id, MAC2STR(agent.data()));
+                continue;
+            }
+            const auto snapshot = dm_ctrl->get_fwdnld_inventory(al);
+            if (selector.observe(request, al, false, snapshot) == reason::capacity) {
+                break;
+            }
+        }
+
+        auto selection = selector.result();
+        // US-07 pending meant unavailable inventory. US-08 never reselects
+        // later, so a no-match with unavailable inventory is a final outcome.
+        if (selection.status == status::pending) {
+            selection.status = status::inventory_unavailable;
+        }
+        if (!m_fwdnld.complete_selection(id, selection)) {
+            m_fwdnld.cancel_request(id);
+            em_printfout("FW_SELECTION: request=%s status=selection_commit_failed", id);
+            continue;
+        }
+
+        const char *outcome = "unknown";
+        switch (selection.status) {
+            case status::matched: outcome = "matched"; break;
+            case status::no_match: outcome = "no_match"; break;
+            case status::capacity_exceeded: outcome = "capacity_exceeded"; break;
+            case status::inventory_unavailable: outcome = "inventory_unavailable"; break;
+            default: break;
+        }
+        em_printfout("FW_SELECTION: request=%s status=%s matched=%zu remote=%zu unavailable=%zu",
+            id, outcome, selection.count, selection.remote_count, selection.unavailable);
+        for (size_t j = 0; j < selector.observation_count(); ++j) {
+            const auto &observation = selector.observations()[j];
+            em_printfout("FW_SELECTION: request=%s agent=" MACSTRFMT " reason=%s", id,
+                MAC2STR(observation.agent.data()), em_orch_fwdnld_selector_t::reason_name(observation.outcome));
+        }
+        if (selection.status != status::matched) {
+            continue;
+        }
+
+        size_t sent = 0;
+        for (size_t j = 0; j < selection.count; ++j) {
+            const auto &al = selection.agents[j];
+            em_printfout("FW_SELECTION: request=%s matched_al=" MACSTRFMT, id, MAC2STR(al.data()));
+            if (dispatch_fwdnld_request(request, al)) {
+                ++sent;
+            }
+        }
+        if (!m_fwdnld.complete_dispatch(id)) {
+            m_fwdnld.cancel_request(id);
+            em_printfout("FW_DISPATCH: request=%s status=dispatch_completion_failed", id);
+            continue;
+        }
+        em_printfout("FW_DISPATCH: request=%s status=dispatch_complete selected=%zu sent=%zu not_sent=%zu",
+            id, selection.count, sent, selection.count - sent);
+    }
+}
 
 void em_orch_ctrl_t::orch_transient(em_cmd_t *pcmd, em_t *em)
 {

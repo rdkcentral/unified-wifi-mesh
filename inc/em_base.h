@@ -36,6 +36,7 @@ extern "C"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include "ec_base.h"
+#include "em_fwdnld_device_info.h"
 
 #define EM_MAX_NETWORKS	5
 #define EM_MAX_NET_SSIDS 5
@@ -3218,6 +3219,7 @@ typedef enum {
     em_bus_event_type_topo_publish,
     em_bus_event_type_metrics_updated,
     em_bus_event_type_client_disassoc_stats,
+    em_bus_event_type_fwdnld_service,
 
     em_bus_event_type_max
 } em_bus_event_type_t;
@@ -3395,6 +3397,10 @@ typedef struct {
 typedef struct {
     mac_address_t   al;
     mac_address_t   radio;
+    /* Optional identity observed in an M1, 0 for other M2 event producers.
+     * This is an internal event, not an IEEE 1905 wire structure. */
+    uint8_t firmware_identity_status;
+    em_fwdnld_identity_t firmware_identity;
 } em_bus_event_type_m2_tx_params_t;
 
 typedef struct {

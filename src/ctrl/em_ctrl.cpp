@@ -49,6 +49,8 @@
 #include "util.h"
 #include "wifi_util.h"
 #include "em_ext_hooks.h"
+#include <utility>
+#include <cstring>
 
 #ifdef AL_SAP
 #include "al_service_access_point.h"
@@ -276,9 +278,34 @@ void em_ctrl_t::handle_config_renew(em_bus_event_t *evt)
 
 void em_ctrl_t::handle_m2_tx(em_bus_event_t *evt)
 {
+    em_bus_event_type_m2_tx_params_t update{};
+    if (!evt || evt->data_len != sizeof(update)) {
+        em_printfout("Invalid M2 transmission event");
+        return;
+    }
+    memcpy(&update, evt->u.raw_buff, sizeof(update));
+
+    /* The existing M2 event owns the M1 snapshot. Do not select devices or
+       change the normal radio configuration orchestration here */
+    if (update.firmware_identity_status == em_fwdnld_identity_valid &&
+            em_fwdnld_validate_identity(&update.firmware_identity)) {
+        const auto &identity = update.firmware_identity;
+        em_printfout("FW_IDENTITY: agent=%s radio=%s manufacturer=%s oui=%s model=%s hw=%s sw=%s",
+            util::mac_to_string(update.al).c_str(), util::mac_to_string(update.radio).c_str(),
+            identity.manufacturer, identity.device_info.manufacturer_oui, identity.model,
+            identity.device_info.hardware_version, identity.device_info.software_version);
+    } else if (update.firmware_identity_status != em_fwdnld_identity_not_observed) {
+        em_printfout("FW_IDENTITY: agent=%s radio=%s identity=%s",
+            util::mac_to_string(update.al).c_str(), util::mac_to_string(update.radio).c_str(),
+            update.firmware_identity_status == em_fwdnld_identity_absent ? "absent" : "invalid");
+    }
+
+    // update the details to firmware download inventory
+    m_data_model.update_fwdnld_inventory(update);
+
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     int num;
-    
+
     if ((num = m_data_model.analyze_m2_tx(evt, pcmd)) > 0) {
         m_orch->submit_commands(pcmd, static_cast<unsigned int> (num));
     }
@@ -1077,10 +1104,21 @@ void em_ctrl_t::handle_1s_tick()
 
 }
 
+em_fwdnld_admission_t em_ctrl_t::cmd_fwdnld(em_fwdnld_request_t &&request)
+{
+    // orch_init() precedes RBUS method registration. The existing controller
+    // owns m_orch for its process lifetime; only its firmware inbox is touched here.
+    if (!m_orch)
+        return em_fwdnld_admission_t::not_ready;
+
+    return m_orch->submit_fwdnld_request(std::move(request));
+}
+
 void em_ctrl_t::handle_250ms_tick()
 {
     handle_dirty_dm();
     m_orch->handle_timeout();
+    m_orch->process_fwdnld_requests();
 }
 
 void em_ctrl_t::input_listener()
@@ -1128,6 +1166,14 @@ void em_ctrl_t::handle_nb_event(em_nb_event_t *evt)
 void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
 {
     switch (evt->type) {
+        case em_bus_event_type_fwdnld_service: {
+            em_fwdnld_service_message_t response{};
+            if (m_orch && evt->data_len == sizeof(response)) {
+                std::memcpy(&response, evt->u.raw_buff, sizeof(response));
+                m_orch->handle_fwdnld_service_response(response);
+            }
+            break;
+        }
         case em_bus_event_type_reset:
             handle_reset(evt);
             break;
@@ -1278,6 +1324,10 @@ void em_ctrl_t::handle_event(em_event_t *evt)
             break;
     }
 
+    // The manager's timeout can be starved by continuous events.
+    // Advance only the independent firmware inbox here; no radio state changes.
+    if (m_orch)
+        m_orch->process_fwdnld_requests();
 }
 
 void em_ctrl_t::handle_topo_publish(em_bus_event_t *evt)
@@ -2011,6 +2061,9 @@ void em_ctrl_t::start_complete()
             { bus_data_type_property, false, 0, 0, 0, NULL } },
         { const_cast<char*>(DE_STAMAP_DISASSOC), bus_element_type_method,
             { NULL, NULL , NULL, NULL, NULL, tr_181_t::disassociate_handler}, slow_speed, ZERO_TABLE,
+            { bus_data_type_property, false, 0, 0, 0, NULL } },
+        { const_cast<char*>(UWM_FIRMWARE_DOWNLOAD_METHOD), bus_element_type_method,
+            { NULL, NULL , NULL, NULL, NULL, tr_181_t::fwdnld_handler}, slow_speed, ZERO_TABLE,
             { bus_data_type_property, false, 0, 0, 0, NULL } }
         };
 

@@ -17,6 +17,11 @@
  */
 #include "em_ctrl.h"
 #include "tr_181.h"
+#include "em_fwdnld_input.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <utility>
 
 bus_error_t tr_181_t::setssid_handler(const char *method_name, bus_data_prop_t *input_data,
     bus_data_prop_t *output_data, void *async_handle)
@@ -487,4 +492,61 @@ bus_error_t tr_181_t::disassociate_handler(const char *method_name, bus_data_pro
     }
 
     return rc;
+}
+
+bus_error_t tr_181_t::fwdnld_handler(const char *method_name, bus_data_prop_t *input_data,
+    bus_data_prop_t *output_data, void *async_handle)
+{
+    (void)async_handle;
+
+    if (!method_name || std::strcmp(method_name, UWM_FIRMWARE_DOWNLOAD_METHOD) != 0)
+        return bus_error_invalid_method;
+
+    if (!output_data || output_data->is_data_set || output_data->next_data)
+        return bus_error_invalid_input;
+
+    em_fwdnld_request_t request;
+
+    const auto rc = em_fwdnld_parse_input(input_data, request);
+
+    if (rc != bus_error_success)
+        return rc;
+
+    constexpr char name[] = "Status";
+    constexpr char accepted[] = "Accepted";
+    constexpr char duplicate[] = "AlreadyAdmitted";
+
+    static_assert(sizeof(name) <= sizeof(output_data->name), "Output name exceeds bus capacity");
+
+    // Allocate before admission: a successful submission must not be followed
+    // by an allocation error while constructing the synchronous response.
+    void *value = std::malloc(sizeof(duplicate));
+    if (!value)
+        return bus_error_out_of_resources;
+
+    em_ctrl_t *ctrl = em_ctrl_t::get_em_ctrl_instance();
+    const auto admission = ctrl ? ctrl->cmd_fwdnld(std::move(request)) :
+        em_fwdnld_admission_t::not_ready;
+    if (admission != em_fwdnld_admission_t::accepted && admission != em_fwdnld_admission_t::duplicate) {
+        std::free(value);
+        if (admission == em_fwdnld_admission_t::conflict)
+            return bus_error_invalid_input;
+        if (admission == em_fwdnld_admission_t::full)
+            return bus_error_out_of_resources;
+        return bus_error_general;
+    }
+    const char *status = admission == em_fwdnld_admission_t::accepted ? accepted : duplicate;
+    const auto status_len = admission == em_fwdnld_admission_t::accepted ? sizeof(accepted) : sizeof(duplicate);
+    std::memcpy(value, status, status_len);
+    std::memcpy(output_data->name, name, sizeof(name));
+
+    output_data->name_len = sizeof(name);
+    output_data->value.data_type = bus_data_type_string;
+    output_data->value.raw_data.bytes = value;
+    output_data->value.raw_data_len = static_cast<unsigned int>(status_len);
+    output_data->status = bus_error_success;
+    output_data->ref_count = 1;
+    output_data->is_data_set = true;
+
+    return bus_error_success;
 }

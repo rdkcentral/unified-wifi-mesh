@@ -22,21 +22,22 @@
 #include "em.h"
 #include "em_orch.h"
 #include "ieee80211.h"
+#include <atomic>
 
 class em_mgr_t {
-   
+
     pthread_t   m_tid;
     bool m_exit;
     em_queue_t  m_queue;
 	unsigned int m_tick_demultiplex;
-	unsigned short m_msg_id;
+	std::atomic<unsigned short> m_msg_id{0};
 
 public:
-	pthread_mutex_t m_mutex;
+	pthread_mutex_t m_mutex = PTHREAD_MUTEX_INITIALIZER;
     hash_map_t      *m_em_map;
     unsigned int m_timeout;
     fd_set  m_rset;
-    
+
     
 	/**!
 	 * @brief Initializes the system with the specified data model path.
@@ -733,6 +734,14 @@ public:
 
 	virtual void handle_failed_conn_msg(unsigned char *data, unsigned int len) {}
 	virtual void handle_client_disassoc_stats_msg(unsigned char *data, unsigned int len) {}
+
+        /** Copy the Agent's local, cached firmware identity (no platform I/O).
+         * Controllers and managers without this optional identity return false. */
+        virtual bool get_fwdnld_device_identity(em_fwdnld_identity_t &identity)
+        {
+            (void)identity;
+            return false;
+        }
 
 	/**!
 	 * @brief Processes an event.

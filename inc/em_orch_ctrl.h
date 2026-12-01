@@ -20,10 +20,22 @@
 #define EM_ORCH_CTRL_H
 
 #include "em_orch.h"
+#include "em_orch_fwdnld.h"
 
 class em_orch_ctrl_t : public em_orch_t {
+    // Device-level firmware state is independent of the inherited radio queues.
+    em_orch_fwdnld_t m_fwdnld{};
+
+    // Controller event thread only. The per-device dispatcher is independent
+    // of the trigger; a future onboarding trigger can reuse it.
+    bool is_fwdnld_agent_onboarded(const em_fwdnld_al_mac_t &agent);
+    bool dispatch_fwdnld_request(const em_fwdnld_request_t &request, const em_fwdnld_al_mac_t &agent);
+    const char *get_fwdnld_local_device_reason(dm_easy_mesh_t *dm);
 
 public:
+    em_fwdnld_admission_t submit_fwdnld_request(em_fwdnld_request_t &&request);
+    void process_fwdnld_requests();
+    void handle_fwdnld_service_response(const em_fwdnld_service_message_t &response);
     
 	/**!
 	 * @brief Builds a list of candidates based on the provided command.

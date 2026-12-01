@@ -38,6 +38,10 @@
 #define DEVICE_WIFI_DATAELEMENTS_FAILED_CONNECTION               "Device.WiFi.DataElements.FailedConnectionEvent.FailedConnection!"
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_METRICS_UPDATED         "Device.WiFi.DataElements.Network.X_AIRTIES_MetricsUpdated!"
 #define DEVICE_WIFI_DATAELEMENTS_DISASSOCIATION                  "Device.WiFi.DataElements.DisassociationEvent.Disassociated!"
+#define UWM_DM_ROOT "Device.WiFi.DataElements.Network.UnifiedWiFiMesh."
+#define UWM_DM_EXTENDER UWM_DM_ROOT "Extender."
+#define UWM_DM_EXTENDER_FIRMWARE UWM_DM_EXTENDER "FirmwareManagement."
+#define UWM_FIRMWARE_DOWNLOAD_METHOD UWM_DM_EXTENDER_FIRMWARE "Download"
 
 #define LIST_OF_DEFINITION_NAME "List_Of_Def"
 #define MAX_NUM_OF_OBJECTS_NAME "Num_Of_Objects"
@@ -835,6 +839,14 @@ public:
      * @note Ownership of input and output buffers remains with the caller.
      */
     static bus_error_t disassociate_handler(const char *method_name, bus_data_prop_t *input_data,
+        bus_data_prop_t *output_data, void *async_handle);
+
+    /**
+     * @brief Validate an extender firmware download request.
+     * Input properties are borrowed; the bus adapter owns the returned output value.
+     * Accepted means the controller orchestrator owns the request; no download is started.
+     */
+    static bus_error_t fwdnld_handler(const char *method_name, bus_data_prop_t *input_data,
         bus_data_prop_t *output_data, void *async_handle);
 
     //Methods helper utilities

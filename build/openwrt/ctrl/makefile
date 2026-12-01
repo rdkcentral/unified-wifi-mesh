@@ -113,6 +113,8 @@ CTRL_SOURCES = $(wildcard $(ONEWIFI_EM_SRC)/em/*.cpp) \
 	$(wildcard $(ONEWIFI_EM_SRC)/ctrl/tr_181/wfa_data_model/*.cpp) \
 	$(ONEWIFI_EM_SRC)/orch/em_orch.cpp \
 	$(ONEWIFI_EM_SRC)/orch/em_orch_ctrl.cpp \
+	$(ONEWIFI_EM_SRC)/orch/em_orch_fwdnld.cpp \
+	$(ONEWIFI_EM_SRC)/orch/em_orch_fwdnld_selector.cpp \
 	$(wildcard $(ONEWIFI_EM_SRC)/utils/*.cpp) \
 
 ifneq ($(strip $(UWM_VENDOR_EXT_DIR)),)

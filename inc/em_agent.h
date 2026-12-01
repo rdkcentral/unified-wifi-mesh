@@ -29,6 +29,7 @@
 #include "bus.h"
 
 #include <string>
+#include <chrono>
 
 #ifdef AL_SAP
 #define DATA_SOCKET_PATH "/tmp/al_data_socket"
@@ -50,6 +51,26 @@ class em_agent_t : public em_mgr_t {
 	/* Orders the list read from OneWifi against the lists it publishes meanwhile */
 	pthread_mutex_t m_sta_list_mutex = PTHREAD_MUTEX_INITIALIZER;
 	unsigned int m_sta_list_events = 0;
+    pthread_mutex_t m_fwdnld_identity_mutex = PTHREAD_MUTEX_INITIALIZER;
+    em_fwdnld_identity_t m_fwdnld_identity{};
+    bool m_fwdnld_identity_ready = false;
+
+    // Firmware service reservations and replay records belong to the Agent event thread.
+    // Never refresh a lease on a duplicate request. No allocation or radio state mutation.
+    using fwdnld_clock = std::chrono::steady_clock;
+    static constexpr auto fwdnld_service_lease = std::chrono::seconds(60);
+    static constexpr size_t fwdnld_replay_capacity = 16;
+    struct fwdnld_service_record_t {
+        em_fwdnld_service_message_t request{};
+        em_fwdnld_service_status_t status = em_fwdnld_service_status_t::internal_error;
+        fwdnld_clock::time_point deadline{};
+        bool used = false;
+    };
+    std::array<fwdnld_service_record_t, fwdnld_replay_capacity> m_fwdnld_service_records{};
+
+    void handle_fwdnld_service_request(const em_fwdnld_service_message_t &request);
+    void fill_fwdnld_device_info();
+    static bool read_fwdnld_file_value(const char *path, const char *key, char separator, char *out, size_t capacity);
 
 	
 	/**!
@@ -408,6 +429,8 @@ public:
     bus_handle_t m_bus_hdl;
     bool do_start_dpp_onboarding = false;
     bool do_regen_dpp_uri = false;
+    bool get_fwdnld_device_identity(em_fwdnld_identity_t &identity) override;
+
 	/**
 	 * @brief Are we onboarding via DPP over Ethernet?
 	 */
