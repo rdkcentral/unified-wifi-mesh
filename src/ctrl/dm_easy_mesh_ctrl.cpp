@@ -4722,6 +4722,10 @@ int dm_easy_mesh_ctrl_t::analyze_command_disassoc(em_bus_event_t *evt, em_cmd_t 
                     if ((disassoc_obj = cJSON_GetObjectItem(sta_obj, "Disassociate")) == NULL) {
                         continue;
                     }
+                    if (disassoc_param.num >= MAX_STA_TO_DISASSOC) {
+                        em_printfout("Maximum STA entries reached (%u)", MAX_STA_TO_DISASSOC);
+                        break;
+                    }
 
                     dm_easy_mesh_t::string_to_macbytes(cJSON_GetStringValue(sta_mac_obj), 
                         disassoc_param.params[disassoc_param.num].sta_mac);
