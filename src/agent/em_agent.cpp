@@ -1196,13 +1196,13 @@ bool em_agent_t::send_scan_request(em_scan_params_t* scan_params, bool perform_f
 
     memcpy(scan_data.ruid, scan_params->ruid, sizeof(mac_address_t));
 
-    scan_data.num_operating_classes = scan_params->num_op_classes;
-    for (i = 0; i < scan_params->num_op_classes; i++) {
+    scan_data.num_operating_classes = std::min(scan_params->num_op_classes, static_cast<unsigned int>(EM_MAX_OPERATING_CLASS));
+    for (i = 0; i < scan_params->num_op_classes && i < EM_MAX_OPERATING_CLASS; i++) {
         scan_data.operating_classes[i].operating_class = scan_params->op_class[i].op_class;
-        scan_data.operating_classes[i].num_channels = scan_params->op_class[i].num_channels;
+        scan_data.operating_classes[i].num_channels = std::min(scan_params->op_class[i].num_channels, static_cast<unsigned int>(EM_MAX_CHANNELS));
         printf("Op Class: %d ", scan_params->op_class[i].op_class);
         printf("Channels: ");
-        for (j = 0; j < scan_params->op_class[i].num_channels; j++) {
+        for (j = 0; j < scan_params->op_class[i].num_channels && j < EM_MAX_CHANNELS; j++) {
             scan_data.operating_classes[i].channels[j] = scan_params->op_class[i].channels[j];
             printf("%d ", scan_params->op_class[i].channels[j]);
         }
