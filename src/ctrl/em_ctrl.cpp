@@ -408,6 +408,31 @@ void em_ctrl_t::handle_sta_mld_update(em_bus_event_t *evt)
     dm->apply_sta_mld_association(update.info);
 }
 
+void em_ctrl_t::handle_ap_mld_update(em_bus_event_t *evt)
+{
+    em_bus_event_type_ap_mld_update_params_t update;
+    dm_easy_mesh_t *dm;
+    unsigned int i;
+
+    if (evt->data_len != sizeof(update)) {
+        em_printfout("Invalid AP MLD update length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&update, evt->u.raw_buff, sizeof(update));
+    if (update.num_ap_mld > em_haul_type_max) {
+        em_printfout("Invalid AP MLD update count: %u", update.num_ap_mld);
+        return;
+    }
+    dm = get_data_model(GLOBAL_NET_ID, update.dev);
+    if (dm == NULL) {
+        em_printfout("Discarding AP MLD update for removed device");
+        return;
+    }
+    for (i = 0; i < update.num_ap_mld; i++) {
+        dm->apply_ap_mld_update(&update.info[i]);
+    }
+}
+
 void em_ctrl_t::handle_set_radio(em_bus_event_t *evt)
 {
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
@@ -1208,6 +1233,10 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
 
         case em_bus_event_type_sta_mld_update:
             handle_sta_mld_update(evt);
+            break;
+
+        case em_bus_event_type_ap_mld_update:
+            handle_ap_mld_update(evt);
             break;
 
         case em_bus_event_type_topo_publish:

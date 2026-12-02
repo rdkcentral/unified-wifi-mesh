@@ -251,6 +251,27 @@ void em_agent_t::handle_csa_beacon_frame(em_bus_event_t *evt)
     }
 }
 
+void em_agent_t::handle_ap_mld_update(em_bus_event_t *evt)
+{
+    em_bus_event_type_ap_mld_update_params_t update;
+    dm_easy_mesh_t *dm;
+    unsigned int i;
+
+    if (evt->data_len != sizeof(update)) {
+        em_printfout("Invalid AP MLD update length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&update, evt->u.raw_buff, sizeof(update));
+    if (update.num_ap_mld > em_haul_type_max) {
+        em_printfout("Invalid AP MLD update count: %u", update.num_ap_mld);
+        return;
+    }
+    dm = &m_data_model;
+    for (i = 0; i < update.num_ap_mld; i++) {
+        dm->apply_ap_mld_update(&update.info[i]);
+    }
+}
+
 void em_agent_t::handle_m2ctrl_configuration(em_bus_event_t *evt)
 {
     unsigned int num;
@@ -1548,8 +1569,12 @@ void em_agent_t::handle_bus_event(em_bus_event_t *evt)
         case em_bus_event_type_m2ctrl_configuration:
             handle_m2ctrl_configuration(evt);
             break;
+
+        case em_bus_event_type_ap_mld_update:
+            handle_ap_mld_update(evt);
+            break;
 		
-		case em_bus_event_type_onewifi_private_cb:
+	case em_bus_event_type_onewifi_private_cb:
             handle_onewifi_private_cb(evt);
             break;
         case em_bus_event_type_onewifi_mesh_sta_cb:

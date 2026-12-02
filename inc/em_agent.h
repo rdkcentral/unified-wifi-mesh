@@ -796,6 +796,7 @@ public:
 	 * calling this function.
 	 */
 	void handle_m2ctrl_configuration(em_bus_event_t *evt);
+	void handle_ap_mld_update(em_bus_event_t *evt);
     
 	/**!
 	 * @brief Handles the channel preference query event.
