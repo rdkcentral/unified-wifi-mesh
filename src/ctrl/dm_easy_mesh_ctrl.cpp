@@ -4116,6 +4116,10 @@ int dm_easy_mesh_ctrl_t::analyze_command_disassoc(em_bus_event_t *evt, em_cmd_t 
                     if ((disassoc_obj = cJSON_GetObjectItem(sta_obj, "Disassociate")) == NULL) {
                         continue;
                     }
+                    if (disassoc_param.num >= MAX_STA_TO_DISASSOC) {
+                        em_printfout("Maximum STA entries reached (%u)", MAX_STA_TO_DISASSOC);
+                        goto finish;
+                    }
 
                     dm_easy_mesh_t::string_to_macbytes(cJSON_GetStringValue(sta_mac_obj), 
                         disassoc_param.params[disassoc_param.num].sta_mac);
@@ -4140,6 +4144,10 @@ int dm_easy_mesh_ctrl_t::analyze_command_disassoc(em_bus_event_t *evt, em_cmd_t 
 
     num = analyze_sta_disassoc(disassoc_param, cmd);
     return num;
+
+finish:
+    cJSON_Delete(obj);
+    return EM_PARSE_ERR_CONFIG;
 }
 
 int dm_easy_mesh_ctrl_t::analyze_command_btm(em_bus_event_t *evt, em_cmd_t *cmd[])
@@ -4844,6 +4852,12 @@ int dm_easy_mesh_ctrl_t::analyze_remove_device(em_bus_event_t *evt, em_cmd_t *pc
         return 0;
 	}
 
+	if (cJSON_GetArraySize(dev_list_obj) > static_cast<int>(sizeof(dev_mac_to_keep) / sizeof(dev_mac_to_keep[0]))) {
+		em_printfout("Error: Device list size exceeds maximum allowed limit of %zu",
+                      sizeof(dev_mac_to_keep) / sizeof(dev_mac_to_keep[0]));
+		cJSON_Delete(obj);
+		return EM_PARSE_ERR_CONFIG;
+	}
 	for (i = 0; i < cJSON_GetArraySize(dev_list_obj); i++) {
 		id_obj = cJSON_GetObjectItem(cJSON_GetArrayItem(dev_list_obj, i), "ID");
 		tmp = cJSON_GetStringValue(id_obj);
