@@ -63,6 +63,7 @@ public:
     dm_radio_t *get_dm_radio(dm_easy_mesh_t *dm, char *instance, bool is_num);
     dm_sta_t *get_dm_bh_sta(dm_easy_mesh_t *dm, dm_radio_t *radio);
     const char* get_table_instance(const char *src, char *instance, size_t max_len, bool *is_num);
+    static bool is_valid_instance_token(const char *instance, bool is_num);
 
     bus_error_t network_get(char *event_name, raw_data_t *p_data);
     static bus_error_t network_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
@@ -88,6 +89,12 @@ public:
 
     void fill_comma_sep(em_short_string_t str[], size_t max, char *buf, size_t buf_sz);
     void fill_backhaul_down_macs(const em_device_info_t *di, char *buf, size_t buf_sz);
+    bus_error_t scanres_get(char *event_name, raw_data_t *p_data);
+    bus_error_t scanres_tget(char *event_name, raw_data_t *p_data);
+    static bus_error_t scanres_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t scanres_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+
+    void fill_comma_sep(em_short_string_t str[], size_t max, char *buf);
 
     /**!
      * @brief Format stored WSC AKM suite names as TR-181 akm_t values.
@@ -168,6 +175,12 @@ public:
     static bus_error_t sta_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t sta_tget_params(dm_easy_mesh_t *dm, const char *root, em_bss_info_t *bi, bus_data_prop_t **property);
     static bus_error_t sta_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+
+    bus_error_t unassocsta_get(char *event_name, raw_data_t *p_data);
+    bus_error_t unassocsta_tget(char *event_name, raw_data_t *p_data);
+    static bus_error_t unassocsta_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t unassocsta_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t unassocsta_tget_params(dm_easy_mesh_t *dm, const char *root, em_radio_info_t *ri, bus_data_prop_t **property);
 
     dm_ap_mld_t *get_dm_ap_mld(dm_easy_mesh_t *dm, char *instance, bool is_num);
     bus_error_t apmld_get(char *event_name, raw_data_t *p_data);
