@@ -296,6 +296,7 @@ void dm_bss_t::operator = (const dm_bss_t& obj)
     memcpy(&this->m_bss_info.ruid.name, &obj.m_bss_info.ruid.name, sizeof(em_interface_name_t));
     memcpy(&this->m_bss_info.ssid,&obj.m_bss_info.ssid, sizeof(ssid_t));
     this->m_bss_info.enabled = obj.m_bss_info.enabled;
+    this->m_bss_info.affiliated_ap_metrics = obj.m_bss_info.affiliated_ap_metrics;
     memcpy(&this->m_bss_info.est_svc_params_be,&obj.m_bss_info.est_svc_params_be,sizeof(em_string_t));
     memcpy(&this->m_bss_info.est_svc_params_bk,&obj.m_bss_info.est_svc_params_bk,sizeof(em_string_t));
     memcpy(&this->m_bss_info.est_svc_params_vi,&obj.m_bss_info.est_svc_params_vi,sizeof(em_string_t));
@@ -341,6 +342,8 @@ bool dm_bss_t::operator == (const dm_bss_t& obj)
     ret += (memcmp(&this->m_bss_info.ruid.name,&obj.m_bss_info.ruid.name,sizeof(em_interface_name_t)) != 0);
     ret += (memcmp(&this->m_bss_info.ssid,&obj.m_bss_info.ssid,sizeof(ssid_t)) != 0);
     ret += !(this->m_bss_info.enabled == obj.m_bss_info.enabled);
+    ret += (memcmp(&this->m_bss_info.affiliated_ap_metrics, &obj.m_bss_info.affiliated_ap_metrics,
+        sizeof(em_affiliated_ap_metrics_t)) != 0);
     ret += (memcmp(&this->m_bss_info.est_svc_params_be,&obj.m_bss_info.est_svc_params_be,sizeof(em_string_t)) != 0);
     ret += (memcmp(&this->m_bss_info.est_svc_params_bk,&obj.m_bss_info.est_svc_params_bk,sizeof(em_string_t)) != 0);
     ret += (memcmp(&this->m_bss_info.est_svc_params_vi,&obj.m_bss_info.est_svc_params_vi,sizeof(em_string_t)) != 0);

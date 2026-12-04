@@ -487,6 +487,24 @@ public:
 	void handle_sta_assoc_event(em_bus_event_t *evt);
 	void handle_sta_cap_update(em_bus_event_t *evt);
 	void handle_sta_mld_update(em_bus_event_t *evt);
+	/**!
+	 * @brief Processes a queued Associated STA Link Metrics Response on the controller thread.
+	 *
+	 * Resolves the source agent's radio, preferring one with an outstanding query.
+	 * MLD metadata updates are queued before this response and applied first.
+	 *
+	 * @param[in] evt Bus event carrying the complete received 1905 frame.
+	 */
+	void handle_assoc_sta_link_metrics_response_event(em_bus_event_t *evt);
+	/**!
+	 * @brief Processes a queued AP Metrics Response on the controller thread.
+	 *
+	 * Resolves the source agent's radios and processes the frame once per data model,
+	 * preserving peer-profile validation and TLV order.
+	 *
+	 * @param[in] evt Bus event carrying the complete received 1905 frame.
+	 */
+	void handle_ap_metrics_response_event(em_bus_event_t *evt);
 	void handle_ap_mld_update(em_bus_event_t *evt);
 	void handle_topo_publish(em_bus_event_t *evt);
 
@@ -524,8 +542,7 @@ public:
 	void handle_link_stats_alarm_report(em_bus_event_t *evt);
 	void handle_failed_conn_msg(unsigned char *data, unsigned int len) override;
 	/**!
-	 * @brief Validates and decodes a Client Disassociation Stats message on the radio thread
-	 * and queues it as a client_disassoc_stats bus event for the controller thread.
+	 * @brief Decodes a Client Disassociation Stats message and queues its client and per-link counters.
 	 *
 	 * @param[in] data Raw message
 	 * @param[in] len Message length
@@ -533,12 +550,24 @@ public:
 	void handle_client_disassoc_stats_msg(unsigned char *data, unsigned int len) override;
 
 	/**!
-	 * @brief Handles a decoded Client Disassociation Stats message: marks the STA
-	 * disassociated in the data model and publishes DisassociationEvent.Disassociated!.
+	 * @brief Handles decoded Client Disassociation Stats parameters, updates final counters,
+	 * marks the STA disassociated and publishes DisassociationEvent.Disassociated!.
 	 *
-	 * @param[in] evt Bus event carrying em_bus_event_type_client_disassoc_stats_params_t
+	 * @param[in] evt Bus event carrying em_bus_event_type_client_disassoc_stats_params_t.
 	 */
 	void handle_client_disassoc_stats_event(em_bus_event_t *evt);
+	/**!
+	 * @brief Applies queued Affiliated STA Metrics on the controller thread.
+	 *
+	 * Validates the event size and metric count, resolves the source agent's data
+	 * model, and applies the decoded host-order per-link counters. Marks STA
+	 * metrics for database update if at least one link was updated.
+	 *
+	 * @param[in] evt Bus event carrying em_bus_event_type_affiliated_sta_metrics_params_t.
+	 *
+	 * @note Invalid events and unavailable data models are logged and discarded.
+	 */
+	void handle_affiliated_sta_metrics_event(em_bus_event_t *evt);
 
 	/**!
 	 * @brief Remembers the BSS a client left (Topology Notification), forgets it when the

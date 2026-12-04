@@ -55,6 +55,8 @@ class dm_easy_mesh_t {
     bool m_is_ctlr = false;
     // Guards station maps and associated-STA-MLD rows shared between manager and radio threads.
     std::mutex m_sta_map_mutex;
+    // Guards AP MLD rows shared between manager and radio threads.
+    std::mutex m_ap_mld_mutex;
 
 public:
     webconfig_subdoc_data_t *m_wifi_data;
@@ -1704,6 +1706,9 @@ public:
 	void update_ap_mld_info(em_ap_mld_info_t *ap_mld_info);
 	static void update_ap_mld_info(void *dm, em_ap_mld_info_t *ap_mld_info);
 
+	// Copies every AP MLD record under the lock shared with update_ap_mld_info().
+	void copy_ap_mld_info(std::vector<em_ap_mld_info_t> &info);
+
 	// Applies an AP MLD from a received AP MLD Configuration TLV, including the BSS MLD MAC.
 	// Runs on the manager thread (em_bus_event_type_ap_mld_update).
 	void apply_ap_mld_update(em_ap_mld_info_t *ap_mld_info);
@@ -1717,10 +1722,17 @@ public:
 	void replace_assoc_sta_mld_info(const em_assoc_sta_mld_info_t &assoc_sta_mld_info);
 	// Copies the table and returns its count under the same lock.
 	unsigned int copy_assoc_sta_mld_info(em_assoc_sta_mld_info_t (&info)[EM_MAX_ASSOC_STA_MLD]);
+	// Copies configuration and runtime totals for the specified associated station MLD.
+	bool copy_assoc_sta_mld(const mac_address_t mac, dm_assoc_sta_mld_t &snapshot);
 	// Station-map mutations must run on the controller event thread.
 	void apply_sta_cap_to_maps(const char *key, em_sta_info_t *info);
 	void apply_sta_disassociation(const em_client_assoc_event_t &event);
 	void apply_sta_mld_association(const em_assoc_sta_mld_info_t &info);
+
+	// BSSID scopes per-link reports; without it, known MLDs receive totals and ordinary STAs prefer an associated row.
+	int update_sta_traffic_stats(const em_assoc_sta_traffic_stats_t &stats, const bssid_t *bssid = NULL);
+	// Resolves consolidated and pending rows independently, updating counters without changing association state.
+	int update_affiliated_sta_metrics(const em_affiliated_sta_metrics_t &metrics);
 
 	// Agent station-map access shared between manager and radio threads; each call takes the map lock.
 	void merge_assoc_sta_updates(dm_easy_mesh_t &src);
@@ -2269,6 +2281,7 @@ public:
 	 *
 	 * @param[in] sta_mac The MAC address of the station to find.
 	 * @param[in] bssid The BSSID of the network to search within.
+	 * @param[in] target Station map to search; defaults to the consolidated map.
 	 *
 	 * @returns A pointer to the `dm_sta_t` structure representing the station
 	 *          if found, or `nullptr` if the station is not found.
@@ -2276,7 +2289,8 @@ public:
 	 * @note Ensure that the MAC address and BSSID are valid and correspond to
 	 *       the network's configuration.
 	 */
-	dm_sta_t *find_sta(mac_address_t sta_mac, bssid_t bssid);
+	dm_sta_t *find_sta(const mac_address_t sta_mac, const bssid_t bssid,
+		em_target_sta_map_t target = em_target_sta_map_consolidated);
 
 	dm_sta_t *find_sta(mac_address_t sta_mac);
     
@@ -2333,6 +2347,84 @@ public:
 	int get_num_bss_for_associated_sta(mac_address_t sta_mac);
     
     bool is_sta_mld(mac_address_t sta_mac);
+
+	/**!
+	 * @brief Finds the associated Client MLD whose MLD MAC address matches sta_mld_mac.
+	 *
+	 * @param[in] sta_mld_mac Client MLD MAC address.
+	 *
+	 * @returns em_assoc_sta_mld_info_t* Client MLD, or NULL if sta_mld_mac is not a Client MLD.
+	 */
+	em_assoc_sta_mld_info_t *find_assoc_sta_mld_info(const mac_address_t sta_mld_mac);
+
+	/**!
+	 * @brief Finds the STA row of one Affiliated STA of a Client MLD.
+	 *
+	 * OneWifi normalizes an MLD client's MACAddress to its Client MLD MAC, and the
+	 * data model stores one STA row per link BSSID using that MLD MAC as the row ID.
+	 * The affiliated link MAC is used when reporting metrics, not for row lookup.
+	 *
+	 * @param[in] assoc_sta_mld_info Client MLD the Affiliated STA belongs to.
+	 * @param[in] affiliated_sta Affiliated STA metadata; its BSSID selects the row.
+	 *
+	 * @returns dm_sta_t* STA row, or NULL if the link has no row.
+	 */
+	dm_sta_t *find_affiliated_sta(em_assoc_sta_mld_info_t *assoc_sta_mld_info, em_affiliated_sta_info_t *affiliated_sta);
+
+	/**!
+	 * @brief Copies the STA row of one Affiliated STA of a Client MLD.
+	 *
+	 * The lookup and the copy are done under the STA map lock, so the snapshot stays valid
+	 * if the row is deleted on disassociation while a metrics TLV is being built.
+	 *
+	 * @param[in] assoc_sta_mld_info Client MLD the Affiliated STA belongs to.
+	 * @param[in] affiliated_sta Affiliated STA metadata; its BSSID selects the row.
+	 * @param[out] snapshot Receives the copy of the STA row.
+	 *
+	 * @returns true if the row was found and copied, false otherwise.
+	 */
+	bool copy_affiliated_sta(em_assoc_sta_mld_info_t *assoc_sta_mld_info, em_affiliated_sta_info_t *affiliated_sta, dm_sta_t *snapshot);
+
+	/**!
+	 * @brief Copies a retained disassociation STA row into an owning snapshot.
+	 *
+	 * Holds the STA map lock throughout lookup and copying. The snapshot remains
+	 * valid if the retained row is subsequently removed on reassociation.
+	 *
+	 * @param[in] sta_mac STA row ID; the Client MLD MAC for an affiliated link.
+	 * @param[in] bssid BSSID identifying the disassociated link.
+	 * @param[out] snapshot Receives the STA row, including a deep copy of its frame body.
+	 *
+	 * @retval true A matching row was found and copied.
+	 * @retval false Arguments are invalid or no matching disassociation row exists.
+	 */
+	bool copy_disassoc_sta(const mac_address_t sta_mac, const bssid_t bssid, dm_sta_t *snapshot);
+
+	/**!
+	 * @brief Updates the STA row of a link-metrics report under the STA map lock.
+	 *
+	 * Finds consolidated and pending rows by STA MAC and BSSID, or, for a Client MLD,
+	 * by the Affiliated STA link MAC and BSSID. Updates only the reported metric fields.
+	 * The lookups, updates and snapshot copy all happen under the lock.
+	 *
+	 * @param[in] link_addr STA MAC, or Affiliated STA link MAC, from the report.
+	 * @param[in] metrics Link metrics entry, including its BSSID, in wire byte order.
+	 * @param[out] snapshot Optional copy of the updated consolidated row, or pending row
+	 * if no consolidated row exists.
+	 *
+	 * @returns true if a row was found and updated, false otherwise.
+	 */
+	bool apply_sta_link_metrics(mac_address_t link_addr, const em_assoc_link_metrics_t &metrics,
+		dm_sta_t *snapshot);
+	bool apply_sta_link_metrics(mac_address_t link_addr, const em_assoc_ext_link_metrics_t &metrics);
+
+	/**!
+	 * @brief Finds a STA row by affiliated link MAC and BSSID.
+	 * @param[in] target Station map to search; defaults to the consolidated map.
+	 * The caller must hold m_sta_map_mutex throughout lookup and use of the returned row.
+	 */
+	dm_sta_t *find_affiliated_sta_by_link_addr(const mac_address_t link_addr, const bssid_t *bssid,
+		em_target_sta_map_t target = em_target_sta_map_consolidated);
 
 	/**!
 	 * @brief Converts a byte array to a hexadecimal string representation.

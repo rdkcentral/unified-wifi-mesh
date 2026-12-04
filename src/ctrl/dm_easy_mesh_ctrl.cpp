@@ -10627,6 +10627,12 @@ bus_error_t dm_easy_mesh_ctrl_t::affap_get_inner(char *event_name, raw_data_t *p
     }
     em_affiliated_ap_info_t *aai = &ami->affiliated_ap[idx - 1];
 
+    em_affiliated_ap_metrics_t metrics = {};
+    em_bss_info_t *bss = dm->get_bss_info_with_mac(aai->mac_addr);
+    if (bss != NULL) {
+        metrics = bss->affiliated_ap_metrics;
+    }
+
     if (strcmp(param, "BSSID") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, aai->mac_addr);
     } else if (strcmp(param, "LinkID") == 0) {
@@ -10634,23 +10640,23 @@ bus_error_t dm_easy_mesh_ctrl_t::affap_get_inner(char *event_name, raw_data_t *p
     } else if (strcmp(param, "RUID") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, aai->ruid.mac);
     } else if (strcmp(param, "PacketsSent") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, 0);
+        rc = dm_ctrl->raw_data_set(p_data, metrics.packets_sent);
     } else if (strcmp(param, "PacketsReceived") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, 0);
+        rc = dm_ctrl->raw_data_set(p_data, metrics.packets_received);
     } else if (strcmp(param, "ErrorsSent") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, 0);
+        rc = dm_ctrl->raw_data_set(p_data, metrics.packets_sent_errors);
     } else if (strcmp(param, "UnicastBytesSent") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, 0);
+        rc = dm_ctrl->raw_data_set(p_data, metrics.unicast_bytes_sent);
     } else if (strcmp(param, "UnicastBytesReceived") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, 0);
+        rc = dm_ctrl->raw_data_set(p_data, metrics.unicast_bytes_received);
     } else if (strcmp(param, "MulticastBytesSent") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, 0);
+        rc = dm_ctrl->raw_data_set(p_data, metrics.multicast_bytes_sent);
     } else if (strcmp(param, "MulticastBytesReceived") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, 0);
+        rc = dm_ctrl->raw_data_set(p_data, metrics.multicast_bytes_received);
     } else if (strcmp(param, "BroadcastBytesSent") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, 0);
+        rc = dm_ctrl->raw_data_set(p_data, metrics.broadcast_bytes_sent);
     } else if (strcmp(param, "BroadcastBytesReceived") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, 0);
+        rc = dm_ctrl->raw_data_set(p_data, metrics.broadcast_bytes_received);
     } else {
         em_printfout("Invalid param: %s", param);
         rc = bus_error_destination_not_found;
@@ -10714,19 +10720,24 @@ bus_error_t dm_easy_mesh_ctrl_t::affap_tget_params(dm_easy_mesh_t *dm, const cha
 
     for (unsigned int idx = 1; idx <= ami->num_affiliated_ap; idx++) {
         em_affiliated_ap_info_t *aai = &ami->affiliated_ap[idx - 1];
+        em_affiliated_ap_metrics_t metrics = {};
+        em_bss_info_t *bss = dm->get_bss_info_with_mac(aai->mac_addr);
+        if (bss != NULL) {
+            metrics = bss->affiliated_ap_metrics;
+        }
 
         dm_ctrl->property_append_tail(property, root, idx, "BSSID", aai->mac_addr);
         dm_ctrl->property_append_tail(property, root, idx, "LinkID", aai->link_id);
         dm_ctrl->property_append_tail(property, root, idx, "RUID", aai->ruid.mac);
-        dm_ctrl->property_append_tail(property, root, idx, "PacketsSent", 0);
-        dm_ctrl->property_append_tail(property, root, idx, "PacketsReceived", 0);
-        dm_ctrl->property_append_tail(property, root, idx, "ErrorsSent", 0);
-        dm_ctrl->property_append_tail(property, root, idx, "UnicastBytesSent", 0);
-        dm_ctrl->property_append_tail(property, root, idx, "UnicastBytesReceived", 0);
-        dm_ctrl->property_append_tail(property, root, idx, "MulticastBytesSent", 0);
-        dm_ctrl->property_append_tail(property, root, idx, "MulticastBytesReceived", 0);
-        dm_ctrl->property_append_tail(property, root, idx, "BroadcastBytesSent", 0);
-        dm_ctrl->property_append_tail(property, root, idx, "BroadcastBytesReceived", 0);
+        dm_ctrl->property_append_tail(property, root, idx, "PacketsSent", metrics.packets_sent);
+        dm_ctrl->property_append_tail(property, root, idx, "PacketsReceived", metrics.packets_received);
+        dm_ctrl->property_append_tail(property, root, idx, "ErrorsSent", metrics.packets_sent_errors);
+        dm_ctrl->property_append_tail(property, root, idx, "UnicastBytesSent", metrics.unicast_bytes_sent);
+        dm_ctrl->property_append_tail(property, root, idx, "UnicastBytesReceived", metrics.unicast_bytes_received);
+        dm_ctrl->property_append_tail(property, root, idx, "MulticastBytesSent", metrics.multicast_bytes_sent);
+        dm_ctrl->property_append_tail(property, root, idx, "MulticastBytesReceived", metrics.multicast_bytes_received);
+        dm_ctrl->property_append_tail(property, root, idx, "BroadcastBytesSent", metrics.broadcast_bytes_sent);
+        dm_ctrl->property_append_tail(property, root, idx, "BroadcastBytesReceived", metrics.broadcast_bytes_received);
     }
 
     return rc;
@@ -10742,10 +10753,9 @@ dm_assoc_sta_mld_t *dm_easy_mesh_ctrl_t::get_dm_sta_mld(dm_easy_mesh_t *dm, em_a
         for (unsigned int i = 0; i < dm->get_num_assoc_sta_mld(); i++) {
             dm_assoc_sta_mld_t *sta_mld = &dm->m_assoc_sta_mld[i]; /* no getter? */
             em_assoc_sta_mld_info_t *smi = sta_mld->get_assoc_sta_mld_info();
-            if (memcmp(ami->mac_addr, smi->ap_mld_mac_addr, sizeof(mac_address_t)) != 0) {
+            if (memcmp(ami->mac_addr, smi->ap_mld_mac_addr, sizeof(mac_address_t)) == 0) {
                 /* sta_mld does belong to ap_mld */
-                ++cnt;
-                if (cnt == idx) {
+                if (cnt++ == idx) {
                     return sta_mld;
                 }
             }
@@ -10756,6 +10766,9 @@ dm_assoc_sta_mld_t *dm_easy_mesh_ctrl_t::get_dm_sta_mld(dm_easy_mesh_t *dm, em_a
         char mac_str[18];
         dm_assoc_sta_mld_t *sta_mld = &dm->m_assoc_sta_mld[i]; /* no getter? */
         em_assoc_sta_mld_info_t *smi = sta_mld->get_assoc_sta_mld_info();
+        if (memcmp(ami->mac_addr, smi->ap_mld_mac_addr, sizeof(mac_address_t)) != 0) {
+            continue;
+        }
         dm_easy_mesh_t::macbytes_to_string(const_cast<unsigned char *> (smi->mac_addr), mac_str);
         if (strcmp(instance, mac_str) == 0) {
             return sta_mld;
@@ -10815,18 +10828,24 @@ bus_error_t dm_easy_mesh_ctrl_t::stamld_get_inner(char *event_name, raw_data_t *
         em_printfout("STAMLD not found");
         return bus_error_invalid_namespace;
     }
-    em_assoc_sta_mld_info_t *smi = sta_mld->get_assoc_sta_mld_info();
+    dm_assoc_sta_mld_t snapshot;
+    if (!dm->copy_assoc_sta_mld(sta_mld->m_assoc_sta_mld_info.mac_addr, snapshot)) {
+        return bus_error_invalid_namespace;
+    }
+    em_assoc_sta_mld_info_t *smi = snapshot.get_assoc_sta_mld_info();
 
     dm_sta_t *sta = static_cast<dm_sta_t *> (hash_map_get_first(dm->m_sta_map));
     em_sta_info_t *si = NULL;
     while (sta != NULL) {
         si = sta->get_sta_info();
-        if (si->associated && memcmp(smi->mac_addr, si->id, sizeof(mac_addr_t)) != 0) {
+        if (si->associated && memcmp(smi->mac_addr, si->id, sizeof(mac_addr_t)) == 0) {
             break;
         }
         sta = static_cast<dm_sta_t *> (hash_map_get_next(dm->m_sta_map, sta));
         si = NULL;
     }
+
+    const em_assoc_sta_traffic_stats_t &client_stats = snapshot.m_client_traffic_stats;
 
     if (strcmp(param, "MLDMACAddress") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, smi->mac_addr);
@@ -10835,19 +10854,19 @@ bus_error_t dm_easy_mesh_ctrl_t::stamld_get_inner(char *event_name, raw_data_t *
     } else if (strcmp(param, "LastConnectTime") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, si ? si->last_conn_time : 0);
     } else if (strcmp(param, "BytesSent") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, si ? si->bytes_tx : 0);
+        rc = dm_ctrl->raw_data_set(p_data, client_stats.tx_bytes);
     } else if (strcmp(param, "BytesReceived") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, si ? si->bytes_rx : 0);
+        rc = dm_ctrl->raw_data_set(p_data, client_stats.rx_bytes);
     } else if (strcmp(param, "PacketsSent") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, si ? si->pkts_tx : 0);
+        rc = dm_ctrl->raw_data_set(p_data, client_stats.tx_pkts);
     } else if (strcmp(param, "PacketsReceived") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, si ? si->pkts_rx : 0);
+        rc = dm_ctrl->raw_data_set(p_data, client_stats.rx_pkts);
     } else if (strcmp(param, "ErrorsSent") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, si ? si->errors_tx : 0);
+        rc = dm_ctrl->raw_data_set(p_data, client_stats.tx_pkt_errors);
     } else if (strcmp(param, "ErrorsReceived") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, si ? si->errors_rx : 0);
+        rc = dm_ctrl->raw_data_set(p_data, client_stats.rx_pkt_errors);
     } else if (strcmp(param, "RetransCount") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, si ? si->retrans_count : 0);
+        rc = dm_ctrl->raw_data_set(p_data, client_stats.retx_cnt);
     } else if (strcmp(param, "AffiliatedSTANumberOfEntries") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, smi->num_affiliated_sta);
     } else {
@@ -10916,7 +10935,11 @@ bus_error_t dm_easy_mesh_ctrl_t::stamld_tget_params(dm_easy_mesh_t *dm, const ch
     for (unsigned int cnt = 0; cnt < dm->get_num_assoc_sta_mld(); cnt++) {
         /* First find assoc_sta_mld for this ap_mld */
         dm_assoc_sta_mld_t *sta_mld = &dm->m_assoc_sta_mld[cnt]; /* no getter? */
-        em_assoc_sta_mld_info_t *smi = sta_mld->get_assoc_sta_mld_info();
+        dm_assoc_sta_mld_t snapshot;
+        if (!dm->copy_assoc_sta_mld(sta_mld->m_assoc_sta_mld_info.mac_addr, snapshot)) {
+            return bus_error_invalid_namespace;
+        }
+        em_assoc_sta_mld_info_t *smi = snapshot.get_assoc_sta_mld_info();
         if (memcmp(ami->mac_addr, smi->ap_mld_mac_addr, sizeof(mac_address_t)) != 0) {
             /* sta_mld does not belong to this ap_mld, skip */
             continue;
@@ -10926,7 +10949,7 @@ bus_error_t dm_easy_mesh_ctrl_t::stamld_tget_params(dm_easy_mesh_t *dm, const ch
         em_sta_info_t *si = NULL;
         while (sta != NULL) {
             si = sta->get_sta_info();
-            if (si->associated && memcmp(smi->mac_addr, si->id, sizeof(mac_addr_t)) != 0) {
+            if (si->associated && memcmp(smi->mac_addr, si->id, sizeof(mac_addr_t)) == 0) {
                 break;
             }
             sta = static_cast<dm_sta_t *> (hash_map_get_next(dm->m_sta_map, sta));
@@ -10934,16 +10957,18 @@ bus_error_t dm_easy_mesh_ctrl_t::stamld_tget_params(dm_easy_mesh_t *dm, const ch
         }
         ++idx;
 
+        const em_assoc_sta_traffic_stats_t &client_stats = snapshot.m_client_traffic_stats;
+
         dm_ctrl->property_append_tail(property, root, idx, "MLDMACAddress", smi->mac_addr);
         dm_ctrl->property_append_tail(property, root, idx, "IsbSTA", 0);
         dm_ctrl->property_append_tail(property, root, idx, "LastConnectTime", si ? si->last_conn_time : 0);
-        dm_ctrl->property_append_tail(property, root, idx, "BytesReceived", si ? si->bytes_rx : 0);
-        dm_ctrl->property_append_tail(property, root, idx, "BytesSent", si ? si->bytes_tx : 0);
-        dm_ctrl->property_append_tail(property, root, idx, "PacketsReceived", si ? si->pkts_rx : 0);
-        dm_ctrl->property_append_tail(property, root, idx, "PacketsSent", si ? si->pkts_tx : 0);
-        dm_ctrl->property_append_tail(property, root, idx, "ErrorsReceived", si ? si->errors_rx : 0);
-        dm_ctrl->property_append_tail(property, root, idx, "ErrorsSent", si ? si->errors_tx : 0);
-        dm_ctrl->property_append_tail(property, root, idx, "RetransCount", si ? si->retrans_count : 0);
+        dm_ctrl->property_append_tail(property, root, idx, "BytesReceived", client_stats.rx_bytes);
+        dm_ctrl->property_append_tail(property, root, idx, "BytesSent", client_stats.tx_bytes);
+        dm_ctrl->property_append_tail(property, root, idx, "PacketsReceived", client_stats.rx_pkts);
+        dm_ctrl->property_append_tail(property, root, idx, "PacketsSent", client_stats.tx_pkts);
+        dm_ctrl->property_append_tail(property, root, idx, "ErrorsReceived", client_stats.rx_pkt_errors);
+        dm_ctrl->property_append_tail(property, root, idx, "ErrorsSent", client_stats.tx_pkt_errors);
+        dm_ctrl->property_append_tail(property, root, idx, "RetransCount", client_stats.retx_cnt);
         dm_ctrl->property_append_tail(property, root, idx, "AffiliatedSTANumberOfEntries", smi->num_affiliated_sta);
 
         dm_ctrl->property_append_tail(property, root, idx, "STAMLDConfig.EMLMRSupport", smi->emlmr);
@@ -11160,15 +11185,10 @@ bus_error_t dm_easy_mesh_ctrl_t::affsta_get_inner(char *event_name, raw_data_t *
     }
     em_affiliated_sta_info_t *asi = &smi->affiliated_sta[idx - 1];
 
-    dm_sta_t *sta = static_cast<dm_sta_t *> (hash_map_get_first(dm->m_sta_map));
+    dm_sta_t sta;
     em_sta_info_t *si = NULL;
-    while (sta != NULL) {
-        si = sta->get_sta_info();
-        if (si->associated && memcmp(asi->link_addr, si->id, sizeof(mac_addr_t)) != 0) {
-            break;
-        }
-        sta = static_cast<dm_sta_t *> (hash_map_get_next(dm->m_sta_map, sta));
-        si = NULL;
+    if (dm->copy_affiliated_sta(smi, asi, &sta)) {
+        si = &sta.m_sta_info;
     }
 
     if (strcmp(param, "MACAddress") == 0) {
@@ -11265,15 +11285,10 @@ bus_error_t dm_easy_mesh_ctrl_t::affsta_tget_params(dm_easy_mesh_t *dm, const ch
 
     for (unsigned int idx = 1; idx <= smi->num_affiliated_sta; idx++) {
         em_affiliated_sta_info_t *asi = &smi->affiliated_sta[idx - 1];
-        dm_sta_t *sta = static_cast<dm_sta_t *> (hash_map_get_first(dm->m_sta_map));
+        dm_sta_t sta;
         em_sta_info_t *si = NULL;
-        while (sta != NULL) {
-            si = sta->get_sta_info();
-            if (si->associated && memcmp(asi->link_addr, si->id, sizeof(mac_addr_t)) != 0) {
-                break;
-            }
-            sta = static_cast<dm_sta_t *> (hash_map_get_next(dm->m_sta_map, sta));
-            si = NULL;
+        if (dm->copy_affiliated_sta(smi, asi, &sta)) {
+            si = &sta.m_sta_info;
         }
 
         dm_ctrl->property_append_tail(property, root, idx, "MACAddress", asi->link_addr);
