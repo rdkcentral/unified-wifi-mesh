@@ -663,6 +663,10 @@ void dm_easy_mesh_list_t::put_bss(const char *key, const dm_bss_t *bss)
 	}
 
 	if ((pbss = dm->find_matching_bss(&id)) == NULL) {
+		if (dm->m_num_bss >= EM_MAX_BSSS) {
+			em_printfout("Maximum BSS limit reached (%u)", EM_MAX_BSSS);
+			return;
+		}
 		pbss = &dm->m_bss[dm->m_num_bss];
 		dm->m_num_bss++;
 	}	
@@ -1762,8 +1766,6 @@ dm_easy_mesh_t *dm_easy_mesh_list_t::create_data_model(const char *net_id, const
 		em_printfout("Backhaul mac updated to :%s device media:%d backhaul media:%d",
 			util::mac_to_string(dev->m_device_info.backhaul_mac.mac).c_str(),
 			dev->m_device_info.id.media, dev->m_device_info.backhaul_mac.media);
-		//Update the easymesh configuration file to specify colocated agent as true.
-		dev->update_easymesh_json_cfg(true);
 	} else {
         em_printfout("Initializing device for data model... with AL-mac: %s", util::mac_to_string(al_intf->mac).c_str());
         dm->set_id();
