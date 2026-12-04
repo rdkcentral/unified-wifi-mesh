@@ -24,11 +24,12 @@
 class dm_assoc_sta_mld_t {
 public:
     em_assoc_sta_mld_info_t    m_assoc_sta_mld_info;
+    em_assoc_sta_traffic_stats_t m_client_traffic_stats{};
 
 public:
     
 	/**!
-	 * @brief Initializes the association station MLD information structure.
+	 * @brief Initializes the association station MLD configuration and traffic totals.
 	 *
 	 * This function sets the memory of the association station MLD information
 	 * structure to zero, effectively initializing it.
@@ -36,7 +37,11 @@ public:
 	 * @returns int
 	 * @retval 0 on successful initialization.
 	 */
-	int init() { memset(&m_assoc_sta_mld_info, 0, sizeof(em_assoc_sta_mld_info_t)); return 0; }
+	int init() {
+        memset(&m_assoc_sta_mld_info, 0, sizeof(em_assoc_sta_mld_info_t));
+        m_client_traffic_stats = {};
+        return 0;
+    }
     
 	/**!
 	 * @brief Retrieves the AP MLD information.
@@ -79,9 +84,8 @@ public:
 	 * @brief Encodes the metrics an AP Metrics Response updates.
 	 *
 	 * @param[in] obj The JSON object to add the metrics to.
-	 * @param[in] sta_map The station map the metrics are taken from.
 	 */
-	void encode_metrics(cJSON *obj, hash_map_t *sta_map);
+	void encode_metrics(cJSON *obj);
 
     bool operator == (const dm_assoc_sta_mld_t& obj);
     void operator = (const dm_assoc_sta_mld_t& obj);
