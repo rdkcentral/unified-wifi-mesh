@@ -94,8 +94,6 @@ public:
     static bus_error_t scanres_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t scanres_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
-    void fill_comma_sep(em_short_string_t str[], size_t max, char *buf);
-
     /**!
      * @brief Format stored WSC AKM suite names as TR-181 akm_t values.
      *
