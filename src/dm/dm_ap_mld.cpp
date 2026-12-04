@@ -58,6 +58,7 @@ void dm_ap_mld_t::operator = (const dm_ap_mld_t& obj)
     this->m_ap_mld_info.nstr = obj.m_ap_mld_info.nstr;
     this->m_ap_mld_info.emlsr = obj.m_ap_mld_info.emlsr;
     this->m_ap_mld_info.emlmr = obj.m_ap_mld_info.emlmr;
+    this->m_ap_mld_info.haul_type = obj.m_ap_mld_info.haul_type;
     this->m_ap_mld_info.num_affiliated_ap = obj.m_ap_mld_info.num_affiliated_ap;
     for(unsigned int i = 0; i < this->m_ap_mld_info.num_affiliated_ap; i++) {
         memcpy(&this->m_ap_mld_info.affiliated_ap[i].ruid.mac, &obj.m_ap_mld_info.affiliated_ap[i].ruid.mac, sizeof(mac_address_t));
@@ -82,7 +83,16 @@ bool dm_ap_mld_t::operator == (const dm_ap_mld_t& obj)
     ret += !(this->m_ap_mld_info.emlsr == obj.m_ap_mld_info.emlsr);
     ret += !(this->m_ap_mld_info.emlmr == obj.m_ap_mld_info.emlmr);
     ret += !(this->m_ap_mld_info.num_affiliated_ap == obj.m_ap_mld_info.num_affiliated_ap);
-    ret += (memcmp(&this->m_ap_mld_info.affiliated_ap,&obj.m_ap_mld_info.affiliated_ap,sizeof(em_affiliated_ap_info_t)) != 0);
+
+    for (unsigned int i = 0; (ret == 0) && (i < this->m_ap_mld_info.num_affiliated_ap) && (i < EM_MAX_AP_MLD); i++) {
+        const em_affiliated_ap_info_t *a = &this->m_ap_mld_info.affiliated_ap[i];
+        const em_affiliated_ap_info_t *b = &obj.m_ap_mld_info.affiliated_ap[i];
+        ret += !(a->mac_addr_valid == b->mac_addr_valid);
+        ret += !(a->link_id_valid == b->link_id_valid);
+        ret += !(a->link_id == b->link_id);
+        ret += (memcmp(a->ruid.mac, b->ruid.mac, sizeof(mac_address_t)) != 0);
+        ret += (memcmp(a->mac_addr, b->mac_addr, sizeof(mac_address_t)) != 0);
+    }
 
     if (ret > 0)
         return false;
