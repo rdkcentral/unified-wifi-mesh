@@ -347,6 +347,27 @@ class em_metrics_t {
 	int handle_ap_ext_metrics_tlv(unsigned char *buff, unsigned int tlv_len);
 
 	/**!
+	 * @brief Stores Affiliated AP Metrics separately from BSS-wide counters,
+	 * keyed by the TLV's BSSID.
+	 *
+	 * @param[in] buff TLV value.
+	 * @param[in] tlv_len Length of the TLV value.
+	 *
+	 * @returns 0 on success, -1 if invalid or no matching affiliated AP exists.
+	 */
+	int handle_affiliated_ap_metrics_tlv(unsigned char *buff, unsigned int tlv_len);
+
+	/**!
+	 * @brief Updates the per-link STA counters from an Affiliated STA Metrics TLV.
+	 *
+	 * @param[in] buff TLV value.
+	 * @param[in] tlv_len Length of the TLV value.
+	 *
+	 * @returns 0 on success, -1 if invalid or no matching affiliated STA row exists.
+	 */
+	int handle_affiliated_sta_metrics_tlv(unsigned char *buff, unsigned int tlv_len);
+
+	/**!
 	 * @brief Handles the Radio Metrics tlv.
 	 *
 	 * This function stores the radio noise and transmit/receive metrics into the radio.
@@ -367,7 +388,7 @@ class em_metrics_t {
 	 * station link metrics and stores it in the provided buffer.
 	 *
 	 * @param[out] buff Pointer to the buffer where the TLV will be stored.
-	 * @param[in] sta_mac MAC address of the station for which the metrics are being created.
+	 * @param[in] sta_mac MAC address to encode in the TLV.
 	 * @param[in] sta Pointer to the station data structure containing metrics information.
 	 *
 	 * @returns short The length of the TLV created.
@@ -385,7 +406,7 @@ class em_metrics_t {
 	 * for the station link metrics associated with a given station MAC address.
 	 *
 	 * @param[out] buff Buffer where the TLV will be stored.
-	 * @param[in] sta_mac MAC address of the station for which the metrics are being created.
+	 * @param[in] sta_mac MAC address to encode in the TLV.
 	 * @param[in] sta Pointer to the station data structure containing metrics information.
 	 *
 	 * @returns A short integer indicating the success or failure of the operation.
@@ -553,6 +574,28 @@ class em_metrics_t {
 	 * @note Ensure that the buffer is adequately sized to hold the TLV report.
 	 */
 	short create_assoc_wifi6_sta_sta_report_tlv(unsigned char *buff, const dm_sta_t *const sta);
+
+	/**!
+	 * @brief Creates an Associated STA Traffic Stats TLV value (17.2.35) for a Client MLD,
+	 * aggregated over all of its Affiliated STAs.
+	 *
+	 * @param[out] buff Pointer to the buffer where the TLV value will be stored.
+	 * @param[in] assoc_sta_mld_info Client MLD to be reported.
+	 *
+	 * @returns short Length of the TLV value.
+	 */
+	short create_assoc_sta_mld_traffic_stats_tlv(unsigned char *buff, em_assoc_sta_mld_info_t *assoc_sta_mld_info);
+
+	/**!
+	 * @brief Creates an Affiliated AP Metrics TLV value (17.2.101), counting only
+	 * Client MLD traffic through the Affiliated AP's BSSID.
+	 *
+	 * @param[out] buff Pointer to the buffer where the TLV value will be stored.
+	 * @param[in] affiliated_ap Affiliated AP to be reported.
+	 *
+	 * @returns short Length of the TLV value.
+	 */
+	short create_affiliated_ap_metrics_tlv(unsigned char *buff, em_affiliated_ap_info_t *affiliated_ap);
 
 	int create_link_stats_alarm_tlv(unsigned char *buff);
 
@@ -766,6 +809,23 @@ public:
 	 * @note Ensure that the buffer is large enough to hold the TLV data.
 	 */
 	virtual short create_assoc_sta_traffic_stats_tlv(unsigned char *buff, const dm_sta_t *const sta);
+
+	/**!
+	 * @brief Creates an Affiliated STA Metrics TLV value (17.2.100).
+	 *
+	 * Resolves the STA row by MLD/link identity and BSSID in the requested map,
+	 * then encodes its counters. Missing rows produce zero counters.
+	 *
+	 * @param[out] buff Pointer to the buffer where the TLV value will be stored.
+	 * @param[in] assoc_sta_mld_info Client MLD and affiliated link information.
+	 * @param[in] affiliated_sta Affiliated STA to be reported.
+	 * @param[in] target STA map to search.
+	 *
+	 * @returns short Length of the TLV value, or zero for invalid arguments.
+	 */
+	short create_affiliated_sta_metrics_tlv(unsigned char *buff,
+		em_assoc_sta_mld_info_t *assoc_sta_mld_info, em_affiliated_sta_info_t *affiliated_sta,
+		em_target_sta_map_t target);
 
 	short send_single_beacon_metrics_query_msg();
 
