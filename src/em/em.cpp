@@ -2097,12 +2097,31 @@ unsigned short em_t::create_traffic_separation_policy_tlv(unsigned char *buff)
 
     // get total ssid count
     unsigned char ssids_num = dm->get_num_network_ssid();
+    unsigned char ssids_written = 0;
+
     *tmp = static_cast<unsigned char>(ssids_num);
     tmp += sizeof(unsigned char);
     len += sizeof(unsigned char);
 
     for (i = 0; i < ssids_num; i++) {
         net_ssid = dm->get_network_ssid(i);
+
+        // The backhaul BSS should not be advertised.
+       
+        bool is_backhaul = false;
+        for (unsigned int h = 0; (h < net_ssid->m_network_ssid_info.num_hauls) && (h < EM_MAX_HAUL_TYPES); h++) {
+            if (net_ssid->m_network_ssid_info.haul_type[h] == em_haul_type_backhaul) {
+                is_backhaul = true;
+		break;
+            }
+        }
+        if (is_backhaul || ( !net_ssid->m_network_ssid_info.enable)) {
+            em_printfout(" TRAFFIC SEPARATION skipping SSID='%s' (%s)",
+                         net_ssid->m_network_ssid_info.ssid,
+                         is_backhaul ? "backhaul" : "disabled");
+            continue;
+        }
+        ssids_written++;
 
         std::vector<unsigned char> ssid_bytes(net_ssid->m_network_ssid_info.ssid, 
                     net_ssid->m_network_ssid_info.ssid + strlen(net_ssid->m_network_ssid_info.ssid));
@@ -2122,6 +2141,7 @@ unsigned short em_t::create_traffic_separation_policy_tlv(unsigned char *buff)
         len += sizeof(unsigned short);
 	    em_printfout(" TRAFFIC SEPARATION SSID='%.*s' Len=%u, VLAN=%u ",ssid_len,ssid_bytes.data(), ssid_len, net_ssid->m_network_ssid_info.vlan_id);
     }
+    *buff = ssids_written;  // SSID count: only the entries actually written
     em_printfout("Length: %d ", len);
     return len;
 }
