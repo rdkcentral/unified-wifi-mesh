@@ -68,6 +68,33 @@ TEST_F(StationUpdatesTest, DisassociationPreservesOwnedFrameAndMetrics)
     EXPECT_EQ(pending->m_sta_info.frame_body[1499], 0x7f);
 }
 
+TEST_F(StationUpdatesTest, MldReportMetadataResolvesFollowingLinkMetrics)
+{
+    seed_station(0);
+    em_assoc_sta_mld_info_t metadata = {};
+    memcpy(metadata.mac_addr, info.id, sizeof(mac_address_t));
+    metadata.num_affiliated_sta = 1;
+    memcpy(metadata.affiliated_sta[0].bssid, info.bssid, sizeof(bssid_t));
+    metadata.affiliated_sta[0].link_addr[5] = 9;
+
+    em_assoc_link_metrics_t metrics = {};
+    memcpy(metrics.bssid, info.bssid, sizeof(bssid_t));
+    metrics.est_mac_data_rate_dl = htonl(1234);
+    metrics.rcpi = 80;
+    dm_sta_t snapshot;
+    EXPECT_FALSE(dm->apply_sta_link_metrics(metadata.affiliated_sta[0].link_addr, metrics, &snapshot));
+
+    dm->replace_assoc_sta_mld_info(metadata);
+    dm->apply_sta_mld_association(metadata);
+    ASSERT_TRUE(dm->apply_sta_link_metrics(metadata.affiliated_sta[0].link_addr, metrics, &snapshot));
+    EXPECT_EQ(snapshot.m_sta_info.est_dl_rate, 1234u);
+    EXPECT_EQ(snapshot.m_sta_info.rcpi, 80);
+    EXPECT_EQ(memcmp(snapshot.m_sta_info.id, info.id, sizeof(mac_address_t)), 0);
+    auto *stored = static_cast<dm_sta_t *>(hash_map_get(dm->m_sta_map, key));
+    ASSERT_NE(stored, nullptr);
+    EXPECT_EQ(stored->m_sta_info.est_dl_rate, 1234u);
+}
+
 TEST_F(StationUpdatesTest, AssociationChangesPreservePendingOnlyStationData)
 {
     std::vector<unsigned char> body(1500, 0x7f);
@@ -260,6 +287,36 @@ TEST_F(StationUpdatesTest, MetricsSnapshotDuringAssociationAndDeletion)
     }
     stop.store(true);
     writer.join();
+}
+
+TEST_F(StationUpdatesTest, RetainedLinkCountersClearOnReassociation)
+{
+    seed_station(0);
+    em_assoc_sta_mld_info_t mld = {};
+    memcpy(mld.mac_addr, info.id, sizeof(mac_address_t));
+    mld.num_affiliated_sta = 1;
+    memcpy(mld.affiliated_sta[0].bssid, info.bssid, sizeof(bssid_t));
+    dm_sta_t snapshot;
+    ASSERT_TRUE(dm->copy_affiliated_sta(&mld, &mld.affiliated_sta[0], &snapshot));
+    EXPECT_EQ(snapshot.m_sta_info.pkts_tx, 123u);
+
+    dm_easy_mesh_t removal;
+    ASSERT_EQ(removal.init(), 0);
+    hash_map_put(removal.m_sta_dassoc_map, strdup(key), new dm_sta_t(&info));
+    dm->merge_assoc_sta_updates(removal);
+    auto *retained = static_cast<dm_sta_t *>(hash_map_get(dm->m_sta_dassoc_map, key));
+    ASSERT_NE(retained, nullptr);
+    EXPECT_FALSE(retained->m_sta_info.associated);
+    EXPECT_EQ(retained->m_sta_info.pkts_tx, 123u);
+
+    dm_easy_mesh_t association;
+    ASSERT_EQ(association.init(), 0);
+    info.pkts_tx = 456;
+    hash_map_put(association.m_sta_assoc_map, strdup(key), new dm_sta_t(&info));
+    dm->merge_assoc_sta_updates(association);
+    EXPECT_EQ(hash_map_get(dm->m_sta_dassoc_map, key), nullptr);
+    ASSERT_TRUE(dm->copy_affiliated_sta(&mld, &mld.affiliated_sta[0], &snapshot));
+    EXPECT_EQ(snapshot.m_sta_info.pkts_tx, 456u);
 }
 
 TEST_F(StationUpdatesTest, MldTableSnapshotOwnsCountAndRows)

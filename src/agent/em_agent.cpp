@@ -633,6 +633,51 @@ void em_agent_t::handle_recv_client_disassoc_stats(em_bus_event_t *event)
         // The TLV counters are 32-bit; OneWifi reports 64-bit values.
         *c.dst = static_cast<unsigned int>(static_cast<unsigned long long>(item->valuedouble));
     }
+
+    // A Client MLD carries its final per-link counters in the event itself (17.2.100)
+    cJSON *links_item = cJSON_GetObjectItem(obj, "Affiliated STA Metrics");
+    if (cJSON_IsArray(links_item)) {
+        const int reported_links = cJSON_GetArraySize(links_item);
+        const int num_links = reported_links > EM_MAX_BANDS ? 0 : reported_links;
+        if (num_links == 0 && reported_links != 0) {
+            em_printfout("Client disassoc stats has too many Affiliated STA Metrics (%d); sending whole-client stats only",
+                reported_links);
+        }
+        for (int i = 0; i < num_links; i++) {
+            cJSON *link = cJSON_GetArrayItem(links_item, i);
+            em_affiliated_sta_metrics_t *metric = &evt_copy->affiliated_metrics[i];
+            cJSON *mac_item = cJSON_GetObjectItem(link, "STA MacAddress");
+            // The TLV struct is packed, so read into locals instead of taking member addresses
+            static const char *counter_names[] = { "BytesSent", "BytesReceived", "PacketsSent",
+                "PacketsReceived", "TxPacketsErrors" };
+            unsigned int counter_values[5];
+            if (!cJSON_IsString(mac_item)) {
+                em_printfout("Client disassoc stats Affiliated STA Metrics[%d] missing STA MacAddress, drop", i);
+                cJSON_Delete(obj);
+                free(evt_copy);
+                return;
+            }
+            dm_easy_mesh_t::string_to_macbytes(mac_item->valuestring, metric->sta_mac_addr);
+            for (unsigned int counter_index = 0; counter_index < 5; counter_index++) {
+                cJSON *item = cJSON_GetObjectItem(link, counter_names[counter_index]);
+                if (!cJSON_IsNumber(item)) {
+                    em_printfout("Client disassoc stats Affiliated STA Metrics[%d] missing %s, drop",
+                        i, counter_names[counter_index]);
+                    cJSON_Delete(obj);
+                    free(evt_copy);
+                    return;
+                }
+                counter_values[counter_index] =
+                    static_cast<unsigned int>(static_cast<unsigned long long>(item->valuedouble));
+            }
+            metric->bytes_sent = counter_values[0];
+            metric->bytes_recv = counter_values[1];
+            metric->packets_sent = counter_values[2];
+            metric->packets_recv = counter_values[3];
+            metric->tx_packets_errors = counter_values[4];
+        }
+        evt_copy->num_affiliated_metrics = static_cast<unsigned char>(num_links);
+    }
     cJSON_Delete(obj);
 
     target_bss = m_data_model.get_bss_info_with_mac(evt_copy->bssid);

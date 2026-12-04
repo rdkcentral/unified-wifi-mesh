@@ -937,6 +937,7 @@ typedef enum {
     em_tlv_type_bsta_mld_config = 0xe1,
     em_tlv_type_assoc_sta_mld_conf_rep = 0xe2,
     em_tlv_type_affiliated_sta_metrics = 0xe4,
+    em_tlv_type_affiliated_ap_metrics = 0xe5,
     em_tlv_type_tid_to_link_map_policy = 0xe6,
     em_tlv_eht_operations = 0xe7,
     em_tlv_type_avail_spectrum_inquiry_reg = 0xe8,
@@ -1742,6 +1743,20 @@ typedef struct
     unsigned int packets_recv;
     unsigned int tx_packets_errors;
 } __attribute__((__packed__)) em_affiliated_sta_metrics_t;
+
+// Affiliated AP Metrics TLV value (17.2.101, Table 123)
+typedef struct {
+    mac_address_t bssid;
+    unsigned int packets_sent;
+    unsigned int packets_received;
+    unsigned int packets_sent_errors;
+    unsigned int unicast_bytes_sent;
+    unsigned int unicast_bytes_received;
+    unsigned int multicast_bytes_sent;
+    unsigned int multicast_bytes_received;
+    unsigned int broadcast_bytes_sent;
+    unsigned int broadcast_bytes_received;
+} __attribute__((__packed__)) em_affiliated_ap_metrics_t;
 
 typedef struct {
     unsigned char *dpp_config_obj;
@@ -2858,13 +2873,15 @@ typedef struct {
     em_long_string_t     timestamp;
     unsigned int    numberofsta;
     unsigned int    channel_util;
-    // Extended report
+    // AP Extended Metrics: per BSSID, covers non-MLD STA traffic only.
     unsigned int unicast_bytes_sent;
     unsigned int unicast_bytes_rcvd;
     unsigned int multicast_bytes_sent;
     unsigned int multicast_bytes_rcvd;
     unsigned int broadcast_bytes_sent;
     unsigned int broadcast_bytes_rcvd;
+    // Affiliated AP Metrics: per BSSID, covers Client MLD traffic only.
+    em_affiliated_ap_metrics_t affiliated_ap_metrics;
     bool inc_esp_ac_be;
     bool inc_esp_ac_bk;
     bool inc_esp_ac_vo;
@@ -3279,6 +3296,9 @@ typedef enum {
     em_bus_event_type_ap_mld_update,
     em_bus_event_type_backhaul_steer,
     em_bus_event_type_bh_steer_result,
+    em_bus_event_type_assoc_sta_link_metrics_response,
+    em_bus_event_type_affiliated_sta_metrics_update,
+    em_bus_event_type_ap_metrics_response,
 
     em_bus_event_type_max
 } em_bus_event_type_t;
@@ -3706,6 +3726,9 @@ typedef struct {
     unsigned int    tx_packets_errors;
     unsigned int    rx_packets_errors;
     unsigned int    retrans_count;
+    // Per-link counters supplied by OneWifi for a Client MLD
+    unsigned char   num_affiliated_metrics;
+    em_affiliated_sta_metrics_t affiliated_metrics[EM_MAX_BANDS];
 } em_client_disassoc_stats_evt_data_t;
 
 /* Client Disassociation Stats message decoded on the radio thread, handled on the controller thread */
@@ -3713,6 +3736,13 @@ typedef struct {
     mac_address_t   dev;
     em_client_disassoc_stats_evt_data_t stats;
 } em_bus_event_type_client_disassoc_stats_params_t;
+
+/* Decoded Affiliated STA Metrics TLVs for a separate controller-thread update */
+typedef struct {
+    mac_address_t dev;
+    unsigned char num_metrics;
+    em_affiliated_sta_metrics_t metrics[EM_MAX_AP_MLD];
+} em_bus_event_type_affiliated_sta_metrics_params_t;
 
 typedef struct {
     em_cmd_event_type_t type;
