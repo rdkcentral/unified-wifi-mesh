@@ -10360,10 +10360,6 @@ bus_error_t dm_easy_mesh_ctrl_t::apmld_tget_params(dm_easy_mesh_t *dm, const cha
         return bus_error_invalid_input;
     }
 
-    unsigned int num_ap_mld = std::min(dm->get_num_ap_mld(), static_cast<unsigned int>(EM_MAX_AP_MLD));
-    for (unsigned int idx = 1; idx <= num_ap_mld; idx++) {
-        /* Get ap_mld dm object for numeric instance */
-        dm_ap_mld_t *ap_mld = dm->get_ap_mld(idx - 1);
     /* Enumerate in the same canonical haul-type order as get_dm_ap_mld() so the
      * instance numbers listed here match single-instance gets. Only entries that
      * exist in the map consume an instance number. */
