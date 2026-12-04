@@ -2869,6 +2869,7 @@ typedef struct {
     bool  nstr;
     bool  emlsr;
     bool  emlmr;
+    // Haul type of this MLD's SSID; part of the AP MLD hash map key (AL MAC + haul type).
     em_haul_type_t  haul_type;
     unsigned char  num_affiliated_ap;
     em_affiliated_ap_info_t  affiliated_ap[EM_MAX_AP_MLD];
@@ -3218,6 +3219,7 @@ typedef enum {
     em_bus_event_type_topo_publish,
     em_bus_event_type_metrics_updated,
     em_bus_event_type_client_disassoc_stats,
+    em_bus_event_type_ap_mld_update,
 
     em_bus_event_type_max
 } em_bus_event_type_t;
@@ -3415,6 +3417,12 @@ typedef struct {
     mac_address_t dev;
     em_assoc_sta_mld_info_t info;
 } em_bus_event_type_sta_mld_update_params_t;
+
+typedef struct {
+    mac_address_t dev;
+    unsigned int num_ap_mld;
+    em_ap_mld_info_t info[em_haul_type_max];
+} em_bus_event_type_ap_mld_update_params_t;
 
 typedef struct {
     mac_address_t dev;

@@ -487,6 +487,7 @@ public:
 	void handle_sta_assoc_event(em_bus_event_t *evt);
 	void handle_sta_cap_update(em_bus_event_t *evt);
 	void handle_sta_mld_update(em_bus_event_t *evt);
+	void handle_ap_mld_update(em_bus_event_t *evt);
 	void handle_topo_publish(em_bus_event_t *evt);
 
 	/**!
