@@ -3174,6 +3174,61 @@ dm_sta_t *dm_easy_mesh_t::find_sta(mac_address_t sta_mac)
     return NULL;
 }
 
+dm_sta_t *dm_easy_mesh_t::find_affiliated_sta(em_assoc_sta_mld_info_t *assoc_sta_mld_info, em_affiliated_sta_info_t *affiliated_sta,
+    em_target_sta_map_t target)
+{
+    if (assoc_sta_mld_info == NULL || affiliated_sta == NULL) {
+        return NULL;
+    }
+
+    hash_map_t *map = m_sta_map;
+    dm_sta_t *sta;
+
+    if (target == em_target_sta_map_assoc) {
+        map = m_sta_assoc_map;
+    } else if (target == em_target_sta_map_disassoc) {
+        map = m_sta_dassoc_map;
+    }
+
+    // OneWifi keys per-link STA rows by the Client MLD MAC and the link BSSID.
+    sta = static_cast<dm_sta_t *>(hash_map_get_first(map));
+    while (sta != NULL) {
+        if (memcmp(sta->m_sta_info.bssid, affiliated_sta->bssid, sizeof(bssid_t)) == 0) {
+            if (memcmp(sta->m_sta_info.id, assoc_sta_mld_info->mac_addr, sizeof(mac_address_t)) == 0) {
+                return sta;
+            }
+        }
+        sta = static_cast<dm_sta_t *>(hash_map_get_next(map, sta));
+    }
+
+    return NULL;
+}
+
+dm_sta_t *dm_easy_mesh_t::find_affiliated_sta_by_link_addr(mac_address_t link_addr, const bssid_t *bssid,
+    em_target_sta_map_t target)
+{
+    em_assoc_sta_mld_info_t assoc_sta_mld_rows[EM_MAX_ASSOC_STA_MLD];
+    const unsigned int num_assoc_sta_mld = copy_assoc_sta_mld_info(assoc_sta_mld_rows);
+
+    for (unsigned int i = 0; i < num_assoc_sta_mld; i++) {
+        em_assoc_sta_mld_info_t *assoc_sta_mld = &assoc_sta_mld_rows[i];
+        for (unsigned int j = 0; j < assoc_sta_mld->num_affiliated_sta; j++) {
+            em_affiliated_sta_info_t *affiliated_sta = &assoc_sta_mld->affiliated_sta[j];
+            if (memcmp(affiliated_sta->link_addr, link_addr, sizeof(mac_address_t)) != 0 ||
+                (bssid != NULL && memcmp(affiliated_sta->bssid, *bssid, sizeof(bssid_t)) != 0)) {
+                continue;
+            }
+
+            dm_sta_t *sta = find_affiliated_sta(assoc_sta_mld, affiliated_sta, target);
+            if (sta != NULL) {
+                return sta;
+            }
+        }
+    }
+
+    return NULL;
+}
+
 dm_sta_t *dm_easy_mesh_t::get_first_sta(mac_address_t sta_mac)
 {
     dm_sta_t *sta;
@@ -3320,13 +3375,18 @@ int dm_easy_mesh_t::get_num_bss_for_associated_sta(mac_address_t sta_mac)
 
 bool dm_easy_mesh_t::is_sta_mld(mac_address_t sta_mac)
 {
+    return (find_assoc_sta_mld_info(sta_mac) != NULL);
+}
+
+em_assoc_sta_mld_info_t *dm_easy_mesh_t::find_assoc_sta_mld_info(const mac_address_t sta_mld_mac)
+{
     for (unsigned int i = 0; i < m_num_assoc_sta_mld; i++) {
-        if (memcmp(sta_mac, m_assoc_sta_mld[i].m_assoc_sta_mld_info.mac_addr, sizeof(mac_address_t)) == 0) {
-            return true;
+        if (memcmp(sta_mld_mac, m_assoc_sta_mld[i].m_assoc_sta_mld_info.mac_addr, sizeof(mac_address_t)) == 0) {
+            return &m_assoc_sta_mld[i].m_assoc_sta_mld_info;
         }
     }
 
-    return false;
+    return NULL;
 }
 
 void dm_easy_mesh_t::clone_hash_maps(dm_easy_mesh_t& obj)
@@ -4173,16 +4233,10 @@ void dm_easy_mesh_t::update_assoc_sta_mld_info(em_assoc_sta_mld_info_t *assoc_st
     em_assoc_sta_mld_info_t *target_mld = NULL;
     em_affiliated_sta_info_t *input_sta = NULL;                             
     em_affiliated_sta_info_t *target_aff_sta = NULL;                        
-    unsigned int i, j, k;
+    unsigned int j, k;
 
     // Find existing assoc STA MLD entry by STA MLD MAC address
-    for (i = 0; i < m_num_assoc_sta_mld; i++) {
-        if (memcmp(m_assoc_sta_mld[i].m_assoc_sta_mld_info.mac_addr, assoc_sta_mld_info->mac_addr,
-                sizeof(mac_address_t)) == 0) {
-            target_mld = &m_assoc_sta_mld[i].m_assoc_sta_mld_info;
-            break;
-        }
-    }
+    target_mld = find_assoc_sta_mld_info(assoc_sta_mld_info->mac_addr);
 
     // If not found, create a new entry
     if (!target_mld) {
