@@ -356,6 +356,8 @@ bool em_orch_ctrl_t::is_em_ready_for_orch_exec(em_cmd_t *pcmd, em_t *em)
 
         case em_cmd_type_sta_assoc:
             if (em->get_state() >= em_state_ctrl_topo_synchronized) {
+                // Count only the Client Capability Queries of this command
+                em->set_cap_query_tx_count(0);
                 return true;
             }
             break;
@@ -438,6 +440,13 @@ void em_orch_ctrl_t::pre_process_cancel(em_cmd_t *pcmd, em_t *em)
         case em_cmd_type_beacon_query:
             em_printfout("Cancel received for Beacon Metrics Query command, transitioning to configured state radio: %s",
                 util::mac_to_string(em->get_radio_interface_mac()).c_str());
+            em->set_state(em_state_ctrl_configured);
+            break;
+
+        case em_cmd_type_unassoc_sta_query:
+            em_printfout("Cancel received for Unassociated STA Link Metrics Query command, transitioning to configured state radio: %s",
+                util::mac_to_string(em->get_radio_interface_mac()).c_str());
+            em->reset_unassoc_query_tx();
             em->set_state(em_state_ctrl_configured);
             break;
 
