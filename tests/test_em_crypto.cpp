@@ -667,6 +667,17 @@ TEST_F(EmCryptoTests, KDFHashLength)
     uint8_t output_no_context[32];
     result = em_crypto_t::kdf_hash_length(EVP_sha256(), key, 32, label, nullptr, 0, output_no_context, 32);
     EXPECT_TRUE(result) << "KDF should work with NULL context";
+
+    // NULL context with a positive length must be rejected before it reaches HMAC, and must not touch the output
+    uint8_t output_null_ctx[32];
+    memset(output_null_ctx, 0xAA, sizeof(output_null_ctx));
+    result = em_crypto_t::kdf_hash_length(EVP_sha256(), key, 32, label, nullptr, 1, output_null_ctx, 32);
+    EXPECT_FALSE(result) << "Should fail with NULL context and positive context length";
+    result = em_crypto_t::kdf_hash_length(EVP_sha256(), key, 32, label, nullptr, 16, output_null_ctx, 32);
+    EXPECT_FALSE(result) << "Should fail with NULL context and context length 16";
+    for (size_t i = 0; i < sizeof(output_null_ctx); i++) {
+        EXPECT_EQ(output_null_ctx[i], 0xAA) << "Output must be untouched when the input is rejected";
+    }
     
     // Test with different hash algorithms
     uint8_t sha1_output[32];
