@@ -18,6 +18,7 @@
  */
 #include <gtest/gtest.h>
 #include <climits>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include "dm_easy_mesh_ctrl.h"
@@ -28,16 +29,22 @@
 
 class wf6ap_get_inner_Test : public ::testing::Test {
 protected:
-    char name_buf[320];
     raw_data_t raw;
 
     void SetUp() override {
-        memset(name_buf, 0, sizeof(name_buf));
         memset(&raw, 0, sizeof(raw));
     }
+    /* The event name is placed in an exact-size heap buffer, so AddressSanitizer reports any read past its
+     * terminating NUL (a fixed-size, zero-filled buffer would hide a missing length check). */
+    bus_error_t call(const char *ev, raw_data_t *p_data) {
+        char *name = static_cast<char *>(malloc(strlen(ev) + 1));
+        memcpy(name, ev, strlen(ev) + 1);
+        bus_error_t rc = dm_easy_mesh_ctrl_t::wf6ap_get_inner(name, p_data, NULL);
+        free(name);
+        return rc;
+    }
     bus_error_t call(const char *ev) {
-        snprintf(name_buf, sizeof(name_buf), "%s", ev);
-        return dm_easy_mesh_ctrl_t::wf6ap_get_inner(name_buf, &raw, NULL);
+        return call(ev, &raw);
     }
 };
 
@@ -46,8 +53,7 @@ TEST_F(wf6ap_get_inner_Test, NullEventNameIsRejected) {
 }
 
 TEST_F(wf6ap_get_inner_Test, NullRawDataIsRejected) {
-    snprintf(name_buf, sizeof(name_buf), "%s", "Device.WiFi.DataElements.Network.Device.1.Radio.1.WiFi6APRole.HE160");
-    EXPECT_EQ(dm_easy_mesh_ctrl_t::wf6ap_get_inner(name_buf, NULL, NULL), bus_error_invalid_input);
+    EXPECT_EQ(call("Device.WiFi.DataElements.Network.Device.1.Radio.1.WiFi6APRole.HE160", NULL), bus_error_invalid_input);
 }
 
 TEST_F(wf6ap_get_inner_Test, NameWithoutDotIsRejected) {
