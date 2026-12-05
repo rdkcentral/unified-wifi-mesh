@@ -18,6 +18,7 @@
  */
 #include <sanitizer/lsan_interface.h>
 #include <gtest/gtest.h>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -98,14 +99,19 @@ protected:
         return "Device.WiFi.DataElements.Network.Device." + dev + ".Radio." + radio + "." + param;
     }
 
-    /* exact-size heap copy of the event name */
-    static bus_error_t call(const std::string &ev) {
+    /* exact-size heap copy of the event name; raw_out receives the returned data (the caller frees a string value) */
+    static bus_error_t call(const std::string &ev, raw_data_t *raw_out = nullptr) {
         char *name = static_cast<char *>(malloc(ev.size() + 1));
         memcpy(name, ev.c_str(), ev.size() + 1);
         raw_data_t raw;
         memset(&raw, 0, sizeof(raw));
         bus_error_t rc = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl()->radio_get_inner(name, &raw, NULL);
         free(name);
+        if (raw_out) {
+            *raw_out = raw;
+        } else if (raw.data_type == bus_data_type_string) {
+            free(raw.raw_data.bytes);
+        }
         return rc;
     }
 };
@@ -161,6 +167,16 @@ TEST_F(radio_get_inner_Test, RadioWithTrailingTextOrOverflowIsRejected) {
     EXPECT_EQ(call(path("4294967297")), bus_error_invalid_input);    /* wraps to 1 if narrowed to 32 bit */
 }
 
+TEST_F(radio_get_inner_Test, RadioTokenLongerThanTheInstanceBufferIsRejected) {
+    /* get_table_instance() copies at most MAX_INSTANCE_LEN - 1 (31) characters: 30 zeros followed by "10000000000" would be
+     * read as radio 1 if the rest of the token were ignored */
+    const std::string zeros(30, '0');
+    EXPECT_EQ(call(path(zeros + "10000000000")), bus_error_invalid_input);
+    EXPECT_EQ(call(path(zeros + "20000000000")), bus_error_invalid_input);
+    EXPECT_EQ(call(path(std::string(38, '0') + "1")), bus_error_invalid_input);
+    EXPECT_EQ(call(path(std::string(30, '0') + "2")), bus_error_success);   /* 31 characters still fit the copy */
+}
+
 TEST_F(radio_get_inner_Test, EveryRadioOfTheDeviceIsReadable) {
     for (unsigned int r = 1; r <= EM_MAX_BANDS; r++) {
         EXPECT_EQ(call(path(std::to_string(r))), bus_error_success) << r;
@@ -181,11 +197,90 @@ TEST_F(radio_get_inner_Test, UnknownParameterIsRejected) {
     EXPECT_EQ(call(path("1", "id")), bus_error_invalid_input);      /* parameter names are case sensitive */
 }
 
-TEST_F(radio_get_inner_Test, ChipsetVendorWithoutTerminatorIsReadWithinItsBound) {
+TEST_F(radio_get_inner_Test, ChipsetVendorWithoutTerminatorIsCopiedWithinItsBound) {
     em_radio_info_t *ri = dm->get_radio_by_ref(1).get_radio_info();
+    const size_t cap = sizeof(ri->chip_vendor);
     char saved[sizeof(ri->chip_vendor)];
     memcpy(saved, ri->chip_vendor, sizeof(saved));
-    memset(ri->chip_vendor, 'A', sizeof(ri->chip_vendor));         /* no NUL inside the member */
-    EXPECT_EQ(call(path("2", "ChipsetVendor")), bus_error_success);
+    memset(ri->chip_vendor, 'A', cap);                              /* no NUL inside the member */
+    raw_data_t raw;
+    ASSERT_EQ(call(path("2", "ChipsetVendor"), &raw), bus_error_success);
     memcpy(ri->chip_vendor, saved, sizeof(saved));
+    ASSERT_EQ(raw.data_type, bus_data_type_string);
+    ASSERT_NE(raw.raw_data.bytes, nullptr);
+    const char *value = static_cast<const char *>(raw.raw_data.bytes);
+    /* the handler copies at most cap - 1 characters and terminates them: a plain strlen() of the member would run on into
+     * the following members, whose length is not reproducible */
+    EXPECT_EQ(strlen(value), cap - 1);
+    EXPECT_EQ(raw.raw_data_len, cap);
+    EXPECT_EQ(std::string(value), std::string(cap - 1, 'A'));
+    free(raw.raw_data.bytes);
+}
+
+TEST_F(radio_get_inner_Test, ChipsetVendorIsReturnedAsStored) {
+    raw_data_t raw;
+    ASSERT_EQ(call(path("1", "ChipsetVendor"), &raw), bus_error_success);
+    ASSERT_EQ(raw.data_type, bus_data_type_string);
+    EXPECT_STREQ(static_cast<const char *>(raw.raw_data.bytes), "Acme1");
+    free(raw.raw_data.bytes);
+}
+
+/* CurrentOperatingClassProfileNumberOfEntries counts the current operating classes of the radio. The count taken from the model is
+ * clamped to EM_MAX_OPCLASS, so a corrupted m_num_opclass cannot make the loop walk past m_op_class[]. set_num_op_class() already
+ * rejects oversized values, so the corrupted count is assigned directly and restored afterwards. */
+class radio_get_inner_curop_count_Test : public radio_get_inner_Test {
+protected:
+    unsigned int saved_num_ = 0;
+    em_op_class_type_t saved_type_ = em_op_class_type_none;
+    unsigned char saved_ruid_[6] = { 0 };
+
+    void SetUp() override {
+        radio_get_inner_Test::SetUp();
+        if (!usable_) return;
+        saved_num_ = dm->m_num_opclass;
+        em_op_class_info_t *last = dm->get_op_class_by_ref(EM_MAX_OPCLASS - 1).get_op_class_info();
+        saved_type_ = last->id.type;
+        memcpy(saved_ruid_, last->id.ruid, sizeof(saved_ruid_));
+        /* the last slot of the array is a current operating class of radio 1 as well: 2 + 1 = 3 */
+        const unsigned char ruid1[6] = { 0x02, 0x00, 0x00, 0x00, 0x0c, 0x01 };
+        memcpy(last->id.ruid, ruid1, sizeof(ruid1));
+        last->id.type = em_op_class_type_current;
+    }
+    void TearDown() override {
+        if (usable_) {
+            em_op_class_info_t *last = dm->get_op_class_by_ref(EM_MAX_OPCLASS - 1).get_op_class_info();
+            last->id.type = saved_type_;
+            memcpy(last->id.ruid, saved_ruid_, sizeof(saved_ruid_));
+            dm->m_num_opclass = saved_num_;
+        }
+    }
+    unsigned int count_for(unsigned int num) {
+        dm->m_num_opclass = num;
+        raw_data_t raw;
+        EXPECT_EQ(call(path("1", "CurrentOperatingClassProfileNumberOfEntries"), &raw), bus_error_success) << num;
+        EXPECT_EQ(raw.data_type, bus_data_type_uint32) << num;
+        return raw.raw_data.u32;
+    }
+};
+
+TEST_F(radio_get_inner_curop_count_Test, CountBelowTheLimitStopsBeforeTheLastSlot) {
+    EXPECT_EQ(count_for(2), 2u);
+    EXPECT_EQ(count_for(EM_MAX_OPCLASS - 1), 2u);       /* the last slot is not part of the model yet */
+}
+
+TEST_F(radio_get_inner_curop_count_Test, CountAtTheLimitIncludesTheLastSlot) {
+    EXPECT_EQ(count_for(EM_MAX_OPCLASS), 3u);
+}
+
+TEST_F(radio_get_inner_curop_count_Test, CountAboveTheLimitIsClampedToTheArray) {
+    EXPECT_EQ(count_for(EM_MAX_OPCLASS + 1), 3u);
+    EXPECT_EQ(count_for(EM_MAX_OPCLASS + 100), 3u);
+    EXPECT_EQ(count_for(UINT_MAX), 3u);
+}
+
+TEST_F(radio_get_inner_curop_count_Test, OtherRadiosCountOnlyTheirOwnClasses) {
+    dm->m_num_opclass = EM_MAX_OPCLASS;
+    raw_data_t raw;
+    ASSERT_EQ(call(path("2", "CurrentOperatingClassProfileNumberOfEntries"), &raw), bus_error_success);
+    EXPECT_EQ(raw.raw_data.u32, 0u);
 }

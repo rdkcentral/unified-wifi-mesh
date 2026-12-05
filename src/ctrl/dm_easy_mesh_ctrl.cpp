@@ -7829,6 +7829,11 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_get_inner(char *event_name, raw_data_t *p
     if (name == NULL) {
         return bus_error_invalid_input;
     }
+    /* get_table_instance() copies at most MAX_INSTANCE_LEN - 1 characters, so a longer token leaves path text between the
+     * instance and the parameter: the parameter must follow the radio instance directly */
+    if (name != param) {
+        return bus_error_invalid_input;
+    }
     char *end = NULL;
     errno = 0;
     long parsed_instance = is_num ? strtol(instance, &end, 10) : 0;
