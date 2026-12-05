@@ -89,6 +89,9 @@ protected:
         memset(&raw, 0, sizeof(raw));
         bus_error_t rc = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl()->bstamld_get_inner(name, &raw, NULL);
         free(name);
+        if (raw.data_type == bus_data_type_string) {
+            free(raw.raw_data.bytes);          /* the MAC address / list value is allocated by raw_data_set() */
+        }
         return rc;
     }
 
