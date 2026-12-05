@@ -136,6 +136,11 @@ TEST_F(bstamld_get_inner_Test, PrefixFollowedByDotlessTextIsRejected) {
     EXPECT_EQ(call("Device.WiFi.DataElements.Network.x"), bus_error_invalid_input);
 }
 
+TEST_F(bstamld_get_inner_Test, MalformedDeviceAliasIsRejected) {
+    EXPECT_EQ(call("Device.WiFi.DataElements.Network.Device.[broken.bSTAMLD.MLDMACAddress"),
+              bus_error_invalid_input);
+}
+
 TEST_F(bstamld_get_inner_Test, UnknownDeviceIsRejected) {
     EXPECT_EQ(call("Device.WiFi.DataElements.Network.Device.9999.bSTAMLD.MLDMACAddress"), bus_error_invalid_namespace);
     EXPECT_EQ(call("Device.WiFi.DataElements.Network.Device.MLDMACAddress"), bus_error_invalid_namespace);   /* parameter read as the device instance */
