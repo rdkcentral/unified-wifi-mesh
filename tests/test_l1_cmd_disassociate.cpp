@@ -79,6 +79,23 @@ protected:
             unsigned char ruid[6] = { 0x02, 0x00, 0x00, 0x00, 0x0e, static_cast<unsigned char>(r + 1) };
             memcpy(dm->get_radio_by_ref(r).get_radio_info()->id.ruid, ruid, sizeof(ruid));
         }
+
+        /* One BSS on radio 1 (instance 1), and one associated STA on it (instance 1), so that a path can get past the
+         * BSS lookup and reach the STA guard */
+        unsigned char ruid1[6] = { 0x02, 0x00, 0x00, 0x00, 0x0e, 0x01 };
+        unsigned char bssid[6] = { 0x02, 0x00, 0x00, 0x00, 0x1e, 0x11 };
+        unsigned char sta_mac[6] = { 0x02, 0x00, 0x00, 0x00, 0x1e, 0x21 };
+        dm->set_num_bss(1);
+        em_bss_info_t *bi = dm->get_bss_by_ref(0).get_bss_info();
+        memcpy(bi->ruid.mac, ruid1, sizeof(ruid1));
+        memcpy(bi->bssid.mac, bssid, sizeof(bssid));
+        em_sta_info_t sta;
+        memset(&sta, 0, sizeof(sta));
+        memcpy(sta.id, sta_mac, sizeof(sta_mac));
+        memcpy(sta.bssid, bssid, sizeof(bssid));
+        memcpy(sta.radiomac, ruid1, sizeof(ruid1));
+        sta.associated = true;
+        dm->put_sta_info(&sta, em_target_sta_map_consolidated);
     }
     static void TearDownTestSuite() {
         __lsan_enable();
@@ -156,14 +173,32 @@ TEST_F(cmd_disassociate_Test, UnknownRadioIsRejected) {
     expect_failure_status();
 }
 
-/* The model has no BSS / STA, so a path that stops at the BSS or STA level is rejected either by the helper (missing
- * delimiter, bus_error_invalid_input) or by the lookup; it must never succeed or read past the name. */
-TEST_F(cmd_disassociate_Test, PathWithoutBssOrStaIsRejected) {
-    const std::string base = net() + "Device." + dev;
-    const std::string paths[] = { base + ".Radio.1.Disassociate()", base + ".Radio.1.BSS.1.Disassociate()" };
-    for (const std::string &p : paths) {
-        bus_error_t rc = call(p);
-        EXPECT_TRUE(rc == bus_error_invalid_input || rc == bus_error_invalid_namespace) << p << " rc=" << rc;
-        expect_failure_status();
-    }
+/* The model has one BSS on radio 1 and one STA on that BSS. A path that stops before the BSS is rejected by the BSS
+ * guard, and a path that stops after the BSS by the STA guard: both are bus_error_invalid_input (a missing path component),
+ * never bus_error_invalid_namespace (a component that does not exist). */
+TEST_F(cmd_disassociate_Test, PathWithoutBssIsRejected) {
+    EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.Disassociate()"), bus_error_invalid_input);
+    expect_failure_status();
+}
+
+TEST_F(cmd_disassociate_Test, PathWithoutStaIsRejected) {
+    EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.BSS.1.Disassociate()"), bus_error_invalid_input);
+    expect_failure_status();
+    EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.BSS.1.Disassociate()", false), bus_error_invalid_input);
+}
+
+TEST_F(cmd_disassociate_Test, UnknownBssIsRejected) {
+    EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.BSS.9.STA.1.Disassociate()"), bus_error_invalid_namespace);
+    expect_failure_status();
+}
+
+TEST_F(cmd_disassociate_Test, UnknownStaIsRejected) {
+    EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.BSS.1.STA.9.Disassociate()"), bus_error_invalid_namespace);
+    expect_failure_status();
+}
+
+/* The STA is found, so the handler gets past every path guard and stops at the missing mandatory parameters */
+TEST_F(cmd_disassociate_Test, ExistingStaWithoutParametersIsRejectedAsInvalidInput) {
+    EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.BSS.1.STA.1.Disassociate()"), bus_error_invalid_input);
+    expect_failure_status();
 }
