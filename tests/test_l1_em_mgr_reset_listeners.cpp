@@ -51,6 +51,7 @@
 
 class ResetListenersTestMgr : public em_mgr_t {
 public:
+    unsigned long after_word = 0;            /* declared first: it normally sits right behind m_rset (checked in word_after_rset()) */
     std::vector<std::pair<std::string, em_t *> > owned;
     std::mutex lens_lock;
     std::vector<unsigned int> lens;          /* length of every frame nodes_listener() handed to proto_process() */
@@ -115,6 +116,12 @@ static void add_em(ResetListenersTestMgr &mgr, const char *key, int fd, bool al)
     em->set_fd(fd);
     mgr.owned.push_back(std::make_pair(std::string(key), em));
     hash_map_put(mgr.m_em_map, strdup(key), em);
+}
+/* The first word behind m_rset: FD_ISSET(FD_SETSIZE, &m_rset) reads its lowest bit. NULL when the layout is different. */
+static unsigned long *word_after_rset(ResetListenersTestMgr &mgr)
+{
+    char *expected = reinterpret_cast<char *>(&mgr.m_rset) + sizeof(fd_set);
+    return (reinterpret_cast<char *>(&mgr.after_word) == expected) ? &mgr.after_word : nullptr;
 }
 static size_t frames_parsed(ResetListenersTestMgr &mgr) { std::lock_guard<std::mutex> g(mgr.lens_lock); return mgr.lens.size(); }
 static std::vector<unsigned int> frame_lens(ResetListenersTestMgr &mgr) { std::lock_guard<std::mutex> g(mgr.lens_lock); return mgr.lens; }
@@ -336,5 +343,53 @@ TEST_F(em_mgr_nodes_listener_Test, EndOfFileDoesNotReachTheParser) {
 
 TEST_F(em_mgr_nodes_listener_Test, PositiveReadsReachTheParserWithTheirLength) {
     check_only_positive_reads(-1);
+}
+
+/*
+ * An AL node whose descriptor is outside the fd_set (-1, FD_SETSIZE) is never put in the read set, and nodes_listener()
+ * must not test it with FD_ISSET() either: FD_ISSET(FD_SETSIZE) reads the bit behind m_rset. That bit is set here (the
+ * first word behind m_rset is 1), and descriptor FD_SETSIZE is a real pipe that has data: if the listener tested the
+ * descriptor it would read the pipe and hand the 3 bytes to the parser; with the guard they stay in the pipe.
+ */
+TEST_F(em_mgr_nodes_listener_Test, DescriptorOutsideTheSetIsNeverTestedNorRead) {
+    unsigned long *behind = word_after_rset(*mgr);
+    if (behind == nullptr) {
+        GTEST_SKIP() << "the first word behind m_rset is not reachable in this layout";
+    }
+    int p[2], q[2];
+    ASSERT_EQ(pipe(p), 0);
+    track(p[0]);
+    track(p[1]);
+    ASSERT_TRUE(usable(p[0]));
+    ASSERT_EQ(pipe(q), 0);
+    ASSERT_EQ(fcntl(q[0], F_SETFL, O_NONBLOCK), 0);
+    ASSERT_EQ(write(q[1], "xyz", 3), 3);
+    if (dup2(q[0], FD_SETSIZE) != FD_SETSIZE) {
+        close(q[0]);
+        close(q[1]);
+        GTEST_SKIP() << "descriptor " << FD_SETSIZE << " is not available (open file limit)";
+    }
+    track(FD_SETSIZE);
+
+    add_em(*mgr, "al-big", FD_SETSIZE, true);
+    add_em(*mgr, "al-negative", -1, true);
+    add_em(*mgr, "al-pipe", p[0], true);
+    *behind = 1;
+
+    start_listener();
+    ASSERT_EQ(write(p[1], "hello", 5), 5);
+    ASSERT_TRUE(wait_for_frames(1));
+    ASSERT_EQ(write(p[1], "abc", 3), 3);
+    ASSERT_TRUE(wait_for_frames(2));
+    stop_listener();
+
+    std::vector<unsigned int> expected;
+    expected.push_back(5);
+    expected.push_back(3);
+    EXPECT_EQ(frame_lens(*mgr), expected);
+    char rest[8];
+    EXPECT_EQ(read(q[0], rest, sizeof(rest)), 3) << "the pipe behind descriptor FD_SETSIZE was read";
+    close(q[0]);
+    close(q[1]);
 }
 #endif
