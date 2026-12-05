@@ -364,10 +364,14 @@ TEST_F(em_mgr_nodes_listener_Test, DescriptorOutsideTheSetIsNeverTestedNorRead) 
     ASSERT_EQ(pipe(q), 0);
     ASSERT_EQ(fcntl(q[0], F_SETFL, O_NONBLOCK), 0);
     ASSERT_EQ(write(q[1], "xyz", 3), 3);
-    if (dup2(q[0], FD_SETSIZE) != FD_SETSIZE) {
+    int high_fd = fcntl(q[0], F_DUPFD, FD_SETSIZE);
+    if (high_fd != FD_SETSIZE) {
+        if (high_fd >= 0) {
+            close(high_fd);
+        }
         close(q[0]);
         close(q[1]);
-        GTEST_SKIP() << "descriptor " << FD_SETSIZE << " is not available (open file limit)";
+        GTEST_SKIP() << "descriptor " << FD_SETSIZE << " is not available";
     }
     track(FD_SETSIZE);
 
