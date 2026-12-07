@@ -37,6 +37,7 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <map>
+#include <mutex>
 #include <vector>
 #include <openssl/rand.h>
 #include "em.h"
@@ -1353,10 +1354,29 @@ int em_channel_t::send_channel_pref_query_msg()
         return -1;
     }
 
-    if (send_frame(buff, len)  < 0) {
-        printf("%s:%d: Channel Preference Query send failed, error:%d\n", __func__, __LINE__, errno);
-        return -1;
+    const unsigned short query_msg_id = ntohs(cmdu->id);
+    std::vector<em_t *> em_radios;
+    get_mgr()->get_all_em_for_al_mac(dm->get_agent_al_interface_mac(), em_radios);
+    {
+        std::lock_guard<std::mutex> lock(dm->m_channel_pref_query_mutex);
+        for (auto &em : em_radios) {
+            static_cast<em_channel_t *>(em)->m_channel_pref_query_msg_id = query_msg_id;
+        }
+
+        if (send_frame(buff, len) < 0) {
+            for (auto &em : em_radios) {
+                auto channel = static_cast<em_channel_t *>(em);
+                if (channel->m_channel_pref_query_msg_id == query_msg_id) {
+                    channel->m_channel_pref_query_msg_id = 0;
+                }
+            }
+            em_radios.clear();
+            printf("%s:%d: Channel Preference Query send failed, error:%d\n", __func__, __LINE__, errno);
+            return -1;
+        }
     }
+
+    em_radios.clear();
 
     m_channel_pref_query_tx_cnt++;
     printf("%s:%d: Channel Pref Query (%d) Send Successful\n", __func__, __LINE__, m_channel_pref_query_tx_cnt);
@@ -1913,7 +1933,6 @@ int em_channel_t::handle_channel_pref_rprt(unsigned char *buff, unsigned int len
         tlv_len -= static_cast<int> (sizeof(em_tlv_t) + htons(tlv->len));
         tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
     }
-	set_state(em_state_ctrl_channel_queried);
 	return 0;
 }
 
@@ -2477,15 +2496,29 @@ void em_channel_t::process_msg(unsigned char *data, unsigned int len)
     
         case em_msg_type_channel_pref_rprt:
 		if (get_service_type() == em_service_type_ctrl) {
+			const auto report_mid = ntohs(cmdu->id);
 			handle_channel_pref_rprt(data, len);
-            std::vector<em_t*> em_radios;
-            em_raw_hdr_t *hdr = reinterpret_cast<em_raw_hdr_t *>(data);
-            get_mgr()->get_all_em_for_al_mac(hdr->src, em_radios);
-            for (auto &em : em_radios) {
-                em->set_state(em_state_ctrl_channel_queried);
-                printf("%s:%d em_msg_type_channel_pref_rprt handle success, state: %s\n", __func__, __LINE__, em_t::state_2_str(em->get_state()));
-            }
-            em_radios.clear();
+
+			// MID 0 is not a reliable unsolicited-report marker: agents may reuse
+			// the MID of the CMDU that triggered an unsolicited report. Only a
+			// report matching our outstanding query may advance onboarding state.
+			std::vector<em_t *> em_radios;
+			em_raw_hdr_t *hdr = reinterpret_cast<em_raw_hdr_t *>(data);
+			get_mgr()->get_all_em_for_al_mac(hdr->src, em_radios);
+			{
+				std::lock_guard<std::mutex> lock(get_data_model()->m_channel_pref_query_mutex);
+				for (auto &em : em_radios) {
+					auto channel = static_cast<em_channel_t *>(em);
+					if (channel->m_channel_pref_query_msg_id == report_mid) {
+						channel->m_channel_pref_query_msg_id = 0;
+						if (em->get_state() == em_state_ctrl_channel_query_pending) {
+							em->set_state(em_state_ctrl_channel_queried);
+						}
+					}
+					printf("%s:%d em_msg_type_channel_pref_rprt handle success, state: %s\n", __func__, __LINE__, em_t::state_2_str(em->get_state()));
+				}
+			}
+			em_radios.clear();
 		}
             break;
 

@@ -795,6 +795,8 @@ public:
 
     unsigned int m_channel_pref_query_tx_cnt;
     unsigned int m_channel_sel_req_tx_cnt;
+    // MID of the outstanding Channel Preference Query for the agent.
+    unsigned short m_channel_pref_query_msg_id = 0;
     //stores Channel request msg_id
     unsigned short m_chan_req_msg_id = 0;
     bool m_channel_sel_ocr_received = false;
