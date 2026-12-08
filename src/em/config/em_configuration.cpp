@@ -4887,16 +4887,39 @@ int em_configuration_t::handle_encrypted_settings(unsigned int wsc_tlv_count, m2
                 em_printfout("##ssid attrib[%d]: %s", wsc_index, radioconfig.ssid[wsc_index]);
                 memcpy(radioconfig.radio_mac[wsc_index], get_radio_interface_mac(), sizeof(mac_address_t));
             } else if (id == attr_id_auth_type) {
-                memcpy(reinterpret_cast<char *> (&auth_type), reinterpret_cast<unsigned char *> (attr->val), htons(attr->len));
+                if (tmp_len < static_cast<int>(sizeof(data_elem_attr_t) + sizeof(auth_type))) {
+                    em_printfout("Truncated auth_type attribute, remaining length %u", tmp_len);
+                    return -1;
+                }
+                unsigned int attr_len = static_cast<unsigned int>(ntohs(attr->len));
+                if (attr_len != sizeof(auth_type)) {
+                    em_printfout("Invalid auth_type length %u", attr_len);
+                    return -1;
+                }
+                memcpy(reinterpret_cast<char *> (&auth_type), reinterpret_cast<unsigned char *> (attr->val), attr_len);
                 auth_type = ntohs(auth_type);
                 radioconfig.authtype[wsc_index] = static_cast<unsigned int>(auth_type);
                 em_printfout("##authtype[%d]: %x", wsc_index, radioconfig.authtype[wsc_index]);
             } else if (id == attr_id_encryption_type) {
                 em_printfout("##encr type attrib for wsc_index:%d", wsc_index);
             } else if (id == attr_id_network_key) {
-                memcpy(pass, attr->val, htons(attr->len));
-                memcpy(radioconfig.password[wsc_index], attr->val, htons(attr->len));
-                em_printfout("##network key[%d]: %s", wsc_index, pass);
+                if (tmp_len < static_cast<int>(sizeof(data_elem_attr_t))) {
+                    em_printfout("Truncated network key attribute header, remaining length %u", tmp_len);
+                    return -1;
+                }
+                unsigned int attr_len = static_cast<unsigned int>(ntohs(attr->len));
+                if (attr_len > static_cast<unsigned int>(tmp_len) - sizeof(data_elem_attr_t)) {
+                    em_printfout("Truncated network key attribute: length %u, remaining %d", attr_len, tmp_len);
+                    return -1;
+                }
+                if (attr_len > sizeof(pass)) {
+                    em_printfout("Invalid network key length %u", attr_len);
+                    return -1;
+                }
+                memcpy(pass, attr->val, attr_len);
+                memcpy(radioconfig.password[wsc_index], attr->val, attr_len);
+                em_printfout("##network key[%d]: %.*s",
+                             wsc_index, static_cast<int>(attr_len), pass);
             } else if (id == attr_id_mac_address) {
                 memcpy(radioconfig.radio_mac[wsc_index], attr->val, sizeof(mac_address_t));
                 em_printfout("##mac address[%d]: %s", wsc_index, util::mac_to_string(radioconfig.radio_mac[wsc_index]).c_str());
@@ -6895,20 +6918,6 @@ void em_configuration_t::process_ctrl_state()
                 em_printfout("Topology has changed for device: %s", util::mac_to_string(dm->get_agent_al_interface_mac()).c_str());
                 dm->set_topo_state(false);
                 get_mgr()->publish_network_topology();
-                //Send beacon metrics query for the sta assoc case to get the beacon metrics from the STA
-                if (get_current_cmd() != NULL && get_current_cmd()->m_type == em_cmd_type_sta_assoc) {
-                    em_cmd_params_t *evt_param = &get_current_cmd()->m_param;
-                    // args[3] is "Assoc" or "Disassoc" - skip beacon query on disassociation
-                    if (strncmp(evt_param->u.args.args[3], "Assoc", 5) == 0) {
-                        mac_address_t sta_mac, bssid;
-                        dm_easy_mesh_t::string_to_macbytes(evt_param->u.args.args[2], sta_mac);
-                        dm_easy_mesh_t::string_to_macbytes(evt_param->u.args.args[1], bssid);
-                        em_printfout("Sending beacon metrics query for sta:%s bssid:%s",
-                            evt_param->u.args.args[2], evt_param->u.args.args[1]);
-                        static_cast<em_t*>(this)->send_beacon_metrics_query(sta_mac, bssid);
-                        break;
-                    }
-                }
             }
 
             set_state(em_state_ctrl_configured);
