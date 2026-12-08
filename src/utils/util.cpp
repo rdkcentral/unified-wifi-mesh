@@ -528,3 +528,23 @@ bool util::set_net_uint16_from_host(const uint16_t host_val, void* const ptr) {
     memcpy(ptr, &net_val, sizeof(uint16_t));
     return true;
 }
+
+bool util::str_is_mac_address(const char* mac)
+{
+    if (mac == nullptr) {
+        return false;
+    }
+
+    for (int i = 0; i < 6; i++) {
+        const unsigned char ch = static_cast<unsigned char>(mac[i]);
+        if ((i % 3) == 2) {
+            if (ch != ':') {
+                return false;
+            }
+        } else if (!isxdigit(ch)) {
+            return false;
+        }
+    }
+
+    return true;
+}
