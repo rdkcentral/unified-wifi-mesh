@@ -144,7 +144,8 @@ class em_configuration_t {
 	 *
 	 * @note Ensure the buffer is allocated with sufficient size before calling this function.
 	 */
-	int create_bss_config_res_msg(uint8_t *buff, uint8_t dest_al_mac[ETH_ALEN], unsigned short msg_id);
+	int create_bss_config_res_msg(uint8_t *buff, uint8_t dest_al_mac[ETH_ALEN], unsigned short msg_id,
+		const em_ap_mld_info_t *ap_mld_info_list = NULL, unsigned int num_ap_mld = 0);
 
 
 	/**!
@@ -273,6 +274,10 @@ class em_configuration_t {
 	 * @note Ensure the buffer is allocated with sufficient size before calling this function.
 	 */
 	int create_ap_mld_config_tlv(unsigned char *buff);
+	unsigned int build_ap_mld_snapshot(const em_ap_mld_info_t *req_list, unsigned int num_req, em_ap_mld_info_t *out);
+	// Serializes the given AP MLDs into an AP MLD Configuration TLV payload.
+	int create_ap_mld_config_tlv(unsigned char *buff, const em_ap_mld_info_t *ap_mld_info_list,
+		unsigned int num_info);
     
 	/**!
 	 * @brief Creates a BSTA MLD configuration TLV.
@@ -576,7 +581,8 @@ class em_configuration_t {
 	 *
 	 * @note Ensure that the destination address is valid and properly initialized before calling this function.
 	 */
-	int send_ap_mld_config_resp_msg(unsigned char *dst, unsigned short msg_id);
+	int send_ap_mld_config_resp_msg(unsigned char *dst, unsigned short msg_id,
+		const em_ap_mld_info_t *ap_mld_info_list = NULL, unsigned int num_ap_mld = 0);
     
 	/**!
 	 * @brief Sends a 1905 acknowledgment message to a specified station.
@@ -956,7 +962,8 @@ class em_configuration_t {
 	 *
 	 * @note Ensure the buffer is properly allocated and the length is correct before calling this function.
 	 */
-	int handle_ap_mld_config_tlv(unsigned char *buff, unsigned int len);
+	int handle_ap_mld_config_tlv(unsigned char *buff, unsigned int len,
+		em_ap_mld_info_t *parsed_list = NULL, unsigned int *num_parsed = NULL);
     
 	/**!
 	 * @brief Handles EHT operations TLV.
@@ -987,7 +994,8 @@ class em_configuration_t {
 	 *
 	 * @note Ensure that the buffer is properly allocated and the length is correctly specified.
 	 */
-	int handle_ap_mld_config_req(unsigned char *buff, unsigned int len);
+	int handle_ap_mld_config_req(unsigned char *buff, unsigned int len,
+		em_ap_mld_info_t *parsed_list = NULL, unsigned int *num_parsed = NULL);
     
 	/**!
 	 * @brief Handles the Access Point MLD (Multi-Link Device) configuration response.
