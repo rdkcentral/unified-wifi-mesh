@@ -419,12 +419,9 @@ int em_provisioning_t::handle_cce_ind_msg(uint8_t *buff, unsigned int len)
 
     em_cce_indication_t* cce_indication = reinterpret_cast<em_cce_indication_t*>(cce_ind_tlv->value);
 
+    // EasyMesh 17.2.82 / 5.3.4: Advertise CCE 1 => include CCE on fronthaul BSSs;
+    // Advertise CCE 0 => stop advertising CCE.
     bool do_enable_cce = (cce_indication->advertise_cce == 1);
-
-    if (!do_enable_cce) {
-        em_printfout("Received a DPP CCE Indication Message but did not contain DPP CCE Indication TLV!");
-        return -1;
-    }
 
     bool cce_toggled = m_ec_manager->pa_cfg_toggle_cce(do_enable_cce);
     if (!cce_toggled) {

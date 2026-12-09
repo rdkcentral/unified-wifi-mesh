@@ -874,77 +874,89 @@ bool em_t::toggle_cce(bool enable)
 
     std::vector<em_freq_band_t> bands;
     std::vector<dm_bss_t*> updated_bsses;
+    auto track_band = [&bands](em_freq_band_t band) {
+        for (const auto& b : bands) {
+            if (b == band) {
+                return;
+            }
+        }
+        bands.push_back(band);
+    };
 
-
-
-    bool success = false;
+    /*
+     * EasyMesh 5.3.4: Advertise CCE=1 => include CCE on all fronthaul BSSs (or Error 0x0D).
+     * EasyConnect 8.5.2: CCE is Vendor Specific IE OUI 50-6F-9A type 0x1E (at most one).
+     * Also advertise on backhaul BSSs (allowed by spec) so per-band backhaul VAPs (2.4/5/6)
+     * carry CCE for Multi-AP bSTA discovery; fronthaul alone may be a single MLD BSS.
+     */
+    bool fronthaul_ok = !enable; // disable path does not require a fronthaul add
+    bool success = true;
     for (unsigned int i = 0; i < num_bss; i++) {
         dm_bss_t* bss = m_data_model->get_bss(i);
         em_bss_info_t* bss_info = bss->get_bss_info();
-        unsigned int vap_index = bss_info->vap_index;
-
         if (!bss_info || !bss_info->enabled) {
-            printf("Skipping VAP %d as it is not enabled\n", vap_index);
+            if (bss_info) {
+                printf("Skipping VAP %d as it is not enabled\n", bss_info->vap_index);
+            }
             continue;
         }
-/*
-While the EasyMesh spec (5.3.4) says
-    "...the Multi-AP Agent shall either include the CCE in the Beacon and Probe Response frames on all of its fronthaul BSSs 
-     or respond with an Error Response message with a Profile-2 Error Code TLV with Reason_Code set to 0x0D."
-in the context of the specification, the term "fronthaul BSSs" refers to the BSSs that the backhaul STA is connected to. There is
-no explicit mention of a "backhaul BSS" in the spec. Since the UWM code has a specific definition of a "backhaul BSS" (meaning a BSS a bSTA associates to)
-then we can say that adding the CCE IE to all of the backhaul BSSs (according to UWM) is the same as adding it to all of the fronthaul BSSs, as per the spec.
-*/
+        unsigned int vap_index = bss_info->vap_index;
 
         if (bss_info->vap_mode != em_vap_mode_ap) {
             printf("Skipping VAP %d as it is not an AP\n", vap_index);
             continue;
         }
 
-        if (bss_info->id.haul_type != em_haul_type_backhaul) {
-            printf("Skipping VAP %d as it is not a backhaul BSS\n", vap_index);
+        dm_radio_t* radio = m_data_model->get_radio(bss_info->ruid.mac);
+        if (radio == nullptr) {
+            printf("Skipping VAP %d: radio not found for RUID\n", vap_index);
+            continue;
+        }
+        em_freq_band_t band = radio->m_radio_info.band;
+        em_interface_t* bssid = &bss_info->bssid;
+        const bool is_fronthaul = (bss_info->id.haul_type == em_haul_type_fronthaul);
+        const bool is_backhaul = (bss_info->id.haul_type == em_haul_type_backhaul);
+
+        // Always strip existing CCE first so re-enable is idempotent and IoT/etc. stay clear.
+        bss->remove_vendor_ie(&ec_manager_t::CCE_IE);
+        track_band(band);
+
+        if (!is_fronthaul && !is_backhaul) {
+            printf("Skipping VAP %d as it is not a fronthaul/backhaul BSS\n", vap_index);
             continue;
         }
 
-        em_interface_t* bssid = &bss_info->bssid;
-
-        dm_radio_t* radio = m_data_model->get_radio(bss_info->ruid.mac);
-        em_freq_band_t band = radio->m_radio_info.band;
-
-        if (enable){
-            success = bss->add_vendor_ie(&ec_manager_t::CCE_IE);
-        } else {
-            // If we are disabling, we remove the CCE IE
-            bss->remove_vendor_ie(&ec_manager_t::CCE_IE);
-            success = true; // Removing always succeeds
-        }
-        if (!success) {
-            printf("Failed to add DPP IE to VAP (%d) '" MACSTRFMT "'\n", vap_index, MAC2STR(bssid->mac));
-            break;
-        }
-        bands.push_back(band);
-        updated_bsses.push_back(bss);
-
         if (enable) {
-            printf("Added DPP IE to VAP (%d) '" MACSTRFMT "' on band %d\n", vap_index, MAC2STR(bssid->mac), band);
+            if (!bss->add_vendor_ie(&ec_manager_t::CCE_IE)) {
+                printf("Failed to add CCE IE to VAP (%d) '" MACSTRFMT "'\n", vap_index, MAC2STR(bssid->mac));
+                success = false;
+                break;
+            }
+            updated_bsses.push_back(bss);
+            if (is_fronthaul) {
+                fronthaul_ok = true;
+            }
+            printf("Added CCE IE to VAP (%d) '" MACSTRFMT "' on band %d (haul %d)\n",
+                   vap_index, MAC2STR(bssid->mac), band, bss_info->id.haul_type);
         } else {
-            printf("Removed DPP IE from VAP (%d) '" MACSTRFMT "' on band %d\n",vap_index, MAC2STR(bssid->mac), band);
+            printf("Removed CCE IE from VAP (%d) '" MACSTRFMT "' on band %d\n", vap_index, MAC2STR(bssid->mac), band);
         }
     }
 
-    // If we failed to add the DPP IE to any BSS, we clean up the ones we successfully updated
-    // to maintain consistency
-    if (!success) {
-        printf("Cleaning up DPP IEs from BSSs due to failure in previous BSS\n");
+    if (enable) {
+        success = success && fronthaul_ok;
+    }
+
+    // If we failed to add the CCE IE, clean up for consistency
+    if (enable && !success) {
+        printf("Cleaning up CCE IEs from BSSs due to failure / missing fronthaul BSS\n");
         for (auto& bss : updated_bsses) {
             bss->remove_vendor_ie(&ec_manager_t::CCE_IE);
-            printf("Removed DPP IE from BSS '" MACSTRFMT "'\n", MAC2STR(bss->get_bss_info()->bssid.mac));
+            printf("Removed CCE IE from BSS '" MACSTRFMT "'\n", MAC2STR(bss->get_bss_info()->bssid.mac));
         }
-        return false;
     }
 
-    
-    // Refresh OneWifi for each band
+    // Refresh OneWifi once per affected band (2.4 / 5 / 6)
     for (const auto& band : bands) {
         webconfig_subdoc_type_t vap_type = dm_easy_mesh_t::get_subdoc_vap_type_for_freq(band);
         printf("Refreshing OneWifi for band %d with subdoc type %d\n", band, vap_type);
@@ -954,7 +966,7 @@ then we can say that adding the CCE IE to all of the backhaul BSSs (according to
             return false;
         }
     }
-    return true;
+    return success;
 }
 
 bool em_t::bsta_connect_bss(const std::string& ssid, const std::string passphrase, bssid_t bssid)
