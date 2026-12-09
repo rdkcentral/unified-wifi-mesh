@@ -1349,14 +1349,16 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_auth_request(std::st
     attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_resp_bootstrap_key_hash, SHA256_DIGEST_LENGTH, responder_keyhash);
     free(responder_keyhash);
 
-    // Initiator Bootstrapping Key Hash: SHA-256(B_I)
+    // Initiator Bootstrapping Key Hash: SHA-256(B_I) — required; all-zeros when non-mutual
     if (conn_ctx->boot_data.initiator_boot_key != NULL){
-        // If != NULL, mutual authentication can be performed.
         uint8_t* initiator_keyhash = ec_crypto::compute_key_hash(conn_ctx->boot_data.initiator_boot_key);
         ASSERT_NOT_NULL_FREE2(initiator_keyhash, {}, frame, attribs, "%s:%d failed to compute initiator bootstrapping key hash\n", __func__, __LINE__); 
     
         attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_init_bootstrap_key_hash, SHA256_DIGEST_LENGTH, initiator_keyhash);
         free(initiator_keyhash);
+    } else {
+        uint8_t zero_hash[SHA256_DIGEST_LENGTH] = {0};
+        attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_init_bootstrap_key_hash, SHA256_DIGEST_LENGTH, zero_hash);
     }
 
 
@@ -1366,19 +1368,15 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_auth_request(std::st
 
     attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_init_proto_key, static_cast<uint16_t>(2*BN_num_bytes(conn_ctx->prime)), protocol_key_buff);
 
-    // Protocol Version
-    // if (m_cfgrtr_ver > 1) {
-    //     attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_proto_version, m_cfgrtr_ver);
-    // }
-
-    // Channel Attribute (optional)
-    //TODO: REVISIT THIS
-    if (conn_ctx->boot_data.ec_freqs[0] != 0){
-        unsigned int base_freq = conn_ctx->boot_data.ec_freqs[0]; 
-        uint16_t chann_attr = SWAP_LITTLE_ENDIAN(ec_util::freq_to_channel_attr(base_freq));
-        attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_channel, sizeof(uint16_t), reinterpret_cast<uint8_t*>(&chann_attr));
+    // Protocol Version (include when DPP >= 2)
+    if (DPP_VERSION > 1) {
+        attribs = ec_util::add_attrib(attribs, &attribs_len, ec_attrib_id_proto_version, static_cast<uint8_t>(DPP_VERSION));
     }
 
+    // Channel Attribute (optional): omitted. Prior encoding wrote LE
+    // (op_class<<8)|channel so wire bytes were [channel, op_class]
+    // (e.g. class=12, channel=81). Per Easy Connect, if the Responder
+    // cannot use the requested channel it discards Auth Req with no reply.
 
     // Wrapped Data (with Initiator Nonce and Initiator Capabilities)
     // EasyMesh 8.2.2 Table 36
