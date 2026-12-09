@@ -394,7 +394,29 @@ protected:
 	 *
 	 * @note Ensure the buffer is properly allocated before calling this function.
 	 */
-	int create_cce_ind_msg(uint8_t *buff, bool enable);
+	int create_cce_ind_msg(uint8_t *buff, bool enable, const uint8_t *dst_al_mac = nullptr);
+
+	/**!
+	 * @brief Unicast a DPP CCE Indication to one or more Agents.
+	 *
+	 * EasyMesh 5.3.4: send to one or more Agents. Table 21/22: message is unicast.
+	 *
+	 * @param enable Advertise CCE enable (true) or disable (false).
+	 *
+	 * @returns int Number of Agents the indication was sent to, or -1 on failure.
+	 */
+	int send_cce_ind_to_agents(bool enable);
+
+	/**!
+	 * @brief Sends an Error Response with one Profile-2 Error Code TLV.
+	 *
+	 * @param[in] dst_al_mac Destination AL MAC address.
+	 * @param[in] reason_code Profile-2 Error Code reason.
+	 * @param[in] msg_id Message identifier of the CMDU that triggered this response.
+	 *
+	 * @returns int Size of the CMDU sent, or -1 on failure.
+	 */
+	int send_profile2_error_rsp(uint8_t *dst_al_mac, unsigned char reason_code, unsigned short msg_id);
 
 	/**!
 	 * @brief Sends a chirp notification message.

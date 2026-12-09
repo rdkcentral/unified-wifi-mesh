@@ -38,6 +38,7 @@
 #include <pthread.h>
 #include <openssl/rand.h>
 #include <assert.h>
+#include <vector>
 #include "em.h"
 #include "em_cmd.h"
 #include "em_msg.h"
@@ -47,29 +48,148 @@
 #include "cjson_util.h"
 #include "em_provisioning.h"
 #include "ec_ctrl_configurator.h"
+#include "em_mgr.h"
 
-int em_provisioning_t::create_cce_ind_msg(uint8_t *buff, bool enable)
+int em_provisioning_t::create_cce_ind_msg(uint8_t *buff, bool enable, const uint8_t *dst_al_mac)
 {
     unsigned int len = 0;
+    const uint8_t *dst = dst_al_mac;
+
+    if (buff == NULL) {
+        return -1;
+    }
 
     /*
-    ...it shall send a DPP CCE Indication message containing one DPP CCE Indication TLV 
-    with the Advertise CCE field set to one and send it to one or more Multi-AP Agents 
-    that indicate support for DPP Onboarding
-    */
-    mac_address_t   multi_addr = {0x01, 0x80, 0xc2, 0x00, 0x00, 0x13};
+     * EasyMesh 5.3.4: send DPP CCE Indication to one or more Multi-AP Agents.
+     * Table 21 (v6.0) / Table 22 (v6.1): DPP CCE Indication is unicast.
+     */
+    if (dst == NULL) {
+        dst = get_peer_mac();
+    }
+    if ((dst == NULL) || (memcmp(dst, ZERO_MAC_ADDR, ETH_ALEN) == 0)) {
+        em_printfout("Destination AL MAC is missing for DPP CCE Indication");
+        return -1;
+    }
 
-    uint8_t* tmp = em_msg_t::add_1905_header(buff, &len, multi_addr, get_al_interface_mac(), em_msg_type_dpp_cce_ind,
-                        get_mgr()->get_next_msg_id());
+    mac_address_t dest_mac;
+    memcpy(dest_mac, dst, sizeof(mac_address_t));
+    uint8_t* tmp = em_msg_t::add_1905_header(buff, &len, dest_mac, get_al_interface_mac(),
+                        em_msg_type_dpp_cce_ind, get_mgr()->get_next_msg_id());
 
     // One DPP CCE Indication tlv 17.2.82
-    uint8_t cce_enable = (enable ? 1 : 0); 
+    uint8_t cce_enable = (enable ? 1 : 0);
     tmp = em_msg_t::add_tlv(tmp, &len, em_tlv_type_dpp_cce_indication, &cce_enable, sizeof(uint8_t));
 
-
-    tmp = em_msg_t::add_eom_tlv(tmp, &len); 
+    tmp = em_msg_t::add_eom_tlv(tmp, &len);
 
     return static_cast<int> (len);
+}
+
+int em_provisioning_t::send_cce_ind_to_agents(bool enable)
+{
+    em_mgr_t *mgr = get_mgr();
+    unsigned int sent = 0;
+    uint8_t *ctrl_mac = get_al_interface_mac();
+
+    if (mgr == NULL) {
+        em_printfout("Cannot send DPP CCE Indication: manager is NULL");
+        return -1;
+    }
+
+    uint8_t buff[MAX_EM_BUFF_SZ] = {0};
+    int msg_size = 0;
+
+    for (dm_easy_mesh_t *dm = mgr->get_first_dm(); dm != NULL; dm = mgr->get_next_dm(dm)) {
+        uint8_t *agent_mac = dm->get_agent_al_interface_mac();
+
+        if (dm->is_controller() || (agent_mac == NULL)) {
+            continue;
+        }
+        if ((ctrl_mac != NULL) && (memcmp(agent_mac, ctrl_mac, ETH_ALEN) == 0)) {
+            continue;
+        }
+
+        // 5.3.4: send to Agents that indicate DPP Onboarding. Presence of the
+        // AP Capability Report is tracked by controller radio state, not by
+        // Profile-2 field values such as max_vid_count.
+        bool cap_reported = false;
+        bool indicated_dpp = false;
+        std::vector<em_t *> agent_radios;
+        mgr->get_all_em_for_al_mac(agent_mac, agent_radios);
+        for (em_t *em : agent_radios) {
+            if ((em != NULL) && (em->get_state() >= em_state_ctrl_ap_cap_report_received)) {
+                cap_reported = true;
+                break;
+            }
+        }
+        if (cap_reported) {
+            for (unsigned int i = 0; i < dm->get_num_radios(); i++) {
+                em_radio_cap_info_t *cap = dm->get_radio_cap_info(i);
+                if ((cap != NULL) && cap->prof_2_ap_cap.dpp_onboarding) {
+                    indicated_dpp = true;
+                    break;
+                }
+            }
+            if (!indicated_dpp) {
+                em_printfout("Skipping Agent " MACSTRFMT " for CCE Indication: DPP Onboarding not indicated",
+                             MAC2STR(agent_mac));
+                continue;
+            }
+        }
+
+        if (msg_size == 0) {
+            msg_size = create_cce_ind_msg(buff, enable, agent_mac);
+            if (msg_size <= 0) {
+                em_printfout("Failed to create DPP CCE Indication");
+                return -1;
+            }
+        } else {
+            memcpy(reinterpret_cast<em_raw_hdr_t *>(buff)->dst, agent_mac, ETH_ALEN);
+            em_cmdu_t *cmdu = reinterpret_cast<em_cmdu_t *>(buff + sizeof(em_raw_hdr_t));
+            cmdu->id = htons(get_mgr()->get_next_msg_id());
+        }
+
+        if (send_frame(buff, static_cast<unsigned int>(msg_size)) < 0) {
+            em_printfout("Failed to unicast DPP CCE Indication to Agent " MACSTRFMT, MAC2STR(agent_mac));
+            continue;
+        }
+        em_printfout("Unicast DPP CCE Indication (Advertise CCE=%d) to Agent " MACSTRFMT,
+                     enable ? 1 : 0, MAC2STR(agent_mac));
+        sent++;
+    }
+
+    if (sent == 0) {
+        em_printfout("No Multi-AP Agent received a DPP CCE Indication");
+        return -1;
+    }
+    return static_cast<int>(sent);
+}
+
+int em_provisioning_t::send_profile2_error_rsp(uint8_t *dst_al_mac, unsigned char reason_code, unsigned short msg_id)
+{
+    uint8_t buff[MAX_EM_BUFF_SZ] = {0};
+    unsigned int len = 0;
+
+    if ((dst_al_mac == NULL) || (memcmp(dst_al_mac, ZERO_MAC_ADDR, ETH_ALEN) == 0)) {
+        em_printfout("Cannot send Error Response: destination AL MAC is missing");
+        return -1;
+    }
+
+    uint8_t *tmp = em_msg_t::add_1905_header(buff, &len, dst_al_mac, get_al_interface_mac(),
+                        em_msg_type_err_rsp, msg_id);
+
+    // 17.2.51: Reason_Code 0x0D uses BSSID length 0, so tlvLength is 1.
+    tmp = em_msg_t::add_tlv(tmp, &len, em_tlv_type_profile_2_error_code, &reason_code, sizeof(reason_code));
+    tmp = em_msg_t::add_eom_tlv(tmp, &len);
+
+    if (send_frame(buff, len) < 0) {
+        em_printfout("Failed to send Error Response with Profile-2 reason 0x%02x", reason_code);
+        return -1;
+    }
+
+    em_printfout("Sent Error Response with Profile-2 reason 0x%02x to " MACSTRFMT,
+                 reason_code, MAC2STR(dst_al_mac));
+    return static_cast<int>(len);
 }
 
 int em_provisioning_t::send_prox_encap_dpp_msg(em_encap_dpp_t* encap_dpp_tlv, size_t encap_dpp_len, em_dpp_chirp_value_t *chirp, size_t chirp_len, uint8_t dest_al_mac[ETH_ALEN])
@@ -410,6 +530,8 @@ int em_provisioning_t::handle_1905_encap_eapol_msg(uint8_t *buff, unsigned int l
 
 int em_provisioning_t::handle_cce_ind_msg(uint8_t *buff, unsigned int len)
 {
+    em_raw_hdr_t *hdr = reinterpret_cast<em_raw_hdr_t *>(buff);
+    em_cmdu_t *cmdu = reinterpret_cast<em_cmdu_t *>(buff + sizeof(em_raw_hdr_t));
     em_tlv_t *tlv = reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     unsigned int tlvs_len = len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     
@@ -417,18 +539,30 @@ int em_provisioning_t::handle_cce_ind_msg(uint8_t *buff, unsigned int len)
     EM_ASSERT_NOT_NULL(cce_ind_tlv, -1, "DPP CCE Indication TLV not found in CCE Indication message");
     EM_ASSERT_NOT_NULL(cce_ind_tlv->value, -1, "DPP CCE Indication TLV value is NULL in CCE Indication message");
 
-    em_cce_indication_t* cce_indication = reinterpret_cast<em_cce_indication_t*>(cce_ind_tlv->value);
-
-    bool do_enable_cce = (cce_indication->advertise_cce == 1);
-
-    if (!do_enable_cce) {
-        em_printfout("Received a DPP CCE Indication Message but did not contain DPP CCE Indication TLV!");
+    // EasyMesh 17.2.82: tlvLength is 1. Reject a short TLV before reading Advertise CCE.
+    if (ntohs(cce_ind_tlv->len) < sizeof(em_cce_indication_t)) {
+        em_printfout("DPP CCE Indication TLV length %u is too short", ntohs(cce_ind_tlv->len));
         return -1;
     }
 
-    bool cce_toggled = m_ec_manager->pa_cfg_toggle_cce(do_enable_cce);
+    em_cce_indication_t* cce_indication = reinterpret_cast<em_cce_indication_t*>(cce_ind_tlv->value);
+
+    // EasyMesh 17.2.82 / 5.3.4: Advertise CCE 1 => include CCE on fronthaul BSSs;
+    // Advertise CCE 0 => stop advertising CCE. Other values are undefined.
+    if ((cce_indication->advertise_cce != 0) && (cce_indication->advertise_cce != 1)) {
+        em_printfout("Received DPP CCE Indication with invalid Advertise CCE value %u",
+                     cce_indication->advertise_cce);
+        return -1;
+    }
+    bool do_enable_cce = (cce_indication->advertise_cce == 1);
+    bool cce_toggled = (m_ec_manager != nullptr) && m_ec_manager->pa_cfg_toggle_cce(do_enable_cce);
     if (!cce_toggled) {
         em_printfout("Could not toggle CCE to %d", static_cast<int>(do_enable_cce));
+        // 5.3.4: no DPP Onboarding support, or Advertise CCE=1 with CCE missing on FH BSSs => 0x0D.
+        if ((m_ec_manager == nullptr) || do_enable_cce) {
+            send_profile2_error_rsp(hdr->src, em_prof2_error_code_reason_code_agent_not_onboard_other,
+                                    ntohs(cmdu->id));
+        }
         return -1;
     }
 

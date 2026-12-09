@@ -76,7 +76,8 @@ public:
     em_state_t get_state() override { return em_state_t(); }
     void set_state(em_state_t state) override {}
     char* get_radio_interface_name() override { return nullptr; }
-    uint8_t* get_peer_mac() override { return nullptr; }
+    uint8_t peer_mac[ETH_ALEN] = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee};
+    uint8_t* get_peer_mac() override { return peer_mac; }
     uint8_t mac_address[ETH_ALEN] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
     uint8_t* get_al_interface_mac() override { return mac_address; }
     uint8_t* get_radio_interface_mac() override { return nullptr; }	
