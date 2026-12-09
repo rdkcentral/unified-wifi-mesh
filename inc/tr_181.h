@@ -36,6 +36,8 @@
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_NODE_CFG_POLICY    "Device.WiFi.DataElements.Network.NodeConfigurePolicy"
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_NODE_LINKSTATS_ALARM    "Device.WiFi.DataElements.Network.NodeLinkStatsAlarm"
 #define DEVICE_WIFI_DATAELEMENTS_FAILED_CONNECTION               "Device.WiFi.DataElements.FailedConnectionEvent.FailedConnection!"
+#define DEVICE_WIFI_DATAELEMENTS_NETWORK_METRICS_UPDATED         "Device.WiFi.DataElements.Network.X_AIRTIES_MetricsUpdated!"
+#define DEVICE_WIFI_DATAELEMENTS_DISASSOCIATION                  "Device.WiFi.DataElements.DisassociationEvent.Disassociated!"
 
 #define LIST_OF_DEFINITION_NAME "List_Of_Def"
 #define MAX_NUM_OF_OBJECTS_NAME "Num_Of_Objects"
@@ -74,6 +76,9 @@ static const yang_to_tr181_map g_yang_map[] = {
     { "UnassociatedStaList", "UnassociatedSTA" },
     { "OpClassList", "OpClassChannels" },
     { "ScanResultList", "ScanResult" },
+    { "NumberOfOpClassScans", "OpClassScanNumberOfEntries" },
+    { "NumberOfChannelScans", "ChannelScanNumberOfEntries" },
+    { "NumberOfNeighbors", "NeighborBSSNumberOfEntries" },
     { "OpClassScanList", "OpClassScan" },
     { "ChannelScanList", "ChannelScan" },
     { "NeighborList", "NeighborBSS" },
@@ -94,8 +99,11 @@ static const yang_to_tr181_map g_yang_map[] = {
 #define TR181_CHLIST_MAX_LEN       128
 #define TR181_BSSID_MAX_LEN        32
 #define TR181_REQMODE_MAX_LEN      24
+#define TR181_STALIST_MAX_LEN      128
 #define TR181_CHITEM_MAX_CNT       8
 #define TR181_STAMAC_MAX_CNT       16
+#define TR181_CHANREP_MAX_CNT      6
+#define TR181_ELEMLIST_MAX_LEN     128
 
 #define MAX_INSTANCE_LEN        32
 #define MAX_CAPS_STR_LEN        32
@@ -112,6 +120,11 @@ typedef struct {
     unsigned int sta_cnt;
     mac_addr_str_t sta_macs[TR181_STAMAC_MAX_CNT];
 } tr181_unassoc_ch_item_t;
+
+typedef struct {
+    int op_class;
+    char ch_list[EM_MAX_CHANNELS_IN_LIST];
+} tr181_bmq_ch_rep_item_t;
 
 /* Device.WiFi.DataElements.Network */
 #define DE_NETWORK_ID           DATAELEMS_NETWORK       "ID"
@@ -175,12 +188,25 @@ typedef struct {
 #define DE_DEVICE_MACNUMMLDS    DE_NETWORK_DEVICE       "MaxNumMLDs"
 #define DE_DEVICE_BHALID        DE_NETWORK_DEVICE       "BackhaulALID"
 #define DE_DEVICE_TIDLMAP       DE_NETWORK_DEVICE       "TIDLinkMapping"
+#define DE_DEVICE_BOOTID        DE_NETWORK_DEVICE       "X_AIRTIES_BootID"
+#define DE_DEVICE_CLIENTID      DE_NETWORK_DEVICE       "X_AIRTIES_ClientID"
+#define DE_DEVICE_CLIENTSECRET  DE_NETWORK_DEVICE       "X_AIRTIES_ClientSecret"
 #define DE_DEVICE_ASSOCSTAREP   DE_NETWORK_DEVICE       "AssociatedSTAReportingInterval"
 #define DE_DEVICE_BHMEDIATYPE   DE_NETWORK_DEVICE       "BackhaulMediaType"
 #define DE_DEVICE_RADIONOE      DE_NETWORK_DEVICE       "RadioNumberOfEntries"
 #define DE_DEVICE_CACSTATNOE    DE_NETWORK_DEVICE       "CACStatusNumberOfEntries"
 #define DE_DEVICE_BHDOWNNOE     DE_NETWORK_DEVICE       "BackhaulDownNumberOfEntries"
 #define DE_DEVICE_UNASSOCSTALMQ DE_NETWORK_DEVICE       "X_AIRTIES_UnassociatedStaLinkMetricsQuery()"
+#define DE_DEVICE_XAIRTIES_DEVICEINFO        DE_NETWORK_DEVICE                    "X_AIRTIES_DeviceInfo."
+#define DE_DEVICE_XAIRTIES_UPTIME            DE_DEVICE_XAIRTIES_DEVICEINFO        "Uptime"
+#define DE_DEVICE_XAIRTIES_MEMORYSTATUS      DE_DEVICE_XAIRTIES_DEVICEINFO        "MemoryStatus."
+#define DE_DEVICE_XAIRTIES_TOTAL             DE_DEVICE_XAIRTIES_MEMORYSTATUS      "Total"
+#define DE_DEVICE_XAIRTIES_FREE              DE_DEVICE_XAIRTIES_MEMORYSTATUS      "Free"
+#define DE_DEVICE_XAIRTIES_CACHED            DE_DEVICE_XAIRTIES_MEMORYSTATUS      "Cached"
+#define DE_DEVICE_XAIRTIES_PROCESSSTATUS     DE_DEVICE_XAIRTIES_DEVICEINFO        "ProcessStatus."
+#define DE_DEVICE_XAIRTIES_CPUUSAGE          DE_DEVICE_XAIRTIES_PROCESSSTATUS     "CPUUsage"
+#define DE_DEVICE_XAIRTIES_CPUTEMPERATURE    DE_DEVICE_XAIRTIES_PROCESSSTATUS     "CPUTemperature"
+
 /* Device.WiFi.DataElements.Network.Device.CACStatus */
 #define DE_DEVICE_CACSTAT       DE_NETWORK_DEVICE       "CACStatus.{i}."
 #define DE_CACSTAT_TABLE        DE_NETWORK_DEVICE       "CACStatus.{i}"
@@ -230,6 +256,8 @@ typedef struct {
 #define DE_RADIO_CHSCANREQ      DE_DEVICE_RADIO         "ChannelScanRequest()"
 #define DE_RADIO_CHSELREQ       DE_DEVICE_RADIO         "ChannelSelectionRequest()"
 #define DE_RADIO_XAIRTIES_OPERSTANDARDS DE_DEVICE_RADIO "X_AIRTIES_OperatingStandards"
+#define DE_RADIO_XAIRTIES_TEMP DE_DEVICE_RADIO          "X_AIRTIES_Temperature"
+
 /* Device.WiFi.DataElements.Network.Device.Radio.BackhaulSta */
 #define DE_RADIO_BHSTA          DE_DEVICE_RADIO         "BackhaulSta."
 #define DE_BHSTA_MACADDR        DE_RADIO_BHSTA          "MACAddress"
@@ -330,6 +358,30 @@ typedef struct {
 #define DE_RADIO_SCANRES        DE_DEVICE_RADIO         "ScanResult.{i}."
 #define DE_SCANRES_TABLE        DE_DEVICE_RADIO         "ScanResult.{i}"
 #define DE_SCANRES_TIMESTAMP    DE_RADIO_SCANRES        "TimeStamp"
+#define DE_SCANRES_OPCLSNOE     DE_RADIO_SCANRES        "OpClassScanNumberOfEntries"
+/* Device.WiFi.DataElements.Network.Device.Radio.ScanResult.OpClassScan */
+#define DE_SCANRES_OPCLS        DE_RADIO_SCANRES        "OpClassScan.{i}."
+#define DE_OPCLS_TABLE          DE_RADIO_SCANRES        "OpClassScan.{i}"
+#define DE_OPCLS_CLASS          DE_SCANRES_OPCLS        "OperatingClass"
+#define DE_OPCLS_CHSCANNOE      DE_SCANRES_OPCLS        "ChannelScanNumberOfEntries"
+/* Device.WiFi.DataElements.Network.Device.Radio.ScanResult.OpClassScan.ChannelScan */
+#define DE_OPCLS_CHSCAN         DE_SCANRES_OPCLS        "ChannelScan.{i}."
+#define DE_CHSCAN_TABLE         DE_SCANRES_OPCLS        "ChannelScan.{i}"
+#define DE_CHSCAN_STATUS        DE_OPCLS_CHSCAN         "ScanStatus"
+#define DE_CHSCAN_CHANNEL       DE_OPCLS_CHSCAN         "Channel"
+#define DE_CHSCAN_TIMESTAMP     DE_OPCLS_CHSCAN         "TimeStamp"
+#define DE_CHSCAN_UTIL          DE_OPCLS_CHSCAN         "Utilization"
+#define DE_CHSCAN_NOISE         DE_OPCLS_CHSCAN         "Noise"
+#define DE_CHSCAN_NBRNOE        DE_OPCLS_CHSCAN         "NeighborBSSNumberOfEntries"
+/* Device.WiFi.DataElements.Network.Device.Radio.ScanResult.OpClassScan.ChannelScan.NeighborBSS */
+#define DE_CHSCAN_NBR           DE_OPCLS_CHSCAN         "NeighborBSS.{i}."
+#define DE_NBR_TABLE            DE_OPCLS_CHSCAN         "NeighborBSS.{i}"
+#define DE_NBR_BSSID            DE_CHSCAN_NBR           "BSSID"
+#define DE_NBR_SSID             DE_CHSCAN_NBR           "SSID"
+#define DE_NBR_BW               DE_CHSCAN_NBR           "ChannelBandwidth"
+#define DE_NBR_STACNT           DE_CHSCAN_NBR           "StationCount"
+#define DE_NBR_SIGSTR           DE_CHSCAN_NBR           "SignalStrength"
+#define DE_NBR_CHUTIL           DE_CHSCAN_NBR           "ChannelUtilization"
 /* Device.WiFi.DataElements.Network.Device.Radio.BSS */
 #define DE_RADIO_BSS            DE_DEVICE_RADIO         "BSS.{i}."
 #define DE_BSS_TABLE            DE_DEVICE_RADIO         "BSS.{i}"
@@ -365,6 +417,7 @@ typedef struct {
 #define DE_BSS_FH_SUITE         DE_RADIO_BSS            "FronthaulSuiteSelector"
 #define DE_BSS_BH_SUITE         DE_RADIO_BSS            "BackhaulSuiteSelector"
 #define DE_BSS_STANOE           DE_RADIO_BSS            "STANumberOfEntries"
+#define DE_BSS_CLIENTASSOCCTRL  DE_RADIO_BSS            "X_AIRTIES_ClientAssocControl()"
 /* Device.WiFi.DataElements.Network.Device.Radio.BSS.STA */
 #define DE_BSS_STA              DE_RADIO_BSS            "STA.{i}."
 #define DE_STA_TABLE            DE_RADIO_BSS            "STA.{i}"
@@ -395,6 +448,7 @@ typedef struct {
 #define DE_STA_PAIRWSCIPHER     DE_BSS_STA              "PairwiseCipher"
 #define DE_STA_RSNCAPS          DE_BSS_STA              "RSNCapabilities"
 #define DE_STA_CLIENTSTEER      DE_BSS_STA              "ClientSteer()"
+#define DE_STA_BEACONMETRICSQ   DE_BSS_STA              "X_AIRTIES_BeaconMetricsQuery()"
 /* Device.WiFi.DataElements.Network.Device.Radio.BSS.STA.WiFi6Capabilities */
 #define DE_STA_WIFI6CAPS        DE_BSS_STA              "WiFi6Capabilities."
 #define DE_STAWF6CAPS_HE160     DE_STA_WIFI6CAPS        "HE160"
@@ -529,7 +583,7 @@ private:
 
 public:
 
-    tr_181_t() {}
+    tr_181_t() : m_bus_handle{} {}
     virtual ~tr_181_t() {}
     
     bus_handle_t *get_bus_hdl() { return &m_bus_handle; }
@@ -696,6 +750,31 @@ public:
         bus_data_prop_t *output_data, void *async_handle);
 
     /**!
+     * @brief Handles the RBUS X_AIRTIES_ClientAssocControl method invocation.
+     *
+     * This function extracts X_AIRTIES_ClientAssocControl properties from the raw input
+     * payload, forwards them to the EasyMesh controller, and optionally writes response
+     * properties to the output raw buffer for RBUS callers.
+     *
+     * @param method_name RBUS method name, expected to match X_AIRTIES_ClientAssocControl().
+     * @param input_data Input containing a chained list of bus_data_prop_t entries.
+     * @param output_data Output populated with response properties when provided.
+     * @param async_handle RBUS async handle when the call is asynchronous (may be null).
+     *
+     * @returns bus_error_t
+     * @retval bus_error_success on successful X_AIRTIES_ClientAssocControl handling.
+     * @retval bus_error_invalid_input on validation failure.
+     * @retval bus_error_invalid_method if the method name does not match.
+     * @retval bus_error_invalid_namespace if requested instance of an object does not exist.
+     * @retval bus_error_out_of_resources on memory allocation failure.
+     * @retval bus_error_general if mandatory objects do not exist.
+     *
+     * @note Ownership of input and output buffers remains with the caller.
+     */
+    static bus_error_t clientassocctrlrequest_handler(const char *method_name, bus_data_prop_t *input_data,
+        bus_data_prop_t *output_data, void *async_handle);
+
+    /**!
      * @brief Handles the RBUS ClientSteer method invocation.
      *
      * This function extracts ClientSteer properties from the raw input payload, forwards them
@@ -714,6 +793,27 @@ public:
      * @note Ownership of input and output buffers remains with the caller.
      */
     static bus_error_t clientsteer_handler(const char *method_name, bus_data_prop_t *input_data,
+        bus_data_prop_t *output_data, void *async_handle);
+
+    /**!
+     * @brief Handles the RBUS X_AIRTIES_BeaconMetricsQuery method invocation.
+     *
+     * This function extracts X_AIRTIES_BeaconMetricsQuery properties from the raw input
+     * payload, forwards them to the EasyMesh controller, and optionally writes response
+     * properties to the output raw buffer for RBUS callers.
+     *
+     * @param method_name RBUS method name, expected to match X_AIRTIES_BeaconMetricsQuery.
+     * @param input_data Input containing a chained list of bus_data_prop_t entries.
+     * @param output_data Output populated with response properties when provided.
+     * @param async_handle RBUS async handle when the call is asynchronous (may be null).
+     *
+     * @returns bus_error_t
+     * @retval bus_error_none on successful X_AIRTIES_BeaconMetricsQuery handling.
+     * @retval bus_error_failed on validation or controller execution failure.
+     *
+     * @note Ownership of input and output buffers remains with the caller.
+     */
+    static bus_error_t beaconmetricsquery_handler(const char *method_name, bus_data_prop_t *input_data,
         bus_data_prop_t *output_data, void *async_handle);
 
     /**!
@@ -796,6 +896,18 @@ public:
     static const char *akms_to_auth_type(const char *akms_val);
 
     /**!
+     * @brief Map an AKMsAllowed list to the internal NetworkSSID AuthType.
+     *
+     * @param akms_arr AKMsAllowed array; an empty array means that no AKM is
+     * offered, which is an open BSS.
+     *
+     * @returns const char*
+     * @retval AuthType string (securityTypeMap name) on success.
+     * @retval null for unsupported values.
+     */
+    static const char *akms_array_to_auth_type(const cJSON *akms_arr);
+
+    /**!
      * @brief Format the HaulType array as a comma-separated string.
      *
      * @param item JSON object expected to contain a "HaulType" array.
@@ -832,6 +944,18 @@ public:
      */
     static bool parse_unassoc_ch_obj(const bus_data_prop_t *prop, tr181_unassoc_ch_item_t *ch_item);
 
+    /**!
+     * @brief Parse the AP channel report object of beacon metrics query from property.
+     *
+     * @param prop Input, property expected to contain a valid name and value pair.
+     * @param ch_rep_item Output, AP channel report object of beacon metrics query.
+     *
+     * @returns bool Result of the operation.
+     *
+     * @note Returns false on invalid input.
+     */
+    static bool parse_bmq_ch_rep_obj(const bus_data_prop_t *prop, tr181_bmq_ch_rep_item_t *ch_rep_item);
+
      /**!
      * @brief Allocate a bus_data_prop_t with a string value.
      *
@@ -845,6 +969,33 @@ public:
      * @note Caller owns the returned property and must free it.
      */
     static bus_data_prop_t *tr181_alloc_string_prop(const char *name, const char *value);
+
+    /**!
+     * @brief Create a uint32 property with the given name and value.
+     *
+     * @note Caller owns the returned property and must free it.
+     */
+    static bus_data_prop_t *tr181_alloc_uint32_prop(const char *name, uint32_t value);
+
+    /**!
+     * @brief Create a uint64 property with the given name and value.
+     *
+     * @note Caller owns the returned property and must free it.
+     */
+    static bus_data_prop_t *tr181_alloc_uint64_prop(const char *name, uint64_t value);
+
+    /**!
+     * @brief Append a property to the tail of a property list.
+     *
+     * @param[in,out] list Head of the list, null for an empty list.
+     * @param[in] prop Property to append, null is ignored.
+     */
+    static void tr181_prop_append(bus_data_prop_t **list, bus_data_prop_t *prop);
+
+    /* Allocate a property and append it to the list; see tr181_prop_append(). */
+    static void tr181_append_string_prop(bus_data_prop_t **list, const char *name, const char *value);
+    static void tr181_append_uint32_prop(bus_data_prop_t **list, const char *name, uint32_t value);
+    static void tr181_append_uint64_prop(bus_data_prop_t **list, const char *name, uint64_t value);
 
     /**!
      * @brief Build a "Status" output property.
@@ -927,6 +1078,8 @@ public:
     static bus_error_t wf7ap_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t curops_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t curops_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t scanres_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t scanres_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t capops_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t capops_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
@@ -940,10 +1093,15 @@ public:
     static bus_error_t sta_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t sta_table_add_row_handler(const char* table_name, const char* alias_name, uint32_t* instance_number);
 
+    //UnassociatedSTA
+    static bus_error_t unassocsta_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t unassocsta_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+
     //APMLD
     static bus_error_t apmld_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t apmld_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t apmldcfg_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t apmldcfg_set(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
     //AffiliatedAP
     static bus_error_t affap_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);

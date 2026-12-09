@@ -43,6 +43,7 @@
 #include "tr_181.h"
 #include "util.h"
 #include "em_crypto.h"
+#include "em_base.h"
 #include <cjson/cJSON.h>
 #include "em_cmd_exec.h"
 #include "em_cmd_reset.h"
@@ -64,6 +65,8 @@
 #include "em_cmd_mld_reconfig.h"
 #include "em_cmd_bsta_cap.h"
 #include "em_cmd_unassoc_sta_query.h"
+#include "em_cmd_client_assoc_ctrl_req.h"
+#include "em_cmd_beacon_query.h"
 
 extern em_network_topo_t *g_network_topology;
 
@@ -80,6 +83,7 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
     char addremove[TR181_ADDREMOVE_MAX_LEN + 1] = {0};
     char HaulType[TR181_HAULTYPE_MAX_LEN + 1] = {0};
     char AKMsAllowed[TR181_AKMS_MAX_LEN + 1] = {0};
+    bool akms_given = false;
     size_t json_len = 0;
 
     (void)method_name;
@@ -103,7 +107,12 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
         } else if (strcmp(prop->name, "HaulType") == 0) {
             tr_181_t::tr181_copy_prop_string(prop, HaulType, sizeof(HaulType));
         } else if (strcmp(prop->name, "AKMsAllowed") == 0) {
-            tr_181_t::tr181_copy_prop_string(prop, AKMsAllowed, sizeof(AKMsAllowed));
+            /* An empty string is Open, a failed copy is not: both leave the buffer empty. */
+            if (tr_181_t::tr181_copy_prop_string(prop, AKMsAllowed, sizeof(AKMsAllowed)) == false) {
+                if (output_params) *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+                return bus_error_invalid_input;
+            }
+            akms_given = true;
             /* Full buffer = truncated input, longer than any valid akm_t value. */
             if (strnlen(AKMsAllowed, sizeof(AKMsAllowed)) >= TR181_AKMS_MAX_LEN) {
                 if (output_params) *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
@@ -267,18 +276,18 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
                 cJSON_ReplaceItemInObject(target, "HaulType", haul_arr);
                 haul_arr = NULL;
             }
-            if (AKMsAllowed[0]) {
+            if (akms_given) {
                 /* BBF TR-181 SetSSID() input AKMsAllowed (since 2.17): update the
                  * entry's AKMsAllowed and derive the internal AuthType used to
-                 * build the WSC M2 auth type. */
+                 * build the WSC M2 auth type. An empty value is an empty list,
+                 * which selects an open BSS. */
                 cJSON *akms_arr = tr_181_t::create_akms_array(AKMsAllowed);
                 if (!akms_arr) {
                     cJSON_Delete(root);
                     if (output_params) *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
                     return bus_error_invalid_input;
                 }
-                const char *auth_str =
-                    tr_181_t::akms_to_auth_type(cJSON_GetStringValue(cJSON_GetArrayItem(akms_arr, 0)));
+                const char *auth_str = tr_181_t::akms_array_to_auth_type(akms_arr);
                 cJSON *auth_item = (auth_str != NULL) ? cJSON_CreateString(auth_str) : NULL;
                 if (!auth_item) {
                     cJSON_Delete(akms_arr);
@@ -334,15 +343,14 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
             cJSON_AddItemToObject(target, "HaulType", haul_arr);
             haul_arr = NULL;
         }
-        if (AKMsAllowed[0]) {
+        if (akms_given) {
             cJSON *akms_arr = tr_181_t::create_akms_array(AKMsAllowed);
             if (!akms_arr) {
                 cJSON_Delete(root);
                 if (output_params) *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
                 return bus_error_invalid_input;
             }
-            const char *auth_str =
-                tr_181_t::akms_to_auth_type(cJSON_GetStringValue(cJSON_GetArrayItem(akms_arr, 0)));
+            const char *auth_str = tr_181_t::akms_array_to_auth_type(akms_arr);
             cJSON *auth_item = (auth_str != NULL) ? cJSON_CreateString(auth_str) : NULL;
             if (!auth_item) {
                 cJSON_Delete(akms_arr);
@@ -661,6 +669,24 @@ cleanup:
     return rc;
 }
 
+bool dm_easy_mesh_ctrl_t::is_valid_instance_token(const char *instance, bool is_num)
+{
+    if (!is_num) {
+        return true;    /* alias token: looked up by MAC string */
+    }
+    if (instance == NULL || *instance == '\0') {
+        return false;
+    }
+    for (const char *p = instance; *p != '\0'; p++) {
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+    }
+    errno = 0;
+    long v = strtol(instance, NULL, 10);
+    return errno != ERANGE && v >= 1 && v <= INT_MAX;
+}
+
 bus_error_t em_ctrl_t::cmd_steerwifibh(const char *method_name, const bus_data_prop_t *input_params, bus_data_prop_t **output_params, void *async_handle)
 {
     (void)async_handle;
@@ -681,6 +707,13 @@ bus_error_t em_ctrl_t::cmd_steerwifibh(const char *method_name, const bus_data_p
     char *json_buff = NULL;
     size_t json_len = 0;
     bus_error_t rc;
+
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
 
     param = strrchr(name, '.');
     if (param == NULL) {
@@ -711,8 +744,22 @@ bus_error_t em_ctrl_t::cmd_steerwifibh(const char *method_name, const bus_data_p
 
     /* Extract device instance (numeric or alias) and find the dm object for
      * that device instance */
+    if (strlen(name) < sizeof(DATAELEMS_NETWORK) ||
+        strchr(name + sizeof(DATAELEMS_NETWORK), '.') == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     name += sizeof(DATAELEMS_NETWORK);
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL || (is_num && name[-1] != '.') ||
+        !dm_easy_mesh_ctrl_t::is_valid_instance_token(instance, is_num)) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
     if (dm == NULL) {
         em_printfout("Device not found");
@@ -982,7 +1029,7 @@ invalid:
             return bus_error_invalid_input;
         }
     }
-    /* Mandatory parameters: OpClass and ChannelList is any one of them is provided */
+    /* Mandatory parameters: OpClass and ChannelList if any one of them is provided */
     if ((op_class > 0 && !ch_list[0]) || (ch_list[0] && op_class < 0)) {
         em_printfout("Mandatory parameters missing");
         if (output_params) {
@@ -1180,7 +1227,13 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
     char *json_buff = NULL;
     size_t json_len = 0;
     bus_error_t rc = bus_error_success;
-
+    if (name == NULL) {
+        em_printfout("Invalid method name");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     param = strrchr(name, '.');
     if (param == NULL) {
         em_printfout("Invalid method name");
@@ -1208,10 +1261,24 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
         return bus_error_general;
     }
     dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl->get_dm_ctrl();
+    if (strlen(name) < sizeof(DATAELEMS_NETWORK)) {
+        em_printfout("Invalid method path");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
 
     // Skip the static network prefix and parse the device instance from the TR-181 path
     name += sizeof(DATAELEMS_NETWORK);
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        em_printfout("Invalid method path");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
     dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
     if (dm == NULL) {
         em_printfout("Device not found");
@@ -1222,6 +1289,13 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
     }
 
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        em_printfout("Radio not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
     dm_radio_t *radio = dm_ctrl->get_dm_radio(dm, instance, is_num);
     if (radio == NULL) {
         em_printfout("Radio not found");
@@ -1237,9 +1311,9 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
     // Data structures used to collect nested Class.N.* channel preference input.
     // The instance number is represented by the array slot itself, so the
     // incoming values must be contiguous and start at 1.
-    // Each channel entry stores the parsed channel number and preference value.
+    // Each Channel.M entry is a group of channel numbers sharing one preference.
     struct channel_info {
-        int channel;
+        std::vector<int> channels;
         int preference;
     };
 
@@ -1251,8 +1325,9 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
         channel_info channels[MAX_CHANSEL_CHANNELS];
     };
 
-    // Store parsed classes in slot-based arrays keyed by their 1-based instance number.
-    class_info classes[MAX_CHANSEL_CLASSES];
+    // Parsed classes keyed by their 1-based instance number; heap-allocated,
+    // the channel group vectors are too heavy for the stack.
+    std::vector<class_info> classes(MAX_CHANSEL_CLASSES);
     int highest_class_instance = 0;
 
     // Reset a class slot so it can be reused for a newly parsed instance.
@@ -1261,14 +1336,14 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
         cls.num_channels = 0;
         cls.highest_channel_instance = 0;
         for (int i = 0; i < MAX_CHANSEL_CHANNELS; i++) {
-            cls.channels[i].channel = -1;
+            cls.channels[i].channels.clear();
             cls.channels[i].preference = -1;
         }
     };
 
     // Initialize every slot so the emptiness checks are always well-defined.
-    for (int i = 0; i < MAX_CHANSEL_CLASSES; i++) {
-        clear_class(classes[i]);
+    for (class_info &cls : classes) {
+        clear_class(cls);
     }
 
     // Locate the storage slot for a given Class.N instance, creating it when needed.
@@ -1277,7 +1352,7 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
             return NULL;
         }
 
-        int slot = instance_index - 1;
+        size_t slot = static_cast<size_t>(instance_index - 1);
         if (classes[slot].op_class == -1 && classes[slot].num_channels == 0 && classes[slot].highest_channel_instance == 0) {
             clear_class(classes[slot]);
             if (instance_index > highest_class_instance) {
@@ -1294,13 +1369,13 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
         }
 
         int slot = channel_instance - 1;
-        bool slot_is_empty = (cls->channels[slot].channel == -1 && cls->channels[slot].preference == -1);
+        bool slot_is_empty = (cls->channels[slot].channels.empty() && cls->channels[slot].preference == -1);
         if (cls->num_channels == 0 || slot_is_empty) {
             cls->num_channels++;
             if (channel_instance > cls->highest_channel_instance) {
                 cls->highest_channel_instance = channel_instance;
             }
-            cls->channels[slot].channel = -1;
+            cls->channels[slot].channels.clear();
             cls->channels[slot].preference = -1;
         }
         return slot;
@@ -1385,7 +1460,50 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
                     goto finish;
                 }
                 if (strcmp(tokens[TR181_CHANNEL_ATTR_TOKEN], TR181_CHANNEL_STR) == 0) {
-                    if (!tr_181_t::tr181_get_prop_int(prop, &cls->channels[channel_slot].channel)) {
+                    // TR-181 models Channel as a list of unsignedInt, carried
+                    // as a comma-separated string per TR-106 list syntax.
+                    char list_str[MAX_CHANSEL_LIST_LEN + 1] = { 0 };
+                    if (!tr_181_t::tr181_copy_prop_string(prop, list_str, sizeof(list_str))) {
+                        em_printfout("Channel in '%s' must be a comma-separated list string", prop->name);
+                        rc = bus_error_invalid_input;
+                        goto finish;
+                    }
+                    // tr181_copy_prop_string() truncates silently and stops at an
+                    // embedded NUL; the copy must be the whole property value.
+                    const char *list_src = static_cast<const char *>(prop->value.raw_data.bytes);
+                    size_t list_len = prop->value.raw_data_len;
+                    if (list_len > 0 && list_src[list_len - 1] == '\0') {
+                        list_len--;
+                    } else if (list_len == 0) {
+                        list_len = strnlen(list_src, sizeof(list_str));
+                    }
+                    if (strlen(list_str) != list_len) {
+                        em_printfout("Channel list in '%s' is too long or not a plain string", prop->name);
+                        rc = bus_error_invalid_input;
+                        goto finish;
+                    }
+                    cls->channels[channel_slot].channels.clear();
+                    const char *cursor = list_str;
+                    while (*cursor != '\0') {
+                        char *chan_end = NULL;
+                        errno = 0;
+                        long channel_l = strtol(cursor, &chan_end, 10);
+                        while (isspace(static_cast<unsigned char>(*chan_end))) {
+                            ++chan_end;
+                        }
+                        if (chan_end == cursor || errno == ERANGE ||
+                            channel_l < 1 || channel_l > 255 ||
+                            (*chan_end != ',' && *chan_end != '\0') ||
+                            (*chan_end == ',' && *(chan_end + 1) == '\0')) {
+                            em_printfout("Invalid channel list '%s' in '%s'", list_str, prop->name);
+                            rc = bus_error_invalid_input;
+                            goto finish;
+                        }
+                        cls->channels[channel_slot].channels.push_back(static_cast<int>(channel_l));
+                        cursor = (*chan_end == ',') ? chan_end + 1 : chan_end;
+                    }
+                    if (cls->channels[channel_slot].channels.empty()) {
+                        em_printfout("Empty channel list in '%s'", prop->name);
                         rc = bus_error_invalid_input;
                         goto finish;
                     }
@@ -1427,7 +1545,8 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
 
     // Validate that all requested class instances have an OpClass and at least one channel entry.
     for (int class_index = 1; class_index <= highest_class_instance; class_index++) {
-        if (classes[class_index - 1].op_class == -1 && classes[class_index - 1].num_channels == 0 && classes[class_index - 1].highest_channel_instance == 0) {
+        const class_info &cls = classes[static_cast<size_t>(class_index - 1)];
+        if (cls.op_class == -1 && cls.num_channels == 0 && cls.highest_channel_instance == 0) {
             em_printfout("Missing Class.%d instance", class_index);
             rc = bus_error_invalid_input;
             goto finish;
@@ -1436,7 +1555,7 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
 
     // Validate each parsed class entry against the radio band and operating-class rules.
     for (int class_index = 1; class_index <= highest_class_instance; class_index++) {
-        class_info &cls = classes[class_index - 1];
+        class_info &cls = classes[static_cast<size_t>(class_index - 1)];
         if (cls.op_class == -1) {
             em_printfout("Missing OpClass for Class.%d", class_index);
             rc = bus_error_invalid_input;
@@ -1448,11 +1567,19 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
             goto finish;
         }
         
-        // Validate that every requested channel entry has both values populated.
+        // Reject numbering gaps and entries missing one of Channel/Preference.
         for (int channel_index = 1; channel_index <= cls.highest_channel_instance; channel_index++) {
             int channel_slot = channel_index - 1;
-            if (cls.channels[channel_slot].channel == -1 && cls.channels[channel_slot].preference == -1) {
+            bool has_channel = !cls.channels[channel_slot].channels.empty();
+            bool has_preference = (cls.channels[channel_slot].preference != -1);
+            if (!has_channel && !has_preference) {
                 em_printfout("Missing Channel.%d instance for Class.%d", channel_index, class_index);
+                rc = bus_error_invalid_input;
+                goto finish;
+            }
+            if (has_channel != has_preference) {
+                em_printfout("Class.%d.Channel.%d must set both Channel and Preference",
+                              class_index, channel_index);
                 rc = bus_error_invalid_input;
                 goto finish;
             }
@@ -1477,47 +1604,47 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
             goto finish;
         }
 
+        std::vector<int> seen_channels;
         for (int channel_index = 1; channel_index <= cls.highest_channel_instance; channel_index++) {
             int channel_slot = channel_index - 1;
-            if (cls.channels[channel_slot].channel == -1) {
-                if (cls.channels[channel_slot].preference != -1) {
-                    em_printfout("Missing Channel for Class.%d.Channel.%d", class_index, channel_index);
-                    rc = bus_error_invalid_input;
-                    goto finish;
-                }
+            channel_info &group = cls.channels[channel_slot];
+            if (group.channels.empty()) {
                 continue;
             }
-            if (cls.channels[channel_slot].channel < 1) {
-                em_printfout("Invalid channel value %d in Class.%d.Channel.%d",
-                              cls.channels[channel_slot].channel, class_index, channel_index);
-                rc = bus_error_invalid_input;
-                goto finish;
-            }
 
-            // Reject duplicate channel values within the same Class
-            for (int prev = 0; prev < channel_slot; prev++) {
-                if (cls.channels[channel_slot].channel != -1 &&
-                    cls.channels[prev].channel == cls.channels[channel_slot].channel) {
-                    em_printfout("Duplicate Channel %d in Class.%d",
-                                   cls.channels[channel_slot].channel, class_index);
+            for (int channel : group.channels) {
+                // Reject duplicate channel values within the same Class
+                for (int prev : seen_channels) {
+                    if (prev == channel) {
+                        em_printfout("Duplicate Channel %d in Class.%d", channel, class_index);
+                        rc = bus_error_invalid_input;
+                        goto finish;
+                    }
+                }
+                seen_channels.push_back(channel);
+
+                bool channel_matches_opclass = false;
+                for (int valid_channel : valid_channels) {
+                    if (valid_channel == channel) {
+                        channel_matches_opclass = true;
+                        break;
+                    }
+                }
+                if (!channel_matches_opclass) {
+                    em_printfout("Channel %d not allowed for OpClass %d in Class.%d",
+                                  channel, cls.op_class, class_index);
                     rc = bus_error_invalid_input;
                     goto finish;
                 }
             }
-
-            bool channel_matches_opclass = false;
-            for (int valid_channel : valid_channels) {
-                if (valid_channel == cls.channels[channel_slot].channel) {
-                    channel_matches_opclass = true;
-                    break;
-                }
-            }
-            if (!channel_matches_opclass) {
-                em_printfout("Channel %d not allowed for OpClass %d in Class.%d",
-                              cls.channels[channel_slot].channel, cls.op_class, class_index);
-                rc = bus_error_invalid_input;
-                goto finish;
-            }
+        }
+        // The decoded ChannelList holds EM_MAX_CHANNELS_IN_LIST entries; reject
+        // a class that would be truncated silently.
+        if (seen_channels.size() > EM_MAX_CHANNELS_IN_LIST) {
+            em_printfout("Class.%d lists %zu channels, at most %d allowed",
+                          class_index, seen_channels.size(), EM_MAX_CHANNELS_IN_LIST);
+            rc = bus_error_invalid_input;
+            goto finish;
         }
     }
 
@@ -1616,7 +1743,7 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
     if (highest_class_instance > 0) {
         // Convert each validated class entry into JSON with ChannelList and ChannelPrefList.
         for (int class_index = 1; class_index <= highest_class_instance; class_index++) {
-            class_info &cls = classes[class_index - 1];
+            class_info &cls = classes[static_cast<size_t>(class_index - 1)];
             if (cls.op_class == -1 || cls.num_channels == 0) {
                 em_printfout("Incomplete class entry");
                 rc = bus_error_invalid_input;
@@ -1651,13 +1778,20 @@ bus_error_t em_ctrl_t::cmd_channelselect(const char *method_name, const bus_data
 
             for (int channel_index = 1; channel_index <= cls.highest_channel_instance; channel_index++) {
                 int channel_slot = channel_index - 1;
-                if (cls.channels[channel_slot].channel == -1 || cls.channels[channel_slot].preference == -1) {
+                channel_info &group = cls.channels[channel_slot];
+                if (group.channels.empty() || group.preference == -1) {
                     em_printfout("Missing Channel or Preference for channel instance %d", channel_index);
                     rc = bus_error_invalid_input;
                     goto finish;
                 }
-                cJSON_AddItemToArray(channel_list_obj, cJSON_CreateNumber(cls.channels[channel_slot].channel));
-                cJSON_AddItemToArray(channel_pref_obj, cJSON_CreateNumber(cls.channels[channel_slot].preference));
+                for (int channel : group.channels) {
+                    if (!cJSON_AddItemToArray(channel_list_obj, cJSON_CreateNumber(channel)) ||
+                        !cJSON_AddItemToArray(channel_pref_obj, cJSON_CreateNumber(group.preference))) {
+                        em_printfout("Add channel entry failed");
+                        rc = bus_error_out_of_resources;
+                        goto finish;
+                    }
+                }
             }
         }
     }
@@ -1697,6 +1831,237 @@ finish:
     }
     if (json_buff) free(json_buff);
     if (root) cJSON_Delete(root);
+    return rc;
+}
+
+bus_error_t em_ctrl_t::cmd_clientassocctrlrequest(const char *method_name, const bus_data_prop_t *input_params, bus_data_prop_t **output_params, void *async_handle)
+{
+    (void)async_handle;
+    const char *name = method_name;
+    const char *param;
+    char instance[MAX_INSTANCE_LEN] = { 0 };
+    bool is_num;
+    const bus_data_prop_t *prop = NULL;
+    char stalist[TR181_STALIST_MAX_LEN + 1] = { 0 };
+    bool block = false, block_set = false;
+    int period = -1;
+    em_subdoc_info_t *subdoc = NULL;
+    unsigned char buff[sizeof(em_subdoc_info_t) + EM_IO_BUFF_SZ];
+    cJSON *root = NULL, *json = NULL;
+    cJSON *stalist_arr = NULL, *stalist_obj = NULL;
+    mac_addr_str_t mac_str;
+    char *json_buff = NULL;
+    size_t json_len = 0;
+    bus_error_t rc;
+
+    param = (name ? strrchr(name, '.') : NULL);
+    if (param == NULL) {
+        em_printfout("Invalid method name");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+    ++param;
+    if (strcmp("X_AIRTIES_ClientAssocControl()", param) != 0) {
+        em_printfout("Invalid method");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_method;
+    }
+
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+    if (!em_ctrl) {
+        em_printfout("Controller not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_general;
+    }
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl->get_dm_ctrl();
+
+    /* Extract device instance (numeric or alias) and find the dm object for
+     * that device instance */
+    name += sizeof(DATAELEMS_NETWORK);
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
+    if (dm == NULL) {
+        em_printfout("Device not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
+
+    /* Extract radio instance (numeric or alias), find the radio dm object
+     * for that instance, and finally get info struct for radio dm object */
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_radio_t *radio = dm_ctrl->get_dm_radio(dm, instance, is_num);
+    if (radio == NULL) {
+        em_printfout("Radio not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
+    em_radio_info_t *ri = radio->get_radio_info();
+
+    /* Extract bss instance (numeric or alias), find the bss dm object
+     * for that instance, and finally get info struct for bss dm object */
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_bss_t *bss = dm_ctrl->get_dm_bss(dm, ri, instance, is_num);
+    if (bss == NULL) {
+        em_printfout("BSS not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
+    em_bss_info_t *bi = bss->get_bss_info();
+
+    /* Most of the parameters are mandatory, parse them */
+    for (prop = input_params; prop; prop = prop->next_data) {
+        if (strcmp(prop->name, "StationsList") == 0) {
+            if (prop->value.raw_data_len > sizeof(stalist) ||
+                !tr_181_t::tr181_copy_prop_string(prop, stalist, sizeof(stalist))) {
+                goto invalid;
+            }
+        } else if (strcmp(prop->name, "Block") == 0) {
+            if (!tr_181_t::tr181_get_prop_bool(prop, &block)) {
+                goto invalid;
+            }
+            block_set = true;
+        } else if (strcmp(prop->name, "Period") == 0) {
+            if (!tr_181_t::tr181_get_prop_int(prop, &period)) {
+                goto invalid;
+            }
+        } else {
+invalid:
+            em_printfout("Invalid parameter: %s", prop->name);
+            if (output_params) {
+                *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            }
+            return bus_error_invalid_input;
+        }
+    }
+    /* Mandatory parameters: StationsList, Block, Period */
+    if (!stalist[0] || !block_set || period < 0) {
+        em_printfout("Mandatory parameters missing");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+    if (static_cast<unsigned int>(period) > USHRT_MAX) {
+        em_printfout("Period is out of bounds");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+
+    /* Prepare subdoc to be processed with command */
+    subdoc = reinterpret_cast<em_subdoc_info_t *>(buff);
+    memset(subdoc, 0, sizeof(em_subdoc_info_t));
+    strncpy(subdoc->name, "ClientAssocCtrlRequest", sizeof(subdoc->name) - 1);
+
+    /* Create json with root "wfa-dataelements:ClientAssocCtrlRequest" and fill
+     * with necessary parameters we extract from path */
+    rc = bus_error_out_of_resources;
+    root = cJSON_CreateObject();
+    json = cJSON_CreateObject();
+    if (!root || !json) {
+        em_printfout("Create object failed");
+        cJSON_Delete(json);
+        goto cleanup;
+    }
+    if (!cJSON_AddItemToObject(root, "wfa-dataelements:ClientAssocCtrlRequest", json)) {
+        em_printfout("Add item failed");
+        cJSON_Delete(json);
+        goto cleanup;
+    }
+    dm_easy_mesh_t::macbytes_to_string(bi->bssid.mac, mac_str);
+    if (!cJSON_AddStringToObject(json, "BSSID", mac_str)) {
+        em_printfout("Add BSSID failed");
+        goto cleanup;
+    }
+    stalist_arr = cJSON_AddArrayToObject(json, "StaMacList");
+    if (!stalist_arr) {
+        em_printfout("Add StationsList failed");
+        goto cleanup;
+    }
+    do {
+        std::string stalist_str = stalist;
+        std::vector<std::string> stas = util::split_by_delim(stalist_str, ',');
+        for (unsigned int i = 0; i < stas.size(); i++) {
+            stalist_obj = cJSON_CreateString(stas[i].c_str());
+            if (!stalist_obj) {
+                em_printfout("Create string failed");
+                goto cleanup;
+            }
+            if (!cJSON_AddItemToArray(stalist_arr, stalist_obj)) {
+                em_printfout("Add item failed");
+                cJSON_Delete(stalist_obj);
+                goto cleanup;
+            }
+        }
+    } while (0);
+    if (!cJSON_AddNumberToObject(json, "AssocControl", block ? 0 : 1)) {
+        em_printfout("Add Block failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddNumberToObject(json, "ValidityPeriod", period)) {
+        em_printfout("Add Period failed");
+        goto cleanup;
+    }
+
+    /* Convert JSON back to string and store in subdoc buffer. */
+    json_buff = cJSON_PrintUnformatted(root);
+    if (!json_buff) {
+        em_printfout("Create output buffer failed");
+        rc = bus_error_out_of_resources;
+        goto cleanup;
+    }
+    /* Ensure updated JSON fits in buffer. */
+    json_len = strlen(json_buff) + 1;
+    if (json_len > EM_IO_BUFF_SZ) {
+        em_printfout("Buffer too big for subdoc");
+        free(json_buff);
+        rc = bus_error_invalid_input;
+        goto cleanup;
+    }
+    memcpy(subdoc->buff, json_buff, json_len);
+
+    // uncomment below lines to log the updated JSON before sending to DM; can be helpful for debugging.
+    /*
+    cJSON *json_obj;
+    json_obj = cJSON_Parse(subdoc->buff);
+    if (json_obj) {
+        char *new_json = cJSON_Print(json_obj);
+        em_printfout("Updated and formatted JSON:\n%s", new_json);
+        free(new_json);
+        cJSON_Delete(json_obj);
+    } else {
+        em_printfout("Invalid JSON in subdoc->buff");
+    }
+    */
+
+    em_ctrl->io_process(em_bus_event_type_client_assoc_ctrl_req, subdoc->buff, static_cast<unsigned int>(json_len));
+    free(json_buff);
+    cJSON_Delete(root);
+
+    if (output_params) {
+        *output_params = tr_181_t::tr181_set_status_output_prop("Success");
+    }
+
+    return bus_error_success;
+
+cleanup:
+    cJSON_Delete(root);
+    if (output_params) {
+        *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+    }
     return rc;
 }
 
@@ -2111,6 +2476,502 @@ cleanup:
     return rc;
 }
 
+bus_error_t em_ctrl_t::cmd_beaconmetricsquery(const char *method_name, const bus_data_prop_t *input_params, bus_data_prop_t **output_params, void *async_handle)
+{
+    (void)async_handle;
+    const char *name = method_name;
+    const char *param;
+    char instance[MAX_INSTANCE_LEN] = { 0 };
+    bool is_num;
+    const bus_data_prop_t *prop = NULL;
+    int op_class = -1;
+    int channel_num = -1;
+    int rep_detail = -1;
+    int ch_rep_idx;
+    unsigned int ch_rep_cnt = 0;
+    const char *wildcard_mac = "FF:FF:FF:FF:FF:FF";
+    char bssid[TR181_BSSID_MAX_LEN + 1] = { 0 };
+    char ssid[TR181_SSID_MAX_LEN + 1] = { 0 };
+    char elem_list[TR181_ELEMLIST_MAX_LEN + 1] = { 0 };
+    tr181_bmq_ch_rep_item_t ch_rep_items[TR181_CHANREP_MAX_CNT] = { 0, 0, 0 };
+    em_subdoc_info_t *subdoc = NULL;
+    alignas(em_subdoc_info_t) unsigned char buff[sizeof(em_subdoc_info_t) + EM_IO_BUFF_SZ];
+    cJSON *root = NULL, *json = NULL, *net_obj = NULL;
+    cJSON *dev_arr = NULL, *dev_obj = NULL;
+    cJSON *radio_arr = NULL, *radio_obj = NULL;
+    cJSON *bss_arr = NULL, *bss_obj = NULL;
+    cJSON *sta_arr = NULL, *sta_obj = NULL;
+    cJSON *bmquery_obj = NULL;
+    cJSON *chrep_arr = NULL, *chrep_obj = NULL;
+    cJSON *chlist_arr = NULL, *chlist_obj = NULL;
+    cJSON *elemlist_arr = NULL, *elemlist_obj = NULL;
+    mac_addr_str_t mac_str;
+    char *json_buff = NULL;
+    size_t json_len = 0;
+    bus_error_t rc;
+
+    param = (name ? strrchr(name, '.') : NULL);
+    if (param == NULL) {
+        em_printfout("Invalid method name");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+    ++param;
+    if (strcmp("X_AIRTIES_BeaconMetricsQuery()", param) != 0) {
+        em_printfout("Invalid method");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_method;
+    }
+
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+    if (!em_ctrl) {
+        em_printfout("Controller not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_general;
+    }
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl->get_dm_ctrl();
+
+    /* Extract device instance (numeric or alias) and find the dm object for
+     * that device instance */
+    name += sizeof(DATAELEMS_NETWORK);
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
+    if (dm == NULL) {
+        em_printfout("Device not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
+    em_device_info_t *di = dm->get_device()->get_device_info();
+
+    /* Extract radio instance (numeric or alias), find the radio dm object
+     * for that instance, and finally get info struct for radio dm object */
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_radio_t *radio = dm_ctrl->get_dm_radio(dm, instance, is_num);
+    if (radio == NULL) {
+        em_printfout("Radio not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
+    em_radio_info_t *ri = radio->get_radio_info();
+
+    /* Extract bss instance (numeric or alias), find the bss dm object
+     * for that instance, and finally get info struct for bss dm object */
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_bss_t *bss = dm_ctrl->get_dm_bss(dm, ri, instance, is_num);
+    if (bss == NULL) {
+        em_printfout("BSS not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
+    em_bss_info_t *bi = bss->get_bss_info();
+
+    /* Extract sta instance (numeric or alias), find the sta dm object
+     * for that instance, and finally get info struct for sta dm object */
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_sta_t *sta = dm_ctrl->get_dm_sta(dm, bi, instance, is_num);
+    if (sta == NULL) {
+        em_printfout("STA not found");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_namespace;
+    }
+    em_sta_info_t *si = sta->get_sta_info();
+
+    /* Most of the parameters are mandatory, parse them */
+    for (prop = input_params; prop; prop = prop->next_data) {
+        if (strcmp(prop->name, "OperatingClass") == 0) {
+            if (!tr_181_t::tr181_get_prop_int(prop, &op_class)) {
+                goto invalid;
+            }
+        } else if (strcmp(prop->name, "Channel") == 0) {
+            if (!tr_181_t::tr181_get_prop_int(prop, &channel_num)) {
+                goto invalid;
+            }
+        } else if (strcmp(prop->name, "BSSID") == 0) {
+            if (!tr_181_t::tr181_copy_prop_string(prop, bssid, sizeof(bssid))) {
+                goto invalid;
+            }
+        } else if (strcmp(prop->name, "ReportingDetail") == 0) {
+            if (!tr_181_t::tr181_get_prop_int(prop, &rep_detail)) {
+                goto invalid;
+            }
+        } else if (strcmp(prop->name, "SSID") == 0) {
+            if (!tr_181_t::tr181_copy_prop_string(prop, ssid, sizeof(ssid))) {
+                goto invalid;
+            }
+        } else if (strncmp(prop->name, "APChannelReport.", sizeof("APChannelReport.") - 1) == 0) {
+            if (!tr_181_t::parse_object_index(prop->name, &ch_rep_idx)) {
+                em_printfout("Parse channel report index failed");
+                goto invalid;
+            }
+            if (ch_rep_idx < 1 || ch_rep_idx > TR181_CHANREP_MAX_CNT) {
+                em_printfout("Invalid channel report index: %d", ch_rep_idx);
+                goto invalid;
+            }
+            if (ch_rep_idx > static_cast<int> (ch_rep_cnt)) {
+                ch_rep_cnt = static_cast<unsigned int> (ch_rep_idx);
+            }
+            --ch_rep_idx;
+            if (!tr_181_t::parse_bmq_ch_rep_obj(prop, &ch_rep_items[ch_rep_idx])) {
+                em_printfout("Parse channel report object failed");
+                goto invalid;
+            }
+        } else if (strcmp(prop->name, "ElementIDList") == 0) {
+            if (!tr_181_t::tr181_copy_prop_string(prop, elem_list, sizeof(elem_list))) {
+                goto invalid;
+            }
+        } else {
+invalid:
+            em_printfout("Invalid parameter: %s", prop->name);
+            if (output_params) {
+                *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            }
+            return bus_error_invalid_input;
+        }
+    }
+    /* Mandatory parameters: OperatingClass, Channel, SSID,
+     *                       APChannelReport if Channel is 255 and
+     *                       ElementIDList if ReportingDetail is 1
+     * Note: Wi-Fi EasyMesh Specification allows SSID to be omitted via setting SSID Length
+     *       field in 17.2.27 to zero (10.3.3), but this implementation mandates SSID to be
+     *       specified. */
+    if (op_class < 0 || channel_num < 0 || !ssid[0] ||
+        (channel_num == 255 && !ch_rep_cnt) || (rep_detail == 1 && !elem_list[0])) {
+        em_printfout("Mandatory parameters missing");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+    for (unsigned int c = 0; c < ch_rep_cnt; c++) {
+        tr181_bmq_ch_rep_item_t *ch_rep_item = &ch_rep_items[c];
+        if (ch_rep_item->op_class <= 0 || !ch_rep_item->ch_list[0]) {
+            em_printfout("Invalid APChannelReport[%d] parameter", c);
+            if (output_params) {
+                *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            }
+            return bus_error_invalid_input;
+        }
+        /* Root cause: OneWifi's wifi_BeaconRequest_t::channelReport carries a single
+         * opClass for the whole flattened channel list -- em_agent.cpp's
+         * send_beacon_query() assigns beacon_req->channelReport.opClass only from the
+         * first AP Channel Report and merges every report's channels under it. Multiple
+         * reports with different Operating Class values therefore can't be represented
+         * on the wire today, so reject rather than silently send channels under the
+         * wrong operating class. Remove this check once OneWifi's HAL struct supports a
+         * per-report operating class. */
+        if (c > 0 && ch_rep_item->op_class != ch_rep_items[0].op_class) {
+            em_printfout("APChannelReport[%d] op_class %d differs from APChannelReport[0] op_class %d; "
+                "multiple operating classes are not supported by the HAL channel report today",
+                c, ch_rep_item->op_class, ch_rep_items[0].op_class);
+            if (output_params) {
+                *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            }
+            return bus_error_invalid_input;
+        }
+    }
+    if (!bssid[0]) {
+        /* If BSSID is not provided, use wildcard BBSID */
+        strncpy(bssid, wildcard_mac, sizeof(bssid) - 1);
+    }
+    if (rep_detail == -1) {
+        /* Reporting detail not provided; default to 0 (not needed) */
+        rep_detail = 0;
+    } else if (rep_detail < 0 || rep_detail > 2) {
+        em_printfout("Invalid ReportingDetail: %d", rep_detail);
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+
+    /* Prepare subdoc to be processed with command */
+    subdoc = reinterpret_cast<em_subdoc_info_t *>(buff);
+    memset(subdoc, 0, sizeof(em_subdoc_info_t));
+    strncpy(subdoc->name, "BeaconMetricsQuery", sizeof(subdoc->name) - 1);
+
+    /* Create json with root "wfa-dataelements:BeaconMetricsQuery" and fill
+     * with necessary parameters we extract from path */
+    rc = bus_error_out_of_resources;
+    root = cJSON_CreateObject();
+    json = cJSON_CreateObject();
+    if (!root || !json) {
+        em_printfout("Create object failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddItemToObject(root, "wfa-dataelements:BeaconMetricsQuery", json)) {
+        em_printfout("Add item failed");
+        cJSON_Delete(json);
+        goto cleanup;
+    }
+    /* Add Network parameters */
+    net_obj = cJSON_AddObjectToObject(json, "Network");
+    if (!net_obj) {
+        em_printfout("Add Network failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddStringToObject(net_obj, "ID", GLOBAL_NET_ID)) {
+        em_printfout("Add Network ID failed");
+        goto cleanup;
+    }
+    /* Add Device parameters */
+    dev_arr = cJSON_AddArrayToObject(net_obj, "DeviceList");
+    if (!dev_arr) {
+        em_printfout("Add DeviceList failed");
+        goto cleanup;
+    }
+    dev_obj = cJSON_CreateObject();
+    if (!dev_obj) {
+        em_printfout("Create object failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddItemToArray(dev_arr, dev_obj)) {
+        em_printfout("Add Device failed");
+        cJSON_Delete(dev_obj);
+        goto cleanup;
+    }
+    dm_easy_mesh_t::macbytes_to_string(di->intf.mac, mac_str);
+    if (!cJSON_AddStringToObject(dev_obj, "ID", mac_str)) {
+        em_printfout("Add Device ID failed");
+        goto cleanup;
+    }
+    /* Add Radio parameters */
+    radio_arr = cJSON_AddArrayToObject(dev_obj, "RadioList");
+    if (!radio_arr) {
+        em_printfout("Add RadioList failed");
+        goto cleanup;
+    }
+    radio_obj = cJSON_CreateObject();
+    if (!radio_obj) {
+        em_printfout("Create object failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddItemToArray(radio_arr, radio_obj)) {
+        em_printfout("Add Radio failed");
+        cJSON_Delete(radio_obj);
+        goto cleanup;
+    }
+    dm_easy_mesh_t::macbytes_to_string(ri->id.ruid, mac_str);
+    if (!cJSON_AddStringToObject(radio_obj, "ID", mac_str)) {
+        em_printfout("Add Radio ID failed");
+        goto cleanup;
+    }
+    /* Add BSS parameters */
+    bss_arr = cJSON_AddArrayToObject(radio_obj, "BSSList");
+    if (!bss_arr) {
+        em_printfout("Add BSSList failed");
+        goto cleanup;
+    }
+    bss_obj = cJSON_CreateObject();
+    if (!bss_obj) {
+        em_printfout("Create object failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddItemToArray(bss_arr, bss_obj)) {
+        em_printfout("Add BSS failed");
+        cJSON_Delete(bss_obj);
+        goto cleanup;
+    }
+    dm_easy_mesh_t::macbytes_to_string(bi->bssid.mac, mac_str);
+    if (!cJSON_AddStringToObject(bss_obj, "BSSID", mac_str)) {
+        em_printfout("Add BSSID failed");
+        goto cleanup;
+    }
+    /* Add STA parameters */
+    sta_arr = cJSON_AddArrayToObject(bss_obj, "STAList");
+    if (!sta_arr) {
+        em_printfout("Add STAList failed");
+        goto cleanup;
+    }
+    sta_obj = cJSON_CreateObject();
+    if (!sta_obj) {
+        em_printfout("Create object failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddItemToArray(sta_arr, sta_obj)) {
+        em_printfout("Add STA failed");
+        cJSON_Delete(sta_obj);
+        goto cleanup;
+    }
+    dm_easy_mesh_t::macbytes_to_string(si->id, mac_str);
+    if (!cJSON_AddStringToObject(sta_obj, "MACAddress", mac_str)) {
+        em_printfout("Add MACAddress failed");
+        goto cleanup;
+    }
+    /* Add method parameters */
+    bmquery_obj = cJSON_CreateObject();
+    if (!bmquery_obj) {
+        em_printfout("Create object failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddItemToObject(sta_obj, "BeaconMetricsQuery", bmquery_obj)) {
+        em_printfout("Add BeaconMetricsQuery failed");
+        cJSON_Delete(bmquery_obj);
+        goto cleanup;
+    }
+    /* TODO: Validity check of parameters? */
+    if (!cJSON_AddNumberToObject(bmquery_obj, "OperatingClass", op_class)) {
+        em_printfout("Add OperatingClass failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddNumberToObject(bmquery_obj, "Channel", channel_num)) {
+        em_printfout("Add Channel failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddNumberToObject(bmquery_obj, "ReportingDetail", rep_detail)) {
+        em_printfout("Add ReportingDetail failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddStringToObject(bmquery_obj, "BSSID", bssid)) {
+        em_printfout("Add BSSID failed");
+        goto cleanup;
+    }
+    if (!cJSON_AddStringToObject(bmquery_obj, "SSID", ssid)) {
+        em_printfout("Add SSID failed");
+        goto cleanup;
+    }
+    if (channel_num == 255) {
+        chrep_arr = cJSON_AddArrayToObject(bmquery_obj, "APChReportList");
+        if (!chrep_arr) {
+            em_printfout("Add APChReportList array failed");
+            goto cleanup;
+        }
+        for (unsigned int c = 0; c < ch_rep_cnt; c++) {
+            tr181_bmq_ch_rep_item_t *ch_rep_item = &ch_rep_items[c];
+            chrep_obj = cJSON_CreateObject();
+            if (!chrep_obj) {
+                em_printfout("Create object failed");
+                goto cleanup;
+            }
+            if (!cJSON_AddItemToArray(chrep_arr, chrep_obj)) {
+                em_printfout("Add APChReport failed");
+                cJSON_Delete(chrep_obj);
+                goto cleanup;
+            }
+            if (!cJSON_AddNumberToObject(chrep_obj, "OpClass", ch_rep_item->op_class)) {
+                em_printfout("Add OpClass failed");
+                goto cleanup;
+            }
+            chlist_arr = cJSON_AddArrayToObject(chrep_obj, "ChannelList");
+            if (!chlist_arr) {
+                em_printfout("Add ChannelList array failed");
+                goto cleanup;
+            }
+            std::string chlist_str = ch_rep_item->ch_list;
+            std::vector<std::string> channels = util::split_by_delim(chlist_str, ',');
+            for (unsigned int i = 0; i < channels.size(); i++) {
+                char *ep = NULL;
+                int channel = static_cast<int> (std::strtol(channels[i].c_str(), &ep, 10));
+                if (ep == channels[i].c_str() || *ep != '\0') {
+                    em_printfout("Invalid channel");
+                    rc = bus_error_invalid_input;
+                    goto cleanup;
+                }
+                chlist_obj = cJSON_CreateNumber(channel);
+                if (!chlist_obj) {
+                    em_printfout("Create number failed");
+                    goto cleanup;
+                }
+                if (!cJSON_AddItemToArray(chlist_arr, chlist_obj)) {
+                    em_printfout("Add item failed");
+                    cJSON_Delete(chlist_obj);
+                    goto cleanup;
+                }
+            }
+        }
+    }
+    if (rep_detail == 1) {
+        elemlist_arr = cJSON_AddArrayToObject(bmquery_obj, "ElementList");
+        if (!elemlist_arr) {
+            em_printfout("Add ElementList array failed");
+            goto cleanup;
+        }
+        std::string elemlist_str = elem_list;
+        std::vector<std::string> elements = util::split_by_delim(elemlist_str, ',');
+        for (unsigned int i = 0; i < elements.size(); i++) {
+            char *ep = NULL;
+            int element = static_cast<int> (std::strtol(elements[i].c_str(), &ep, 10));
+            if (ep == elements[i].c_str() || *ep != '\0') {
+                em_printfout("Invalid element");
+                rc = bus_error_invalid_input;
+                goto cleanup;
+            }
+            elemlist_obj = cJSON_CreateNumber(element);
+            if (!elemlist_obj) {
+                em_printfout("Create number failed");
+                goto cleanup;
+            }
+            if (!cJSON_AddItemToArray(elemlist_arr, elemlist_obj)) {
+                em_printfout("Add item failed");
+                cJSON_Delete(elemlist_obj);
+                goto cleanup;
+            }
+        }
+    }
+
+    /* Convert JSON back to string and store in subdoc buffer. */
+    json_buff = cJSON_PrintUnformatted(root);
+    if (!json_buff) {
+        em_printfout("Create output buffer failed");
+        rc = bus_error_out_of_resources;
+        goto cleanup;
+    }
+    /* Ensure updated JSON fits in buffer. */
+    json_len = strlen(json_buff);
+    if (json_len >= EM_IO_BUFF_SZ) {
+        em_printfout("Buffer too big for subdoc");
+        free(json_buff);
+        rc = bus_error_invalid_input;
+        goto cleanup;
+    }
+    memcpy(subdoc->buff, json_buff, json_len);
+    subdoc->buff[json_len] = '\0';
+
+    // uncomment below lines to log the updated JSON before sending to DM; can be helpful for debugging.
+    /*
+    cJSON *json_obj;
+    json_obj = cJSON_Parse(subdoc->buff);
+    if (json_obj) {
+        char *new_json = cJSON_Print(json_obj);
+        em_printfout("Updated and formatted JSON:\n%s", new_json);
+        free(new_json);
+        cJSON_Delete(json_obj);
+    } else {
+        em_printfout("Invalid JSON in subdoc->buff");
+    }
+    */
+
+    em_ctrl->io_process(em_bus_event_type_beacon_query, subdoc->buff, static_cast<unsigned int>(json_len + 1U));
+    free(json_buff);
+    cJSON_Delete(root);
+
+    if (output_params) {
+        *output_params = tr_181_t::tr181_set_status_output_prop("Success");
+    }
+
+    return bus_error_success;
+
+cleanup:
+    cJSON_Delete(root);
+    if (output_params) {
+        *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+    }
+    return rc;
+}
+
 bus_error_t em_ctrl_t::cmd_disassociate(const char *method_name, const bus_data_prop_t *input_params, bus_data_prop_t **output_params, void *async_handle)
 {
     (void)async_handle;
@@ -2503,6 +3364,8 @@ int dm_easy_mesh_ctrl_t::analyze_unassoc_sta_metrics_query(em_bus_event_t *evt, 
 
     dm_easy_mesh_t::string_to_macbytes(al_mac_buf, params.u.unassoc_sta_query_params.al_mac);
 
+    // dm_easy_mesh_ctrl_t is not a dm_easy_mesh_t; this constructs one via
+    // the dm_network_t converting constructor, not the (deleted) copy ctor
     dm_easy_mesh_t dm = *this;
 
     em_unassoc_query_list_t query;
@@ -2612,6 +3475,8 @@ int dm_easy_mesh_ctrl_t::analyze_sta_link_metrics(em_cmd_t *pcmd[])
     int num = 0;
     em_cmd_t *tmp;
 
+    // dm_easy_mesh_ctrl_t is not a dm_easy_mesh_t; this constructs one via
+    // the dm_network_t converting constructor, not the (deleted) copy ctor
     dm_easy_mesh_t dm = *this;
 
     pcmd[num] = new em_cmd_sta_link_metrics_t(dm);
@@ -2702,6 +3567,10 @@ int dm_easy_mesh_ctrl_t::analyze_sta_assoc_event(em_bus_event_t *evt, em_cmd_t *
 
     pdm->set_topo_state(true);
 
+    if (params->assoc.assoc_event == false) {
+        pdm->apply_sta_disassociation(params->assoc);
+    }
+
     is_ap_mld = pdm->is_ap_mld_mac(params->assoc.bssid);
 
     if (is_ap_mld == false) {
@@ -2755,9 +3624,10 @@ int dm_easy_mesh_ctrl_t::analyze_sta_assoc_event(em_bus_event_t *evt, em_cmd_t *
                 // MLD STA is "known" only if we already have its capability data
                 sta_exists = (iter->m_sta_info.frame_body_len > 0);
             } else {
-                // Legacy STA: verify BSSID matches and we have capability data
+                // Legacy STA: verify BSSID matches and we have capability data from a
+                // still-active association; a reconnect after a disassoc is queried again.
                 if (memcmp(iter->m_sta_info.bssid, params->assoc.bssid, sizeof(mac_address_t)) == 0) {
-                    sta_exists = (iter->m_sta_info.frame_body_len > 0);
+                    sta_exists = (iter->m_sta_info.frame_body_len > 0) && iter->m_sta_info.associated;
                 }
             }
             em_printfout("sta found in m_sta_map %s, sta_exists=%d", sta_mac_str, sta_exists);
@@ -2909,9 +3779,20 @@ int dm_easy_mesh_ctrl_t::analyze_reset(em_bus_event_t *evt, em_cmd_t *pcmd[])
 
     subdoc = &evt->u.subdoc;
 
-
-    dm.decode_config(subdoc, "Reset");
+    if (dm.decode_config(subdoc, "Reset") < 0) {
+        em_printfout("Failed to decode reset config");
+        return -1;
+    }
     //dm.print_config();
+
+    if (memcmp(m_device_info.intf.mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) != 0) {
+        dm.set_ctrl_al_interface_mac(m_device_info.intf.mac);
+        // Name/media are only known if the AL MAC matched a local interface at AL-SAP registration.
+        if (m_device_info.intf.name[0] != '\0') {
+            dm.set_ctrl_al_interface_name(m_device_info.intf.name);
+            dm.set_controller_intf_media(m_device_info.intf.media);
+        }
+    }
 
     dm.set_db_cfg_param(db_cfg_type_network_list_update, "");
     dm.set_db_cfg_param(db_cfg_type_network_ssid_list_update, "");
@@ -3059,6 +3940,153 @@ int dm_easy_mesh_ctrl_t::analyze_command_steer(em_bus_event_t *evt, em_cmd_t *cm
         }
     }
     cJSON_free(obj);
+
+    return num;
+}
+
+int dm_easy_mesh_ctrl_t::analyze_client_assoc(em_bus_event_t *evt, em_cmd_t *pcmd[])
+{
+    cJSON *obj, *wfa_obj;
+    cJSON *sta_list_obj, *bssid_obj, *validity_period_obj, *assoc_control_obj;
+    int num = 0;
+    em_cmd_t *tmp = NULL;
+    em_subdoc_info_t *subdoc;
+    em_long_string_t wfa;
+    em_cmd_client_assoc_params_t assoc_param;
+    // dm_easy_mesh_ctrl_t is not a dm_easy_mesh_t; this constructs one via
+    // the dm_network_t converting constructor, not the (deleted) copy ctor
+    dm_easy_mesh_t dm = *this;
+
+    subdoc = &evt->u.subdoc;
+    obj = cJSON_Parse(subdoc->buff);
+    if (obj == NULL) {
+        em_printfout("%s:%d: Failed to parse: %s", __func__, __LINE__, subdoc->buff);
+        return EM_PARSE_ERR_GEN;
+    }
+
+    snprintf(wfa, sizeof(wfa), "wfa-dataelements:ClientAssocCtrlRequest");
+
+    if ((wfa_obj = cJSON_GetObjectItem(obj, wfa)) == NULL) {
+        em_printfout("%s:%d: Failed to get ClientAssocCtrlRequest object", __func__, __LINE__);
+        cJSON_Delete(obj);
+        return 0;
+    }
+
+    memset(&assoc_param, 0, sizeof(em_cmd_client_assoc_params_t));
+
+    if ((bssid_obj = cJSON_GetObjectItem(wfa_obj, "BSSID")) == NULL) {
+        em_printfout("%s:%d: Failed to get BSSID", __func__, __LINE__);
+        cJSON_Delete(obj);
+        return 0;
+    }
+    const char *bssid_str = cJSON_GetStringValue(bssid_obj);
+    if (bssid_str == NULL) {
+        em_printfout("%s:%d: BSSID is not a string", __func__, __LINE__);
+        cJSON_Delete(obj);
+        return 0;
+    }
+    unsigned int mac[6] = {0};
+    int parsed = (strchr(bssid_str, ':') != NULL)
+        ? sscanf(bssid_str, "%02x:%02x:%02x:%02x:%02x:%02x", &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5])
+        : sscanf(bssid_str, "%02x%02x%02x%02x%02x%02x", &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5]);
+    if (parsed != 6) {
+        em_printfout("%s:%d: Invalid BSSID MAC string: %s", __func__, __LINE__, bssid_str);
+        cJSON_Delete(obj);
+        return 0;
+    }
+    for (int i = 0; i < 6; i++) {
+        assoc_param.bssid[i] = static_cast<unsigned char>(mac[i]);
+    }
+
+    if ((assoc_control_obj = cJSON_GetObjectItem(wfa_obj, "AssocControl")) != NULL) {
+        if (!cJSON_IsNumber(assoc_control_obj)) {
+            em_printfout("%s:%d: AssocControl is not a number", __func__, __LINE__);
+            cJSON_Delete(obj);
+            return 0;
+        }
+        double v = cJSON_GetNumberValue(assoc_control_obj);
+        if (v != 0.0 && v != 1.0) {
+            em_printfout("%s:%d: Invalid AssocControl=%g (allowed: 0=Block, 1=Unblock)", __func__, __LINE__, v);
+            cJSON_Delete(obj);
+            return 0;
+        }
+        assoc_param.assoc_control = static_cast<unsigned char>(v);
+    }
+
+    if ((validity_period_obj = cJSON_GetObjectItem(wfa_obj, "ValidityPeriod")) != NULL) {
+        if (!cJSON_IsNumber(validity_period_obj)) {
+            em_printfout("%s:%d: ValidityPeriod is not a number", __func__, __LINE__);
+            cJSON_Delete(obj);
+            return 0;
+        }
+        double v = cJSON_GetNumberValue(validity_period_obj);
+        const unsigned short vp = static_cast<unsigned short>(v);
+        if (v < 0.0 || v > 65535.0 || static_cast<double>(vp) != v) {
+            em_printfout("%s:%d: Invalid ValidityPeriod=%g (allowed: integer 0..65535)", __func__, __LINE__, v);
+            cJSON_Delete(obj);
+            return 0;
+        }
+        assoc_param.validity_period = vp;
+    }
+
+    if ((sta_list_obj = cJSON_GetObjectItem(wfa_obj, "StaMacList")) == NULL) {
+        em_printfout("%s:%d: Failed to get StaMacList", __func__, __LINE__);
+        cJSON_Delete(obj);
+        return 0;
+    }
+
+    if (!cJSON_IsArray(sta_list_obj)) {
+        em_printfout("%s:%d: StaMacList is not an array", __func__, __LINE__);
+        cJSON_Delete(obj);
+        return 0;
+    }
+
+    int sta_count = cJSON_GetArraySize(sta_list_obj);
+    if (sta_count <= 0) {
+        em_printfout("%s:%d: StaMacList cannot be empty", __func__, __LINE__);
+        cJSON_Delete(obj);
+        return 0;
+    }
+    if (sta_count > MAX_STA_LIST) {
+        em_printfout("%s:%d: StaMacList too large (%d), max allowed=%d", __func__, __LINE__, sta_count, MAX_STA_LIST);
+        cJSON_Delete(obj);
+        return 0;
+    }
+
+    for (int i = 0; i < sta_count; i++) {
+        cJSON *sta_obj = cJSON_GetArrayItem(sta_list_obj, i);
+        const char *sta_str = cJSON_GetStringValue(sta_obj);
+        if (sta_str == NULL) {
+            em_printfout("%s:%d: StaMacList contains a non-string entry", __func__, __LINE__);
+            cJSON_Delete(obj);
+            return 0;
+        }
+        unsigned int mac[6] = {0};
+        int parsed = (strchr(sta_str, ':') != NULL)
+            ? sscanf(sta_str, "%02x:%02x:%02x:%02x:%02x:%02x", &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5])
+            : sscanf(sta_str, "%02x%02x%02x%02x%02x%02x", &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5]);
+        if (parsed != 6) {
+            em_printfout("%s:%d: Invalid STA MAC string: %s", __func__, __LINE__, sta_str);
+            cJSON_Delete(obj);
+            return 0;
+        }
+        for (int k = 0; k < 6; k++) {
+            assoc_param.sta_list[i][k] = static_cast<unsigned char>(mac[k]);
+        }
+    }
+
+    assoc_param.sta_count = static_cast<unsigned char>(sta_count);
+
+    cJSON_Delete(obj);
+
+    pcmd[num] = new em_cmd_client_assoc_ctrl_req_t(assoc_param, dm);
+    tmp = pcmd[num];
+    num++;
+
+    while ((pcmd[num] = tmp->clone_for_next()) != NULL) {
+        tmp = pcmd[num];
+        num++;
+    }
 
     return num;
 }
@@ -3244,81 +4272,110 @@ int dm_easy_mesh_ctrl_t::analyze_set_policy(em_bus_event_t *evt, em_cmd_t *pcmd[
     subdoc = &evt->u.subdoc;
     dm.init();
 
-    em_printfout("Received SetPolicy event: \n%s", subdoc->buff);
+    em_printfout("[SetPolicy] Received event. payload_len=%zu", strlen(subdoc->buff));
+#ifdef DEBUG_MODE
+    em_printfout("[SetPolicy] Payload:\n%s", subdoc->buff);
+#endif
     do {
         dm.reset();
         policy_changed = 0;
 
+        em_printfout("[SetPolicy] -------- device_index=%u --------", i);
+
         if ((ret = dm.decode_config(subdoc, "SetPolicy", i, &num_devices)) < 0) {
-            em_printfout("Failed to decode SetPolicy config: %d", ret);
+            em_printfout("[SetPolicy] decode_config failed: ret=%d index=%u", ret, i);
             return ret;
         }
 
-        //em_printfout("Decoded SetPolicy for device number-%d", i);
         dm_easy_mesh_t::macbytes_to_string(dm.m_device.m_device_info.intf.mac, mac_str);
-        em_printfout("Network: %s\tDevice MAC: %s", dm.m_network.m_net_info.id, mac_str);
+        em_printfout("[SetPolicy] Decoded device. network=%s dev_mac=%s total_devices_in_payload=%u decoded_num_policy=%u",
+            dm.m_network.m_net_info.id, mac_str, num_devices, dm.get_num_policy());
 
         dev_dm = get_data_model(GLOBAL_NET_ID, dm.m_device.m_device_info.intf.mac);
         if (dev_dm != NULL) {
-            // Expand broadcast radio MAC (ff:ff:ff:ff:ff:ff) in per-radio policy entries
-            // (radio_metrics_rep and steering_param) into one entry per actual radio.
             static const mac_address_t bcast_mac = {0xff,0xff,0xff,0xff,0xff,0xff};
-            unsigned int orig_num = dm.get_num_policy();
-            for (unsigned int k = 0; k < orig_num; k++) {
-                if (dm.m_policy[k].m_policy.id.type != em_policy_id_type_radio_metrics_rep &&
-                    dm.m_policy[k].m_policy.id.type != em_policy_id_type_steering_param) continue;
-                if (memcmp(dm.m_policy[k].m_policy.id.radio_mac, bcast_mac, sizeof(mac_address_t)) != 0) continue;
-                // Replace this broadcast entry with per-radio copies
-                em_policy_t tmpl;
-                memcpy(&tmpl, &dm.m_policy[k].m_policy, sizeof(em_policy_t));
-                // Overwrite index k with first radio, append remaining radios at end
-                bool first = true;
-                for (unsigned int r = 0; r < dev_dm->get_num_radios(); r++) {
-                    if (first) {
-                        memcpy(dm.m_policy[k].m_policy.id.radio_mac,
-                               dev_dm->m_radio[r].m_radio_info.intf.mac, sizeof(mac_address_t));
-                        first = false;
-                    } else {
-                        unsigned int index = dm.get_num_policy();
-                        if (index >= EM_MAX_POLICIES) {
-                            em_printfout("Warning: policy array full (%u), skipping per-radio expansion for radio %u",
-                                EM_MAX_POLICIES, r);
-                            break;
-                        }
-                        memcpy(&dm.m_policy[index].m_policy, &tmpl, sizeof(em_policy_t));
-                        memcpy(dm.m_policy[index].m_policy.id.radio_mac,
-                               dev_dm->m_radio[r].m_radio_info.intf.mac, sizeof(mac_address_t));
-                        dm.set_num_policy(index + 1);
-                    }
+
+            em_printfout("[SetPolicy] Existing DM found. existing_num_policy=%u existing_num_radios=%u",
+                dev_dm->get_num_policy(), dev_dm->get_num_radios());
+
+            // Collect broadcast per-radio policies, remove them, then re-add one copy per radio.
+            std::vector<em_policy_t> bcast_templates;
+            dm_policy_t *pol = static_cast<dm_policy_t *>(hash_map_get_first(dm.m_policy_map));
+            while (pol != NULL) {
+                dm_policy_t *next = static_cast<dm_policy_t *>(hash_map_get_next(dm.m_policy_map, pol));
+                em_2xlong_string_t pkey;
+                dm_easy_mesh_t::get_policy_key(pol->m_policy.id, pkey, sizeof(pkey));
+                em_printfout("[SetPolicy] Incoming policy key=%s type=%u radio=%s",
+                    pkey,
+                    static_cast<unsigned int>(pol->m_policy.id.type),
+                    util::mac_to_string(pol->m_policy.id.radio_mac).c_str());
+
+                if ((pol->m_policy.id.type == em_policy_id_type_radio_metrics_rep ||
+                     pol->m_policy.id.type == em_policy_id_type_steering_param) &&
+                    memcmp(pol->m_policy.id.radio_mac, bcast_mac, sizeof(mac_address_t)) == 0) {
+                    bcast_templates.push_back(pol->m_policy);
+                    em_2xlong_string_t bkey;
+                    dm_easy_mesh_t::get_policy_key(pol->m_policy.id, bkey, sizeof(bkey));
+                    em_printfout("[SetPolicy] Broadcast policy template found. removing key=%s (from temporary decoded map only)", bkey);
+                    delete static_cast<dm_policy_t *>(hash_map_remove(dm.m_policy_map, bkey));
                 }
-                // Don't break - there may be broadcast entries of both types
+                pol = next;
             }
 
-            // Compare each incoming policy by type against the existing dm.
-            // Compact dm.m_policy[] in-place to only keep changed/new entries so
-            // that the command carries only what actually changed
-            unsigned int write_idx = 0;
-            for (unsigned int k = 0; k < dm.get_num_policy(); k++) {
-                // Use full equality (operator== does memcmp on em_policy_t) so this works
-                // generically for all policy types, including multi-entry types like
-                // backhaul_bss_config and radio metrics that are keyed by BSSID/radio MAC.
+            em_printfout("[SetPolicy] Broadcast templates collected=%zu", bcast_templates.size());
+
+            for (size_t t = 0; t < bcast_templates.size(); t++) {
+                for (unsigned int r = 0; r < dev_dm->get_num_radios(); r++) {
+                    dm_policy_t np(bcast_templates[t]);
+                    memcpy(np.m_policy.id.radio_mac,
+                           dev_dm->m_radio[r].m_radio_info.intf.mac, sizeof(mac_address_t));
+                    em_printfout("[SetPolicy] Expanding template[%zu] type=%u -> radio[%u]=%s",
+                        t,
+                        static_cast<unsigned int>(np.m_policy.id.type),
+                        r,
+                        util::mac_to_string(dev_dm->m_radio[r].m_radio_info.intf.mac).c_str());
+                    dm.set_policy(np);
+                }
+            }
+
+            // Keep only changed policies in dm.m_policy_map
+            pol = dm.m_policy_map ? static_cast<dm_policy_t *>(hash_map_get_first(dm.m_policy_map)) : NULL;
+            while (pol != NULL) {
+                dm_policy_t *next = static_cast<dm_policy_t *>(hash_map_get_next(dm.m_policy_map, pol));
                 bool changed = true;
-                for (unsigned int j = 0; j < dev_dm->get_num_policy(); j++) {
-                    if (dev_dm->m_policy[j] == dm.m_policy[k]) {
+                dm_policy_t *dp = dev_dm->m_policy_map ? static_cast<dm_policy_t *>(hash_map_get_first(dev_dm->m_policy_map)) : NULL;
+                while (dp != NULL) {
+                    if (*dp == *pol) {
                         changed = false;
                         break;
                     }
+                    dp = static_cast<dm_policy_t *>(hash_map_get_next(dev_dm->m_policy_map, dp));
                 }
+
+                em_2xlong_string_t ckey;
+                dm_easy_mesh_t::get_policy_key(pol->m_policy.id, ckey, sizeof(ckey));
+
                 if (changed) {
-                    if (write_idx != k) {
-                        dm.m_policy[write_idx] = dm.m_policy[k];
-                    }
-                    write_idx++;
                     policy_changed++;
+                    em_printfout("[SetPolicy] CHANGED policy retained key=%s policy_changed=%d", ckey, policy_changed);
+                } else {
+                    em_printfout("[SetPolicy] UNCHANGED policy removed key=%s", ckey);
+                    delete static_cast<dm_policy_t *>(hash_map_remove(dm.m_policy_map, ckey));
                 }
+                pol = next;
             }
-            dm.set_num_policy(write_idx);
-            if (write_idx > 0) {
+
+            unsigned int map_count = 0;
+            for (dm_policy_t *cp = static_cast<dm_policy_t *>(hash_map_get_first(dm.m_policy_map));
+                 cp != NULL; cp = static_cast<dm_policy_t *>(hash_map_get_next(dm.m_policy_map, cp))) {
+                map_count++;
+            }
+
+            unsigned int write_idx = dm.get_num_policy();
+            em_printfout("[SetPolicy] Post-delta summary: policy_changed=%d map_count=%u dm.get_num_policy()=%u",
+                policy_changed, map_count, write_idx);
+
+            if (map_count > 0) {
                 static const char * const s_policy_type_names[] = {
                     "steering_local", "steering_btm", "steering_param",
                     "ap_metrics_rep", "radio_metrics_rep", "default_8021q_settings",
@@ -3326,62 +4383,72 @@ int dm_easy_mesh_ctrl_t::analyze_set_policy(em_bus_event_t *evt, em_cmd_t *pcmd[
                     "backhaul_bss_config", "qos_mgt", "alarm_threshold",
                     "client_filters", "unknown"
                 };
-                em_printfout("Changed policies for device %s (%u):", mac_str, write_idx);
-                for (unsigned int p = 0; p < write_idx; p++) {
-                    em_policy_id_type_t t = dm.m_policy[p].m_policy.id.type;
+                em_printfout("[SetPolicy] Changed policies for device %s (%u):", mac_str, map_count);
+                unsigned int p = 0;
+                for (dm_policy_t *cp = static_cast<dm_policy_t *>(hash_map_get_first(dm.m_policy_map));
+                     cp != NULL; cp = static_cast<dm_policy_t *>(hash_map_get_next(dm.m_policy_map, cp))) {
+                    em_policy_id_type_t t = cp->m_policy.id.type;
                     unsigned int ti = (static_cast<unsigned int>(t) < static_cast<unsigned int>(em_policy_id_type_unknown))
                                       ? static_cast<unsigned int>(t) : static_cast<unsigned int>(em_policy_id_type_unknown);
-                    em_printfout("  [%u] %s", p, s_policy_type_names[ti]);
+                    em_printfout("[SetPolicy]   [%u] %s key_type=%u radio=%s",
+                        p, s_policy_type_names[ti], static_cast<unsigned int>(t),
+                        util::mac_to_string(cp->m_policy.id.radio_mac).c_str());
+                    p++;
                 }
             }
         } else {
-            em_printfout("Device with MAC: %s not found in data model, so considering as policy changed", mac_str);
+            em_printfout("[SetPolicy] Device not found in current DM. dev_mac=%s", mac_str);
             return 0;
         }
 
-        if(dev_dm->is_controller() == true) {
-            em_printfout("Controller dm(%s), skipping....", mac_str);
+        if (dev_dm->is_controller() == true) {
+            em_printfout("[SetPolicy] Device %s is controller; skipping command generation", mac_str);
             i++;
             continue;
         }
 
         if (policy_changed == 0) {
-            em_printfout("No Policy change detected for device with MAC: %s", mac_str);
+            em_printfout("[SetPolicy] No policy change detected for dev=%s", mac_str);
             i++;
             continue;
         } else {
-            em_printfout("Policy change detected for device with MAC: %s", mac_str);
+            em_printfout("[SetPolicy] Policy change detected for dev=%s", mac_str);
         }
+
         radio = m_data_model_list.get_first_radio(dm.m_network.m_net_info.id, dm.m_device.m_device_info.intf.mac);
         while (radio != NULL) {
-            if (dm.m_num_radios >= EM_MAX_RADIO_PER_AGENT) {
-                em_printfout("SetPolicy Radio overflow guard triggered | device=%s num_radios=%u max_allowed=%u",
-                    mac_str, dm.m_num_radios, EM_MAX_RADIO_PER_AGENT);
+            if (dm.m_num_radios >= EM_MAX_BANDS) {
+                em_printfout("[SetPolicy] Radio overflow guard. dev=%s num_radios=%u max=%u",
+                    mac_str, dm.m_num_radios, EM_MAX_BANDS);
                 break;
             }
             memcpy(dm.m_radio[dm.m_num_radios].m_radio_info.intf.mac,
                 radio->m_radio_info.intf.mac, sizeof(mac_address_t));
-            dm.m_num_radios++;
+            em_printfout("[SetPolicy] Attached radio[%u]=%s to command dm",
+                dm.m_num_radios, util::mac_to_string(radio->m_radio_info.intf.mac).c_str());
+            dm.set_num_radios(dm.m_num_radios + 1);
             radio = m_data_model_list.get_next_radio(dm.m_network.m_net_info.id,
                 dm.m_device.m_device_info.intf.mac, radio);
         }
 
         if (dm.m_num_radios == 0) {
-            em_printfout("No radios found for device %s while processing set_policy", mac_str);
+            em_printfout("[SetPolicy] No radios found for dev=%s", mac_str);
+        } else {
+            em_printfout("[SetPolicy] Total radios attached for dev=%s: %u", mac_str, dm.m_num_radios);
         }
 
         dm.set_db_cfg_param(db_cfg_type_policy_list_update, "");
         pcmd[num] = new em_cmd_set_policy_t(evt->params, dm);
         num++;
 
-        em_printfout("Setting policy for Device number-%d with MAC: %s", i, mac_str);
+        em_printfout("[SetPolicy] Command queued for device_index=%u dev=%s current_cmd_count=%u",
+            i, mac_str, num);
 
         i++;
     } while (i < num_devices);
 
-    //em_printfout("Total cmnds formed for policy change is : %d", num);
-
-    return static_cast<int> (num);
+    em_printfout("[SetPolicy] analyze_set_policy complete. total_cmds=%u", num);
+    return static_cast<int>(num);
 }
 
 int dm_easy_mesh_ctrl_t::analyze_scan_channel(em_bus_event_t *evt, em_cmd_t *pcmd[])
@@ -3397,7 +4464,7 @@ int dm_easy_mesh_ctrl_t::analyze_scan_channel(em_bus_event_t *evt, em_cmd_t *pcm
     if ((ret = dm.decode_config(subdoc, "ChannelScanRequest", i, &num_devices)) < 0) {
         em_printfout("Decode config for channel scan failed");
         return ret;
-    } 
+    }
 
     //methods don't have multiple op_classes (yet)
     //assert(dm.get_num_op_class() == EM_MAX_BANDS);
@@ -3498,7 +4565,7 @@ int dm_easy_mesh_ctrl_t::analyze_channel_select(em_bus_event_t *evt, em_cmd_t *p
 
     // Delete invalid row of anticipated type from db
     for (const auto &del_id : delete_invalid_opclass_ids) {
-        dm_op_class_list_t::delete_row(m_db_client, del_id.c_str());
+        dm_op_class_list_t::delete_row(*m_db_client, del_id.c_str());
     }
 
     // Update db with new opclasses received in the event
@@ -3644,7 +4711,7 @@ int dm_easy_mesh_ctrl_t::analyze_set_channel(em_bus_event_t *evt, em_cmd_t *pcmd
 		// Delete invalid row of anticipated type from db
 		for (const auto &del_id : delete_invalid_opclass_ids) {
 			em_printfout("Deleting obsolete op-class from DB: %s\n", del_id.c_str());
-			dm_op_class_list_t::delete_row(m_db_client, del_id.c_str());
+			dm_op_class_list_t::delete_row(*m_db_client, del_id.c_str());
 		}
 
 		pdm->set_db_cfg_param(db_cfg_type_op_class_list_update, "");
@@ -3696,6 +4763,8 @@ int dm_easy_mesh_ctrl_t::analyze_set_radio(em_bus_event_t *evt, em_cmd_t *pcmd[]
 			return 0;
 		}
 
+		tgt.set_num_radios(0);
+
 		//Copy the networlk information to target
 		tgt.m_network = dm.m_network;
 		tgt.m_device = dm.m_device;
@@ -3714,15 +4783,19 @@ int dm_easy_mesh_ctrl_t::analyze_set_radio(em_bus_event_t *evt, em_cmd_t *pcmd[]
 				if (memcmp(radio->m_radio_info.intf.mac, pradio->m_radio_info.intf.mac, sizeof(mac_address_t)) == 0) {
 					if (radio->m_radio_info.enabled != pradio->m_radio_info.enabled) {
 						em_printfout("Radio: %s changed, adding to target", mac_str);
+						if (tgt.m_num_radios >= EM_MAX_BANDS) {
+							em_printfout("Radio target overflow guard. num_radios=%u max=%u", tgt.m_num_radios, EM_MAX_BANDS);
+							break;
+						}
 						tgt.m_radio[tgt.m_num_radios] = dm.m_radio[j];
-						tgt.m_num_radios++;	
+						tgt.set_num_radios(tgt.m_num_radios + 1);
 					} else {
 						dm_easy_mesh_t::macbytes_to_string(radio->m_radio_info.intf.mac, mac_str);
 						em_printfout("Radio: %s hasn't changed, not adding", mac_str);
 					}
 				}
 			}
-		}	
+		}
 
         pcmd[num] = new em_cmd_set_radio_t(evt->params, tgt);
         tmp = pcmd[num];
@@ -3932,6 +5005,8 @@ int dm_easy_mesh_ctrl_t::analyze_mld_reconfig(em_cmd_t *pcmd[])
 int dm_easy_mesh_ctrl_t::analyze_bsta_cap_req(em_bus_event_t *evt, em_cmd_t *pcmd[])
 {
     int num = 0;
+    // dm_easy_mesh_ctrl_t is not a dm_easy_mesh_t; this constructs one via
+    // the dm_network_t converting constructor, not the (deleted) copy ctor
     dm_easy_mesh_t dm = *this;
 
     em_printfout("analyze radio mac '%s' for bsta cap request", evt->u.raw_buff);
@@ -3945,21 +5020,251 @@ int dm_easy_mesh_ctrl_t::analyze_bsta_cap_req(em_bus_event_t *evt, em_cmd_t *pcm
     return num;
 }
 
+int dm_easy_mesh_ctrl_t::analyze_beacon_metrics_query(em_bus_event_t *evt, em_cmd_t *pcmd[])
+{
+    dm_easy_mesh_t dm = *this;
+    em_subdoc_info_t *subdoc;
+    cJSON *root, *wfa_obj, *net_obj;
+    cJSON *dev_arr, *dev_obj;
+    cJSON *radio_arr, *radio_obj;
+    cJSON *bss_arr, *bss_obj;
+    cJSON *sta_arr, *sta_obj;
+    cJSON *bmquery_obj, *mac_obj, *op_class_obj, *channel_obj, *bssid_obj, *rprt_obj, *ssid_obj;
+    cJSON *chrep_arr, *chrep_obj, *chlist_arr, *chlist_obj, *elemlist_arr, *elemlist_obj;
+    int num = 0;
+    em_cmd_t *tmp;
+
+    subdoc = &evt->u.subdoc;
+    root = cJSON_Parse(subdoc->buff);
+    if (root == NULL) {
+        return 0;
+    }
+
+    if ((wfa_obj = cJSON_GetObjectItem(root, "wfa-dataelements:BeaconMetricsQuery")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    if ((net_obj = cJSON_GetObjectItem(wfa_obj, "Network")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+
+    if ((dev_arr = cJSON_GetObjectItem(net_obj, "DeviceList")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    if (cJSON_GetArraySize(dev_arr) == 0 || (dev_obj = cJSON_GetArrayItem(dev_arr, 0)) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+
+    if ((radio_arr = cJSON_GetObjectItem(dev_obj, "RadioList")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    if (cJSON_GetArraySize(radio_arr) == 0 || (radio_obj = cJSON_GetArrayItem(radio_arr, 0)) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+
+    if ((bss_arr = cJSON_GetObjectItem(radio_obj, "BSSList")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    if (cJSON_GetArraySize(bss_arr) == 0 || (bss_obj = cJSON_GetArrayItem(bss_arr, 0)) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    if ((sta_arr = cJSON_GetObjectItem(bss_obj, "STAList")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    if (cJSON_GetArraySize(sta_arr) == 0 || (sta_obj = cJSON_GetArrayItem(sta_arr, 0)) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+
+    em_cmd_beacon_metrics_param_t *beacon_params = &evt->params.u.beacon_metrics_params;
+
+    if ((mac_obj = cJSON_GetObjectItem(sta_obj, "MACAddress")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    char *sta_mac_str = cJSON_GetStringValue(mac_obj);
+    if (!sta_mac_str) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    dm_easy_mesh_t::string_to_macbytes(sta_mac_str, beacon_params->sta_mac_addr);
+
+    if ((bmquery_obj = cJSON_GetObjectItem(sta_obj, "BeaconMetricsQuery")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    if ((op_class_obj = cJSON_GetObjectItem(bmquery_obj, "OperatingClass")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    beacon_params->op_class = static_cast<unsigned char> (cJSON_GetNumberValue(op_class_obj));
+
+    if ((channel_obj = cJSON_GetObjectItem(bmquery_obj, "Channel")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    beacon_params->channel_num = static_cast<unsigned char> (cJSON_GetNumberValue(channel_obj));
+
+    if ((bssid_obj = cJSON_GetObjectItem(bmquery_obj, "BSSID")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    char *bssid_str = cJSON_GetStringValue(bssid_obj);
+    if (!bssid_str) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    unsigned int bssid_mac[6] = {0};
+    int bssid_parsed = (strchr(bssid_str, ':') != NULL) ?
+        sscanf(bssid_str, "%02x:%02x:%02x:%02x:%02x:%02x", &bssid_mac[0], &bssid_mac[1], &bssid_mac[2], &bssid_mac[3], &bssid_mac[4], &bssid_mac[5]) :
+        sscanf(bssid_str, "%02x%02x%02x%02x%02x%02x", &bssid_mac[0], &bssid_mac[1], &bssid_mac[2], &bssid_mac[3], &bssid_mac[4], &bssid_mac[5]);
+    if (bssid_parsed != 6) {
+        em_printfout("Invalid BSSID MAC string: %s", bssid_str);
+        cJSON_Delete(root);
+        return 0;
+    }
+    for (int b = 0; b < 6; b++) {
+        beacon_params->bssid[b] = static_cast<unsigned char>(bssid_mac[b]);
+    }
+
+    if ((rprt_obj = cJSON_GetObjectItem(bmquery_obj, "ReportingDetail")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    beacon_params->rprt_detail = static_cast<unsigned char> (cJSON_GetNumberValue(rprt_obj));
+    if (beacon_params->rprt_detail > 2) {
+        cJSON_Delete(root);
+        return 0;
+    }
+
+    if ((ssid_obj = cJSON_GetObjectItem(bmquery_obj, "SSID")) == NULL) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    const char *ssid_str = cJSON_GetStringValue(ssid_obj);
+    if (!ssid_str) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    size_t ssid_len = strnlen(ssid_str, sizeof(beacon_params->ssid) - 1U);
+    beacon_params->ssid_len = static_cast<unsigned char> (ssid_len);
+    memcpy(beacon_params->ssid, ssid_str, ssid_len);
+    beacon_params->ssid[ssid_len] = '\0';
+
+
+    if (beacon_params->channel_num == 255) {
+        if ((chrep_arr = cJSON_GetObjectItem(bmquery_obj, "APChReportList")) == NULL) {
+            cJSON_Delete(root);
+            return 0;
+        }
+        beacon_params->num_ap_channel_rprt = static_cast<unsigned char> (cJSON_GetArraySize(chrep_arr));
+        if (!beacon_params->num_ap_channel_rprt ||
+            (beacon_params->num_ap_channel_rprt > ARRAY_SIZE(beacon_params->ap_channel_rprt))) {
+            cJSON_Delete(root);
+            return 0;
+        }
+
+        for (int i = 0; i < beacon_params->num_ap_channel_rprt; i++) {
+            if ((chrep_obj = cJSON_GetArrayItem(chrep_arr, i)) == NULL) {
+                cJSON_Delete(root);
+                return 0;
+            }
+            if ((op_class_obj = cJSON_GetObjectItem(chrep_obj, "OpClass")) == NULL) {
+                cJSON_Delete(root);
+                return 0;
+            }
+            beacon_params->ap_channel_rprt[i].ap_channel_op_class =
+                static_cast<unsigned char> (cJSON_GetNumberValue(op_class_obj));
+
+            if ((chlist_arr = cJSON_GetObjectItem(chrep_obj, "ChannelList")) == NULL) {
+                cJSON_Delete(root);
+                return 0;
+            }
+            unsigned int chlist_count = static_cast<unsigned int> (cJSON_GetArraySize(chlist_arr));
+            if (!chlist_count ||
+                (chlist_count > ARRAY_SIZE(beacon_params->ap_channel_rprt[i].ap_channel_list))) {
+                cJSON_Delete(root);
+                return 0;
+            }
+            // Wire format includes the 1-byte operating class in this length
+            // (see em_agent.cpp:1205's "- 1" when consuming this same field).
+            beacon_params->ap_channel_rprt[i].ap_channel_rprt_len =
+                static_cast<unsigned char> (chlist_count + 1);
+
+            for (unsigned int j = 0; j < chlist_count; j++) {
+                if ((chlist_obj = cJSON_GetArrayItem(chlist_arr, static_cast<int>(j))) == NULL) {
+                    cJSON_Delete(root);
+                    return 0;
+                }
+                beacon_params->ap_channel_rprt[i].ap_channel_list[j] =
+                    static_cast<unsigned char> (cJSON_GetNumberValue(chlist_obj));
+            }
+        }
+    } else {
+        beacon_params->num_ap_channel_rprt = 0;
+        memset(beacon_params->ap_channel_rprt, 0, sizeof(beacon_params->ap_channel_rprt));
+    }
+
+    if (beacon_params->rprt_detail == 1) {
+        if ((elemlist_arr = cJSON_GetObjectItem(bmquery_obj, "ElementList")) == NULL) {
+            cJSON_Delete(root);
+            return 0;
+        }
+        beacon_params->element_list.num_element_id = static_cast<unsigned char> (cJSON_GetArraySize(elemlist_arr));
+        if (!beacon_params->element_list.num_element_id ||
+            (beacon_params->element_list.num_element_id > ARRAY_SIZE(beacon_params->element_list.element_list))) {
+            cJSON_Delete(root);
+            return 0;
+        }
+
+        for (int i = 0; i < beacon_params->element_list.num_element_id; i++) {
+            if ((elemlist_obj = cJSON_GetArrayItem(elemlist_arr, i)) == NULL) {
+                cJSON_Delete(root);
+                return 0;
+            }
+            beacon_params->element_list.element_list[i] = static_cast<unsigned char> (cJSON_GetNumberValue(elemlist_obj));
+        }
+    } else {
+        beacon_params->element_list.num_element_id = 0;
+        memset(&beacon_params->element_list, 0, sizeof(beacon_params->element_list));
+    }
+
+    cJSON_Delete(root);
+
+    pcmd[num] = new em_cmd_beacon_query_t(evt->params, dm);
+    tmp = pcmd[num];
+    num++;
+
+    while ((pcmd[num] = tmp->clone_for_next()) != NULL) {
+        tmp = pcmd[num];
+        num++;
+    }
+
+    return num;
+}
+
 int dm_easy_mesh_ctrl_t::set_op_class_list(cJSON *op_class_list_obj, mac_address_t *radio_mac)
 {
-    dm_op_class_list_t::set_config(m_db_client, op_class_list_obj, radio_mac);
-    return 0;
+    return dm_op_class_list_t::set_config(*m_db_client, op_class_list_obj, radio_mac);
 }
 
 int dm_easy_mesh_ctrl_t::set_radio_cap_list(cJSON *radio_cap_list_obj, mac_address_t *radio_mac)
 {
-    dm_radio_cap_list_t::set_config(m_db_client, radio_cap_list_obj, radio_mac);
+    dm_radio_cap_list_t::set_config(*m_db_client, radio_cap_list_obj, radio_mac);
     return 0;
 }
 
 int dm_easy_mesh_ctrl_t::set_bss_list(cJSON *bss_list_obj, mac_address_t *radio_mac)
 {
-    dm_bss_list_t::set_config(m_db_client, bss_list_obj, radio_mac);
+    dm_bss_list_t::set_config(*m_db_client, bss_list_obj, radio_mac);
     return 0;
 }
 
@@ -3969,7 +5274,7 @@ int dm_easy_mesh_ctrl_t::set_radio_list(cJSON *radio_list_obj, mac_address_t *de
     cJSON *obj, *radio_obj, *bss_list_obj, *op_class_list_obj, *radio_cap_list_obj;
     mac_address_t radio_mac;
 
-    dm_radio_list_t::set_config(m_db_client, radio_list_obj, dev_mac);
+    dm_radio_list_t::set_config(*m_db_client, radio_list_obj, dev_mac);
 
     num = cJSON_GetArraySize(radio_list_obj);
     //printf("%s:%d: Number of devices: %d\n", __func__, __LINE__, num);
@@ -4004,7 +5309,7 @@ int dm_easy_mesh_ctrl_t::set_device_list(cJSON *dev_list_obj)
     cJSON *obj, *dev_obj, *radio_list_obj;
     mac_address_t dev_mac;
 
-    dm_device_list_t::set_config(m_db_client, dev_list_obj, static_cast<void*>(const_cast<char*>(GLOBAL_NET_ID)));
+    dm_device_list_t::set_config(*m_db_client, dev_list_obj, static_cast<void*>(const_cast<char*>(GLOBAL_NET_ID)));
 
     num = cJSON_GetArraySize(dev_list_obj);
     //printf("%s:%d: Number of devices: %d\n", __func__, __LINE__, num);
@@ -4035,28 +5340,28 @@ int dm_easy_mesh_ctrl_t::reset_config()
     dm_sta_list_t::delete_list();
     dm_policy_list_t::delete_list();
     
-    dm_network_list_t::delete_table(m_db_client);
-    dm_device_list_t::delete_table(m_db_client);
-    dm_radio_list_t::delete_table(m_db_client);    
-    dm_network_ssid_list_t::delete_table(m_db_client);   
-    //dm_ieee_1905_security_list_t::delete_table(m_db_client);
-    //dm_radio_cap_list_t::delete_table(m_db_client);
-    dm_op_class_list_t::delete_table(m_db_client);
-    dm_bss_list_t::delete_table(m_db_client);
-    dm_sta_list_t::delete_table(m_db_client);
-    dm_policy_list_t::delete_table(m_db_client);
+    dm_network_list_t::delete_table(*m_db_client);
+    dm_device_list_t::delete_table(*m_db_client);
+    dm_radio_list_t::delete_table(*m_db_client);    
+    dm_network_ssid_list_t::delete_table(*m_db_client);   
+    //dm_ieee_1905_security_list_t::delete_table(*m_db_client);
+    //dm_radio_cap_list_t::delete_table(*m_db_client);
+    dm_op_class_list_t::delete_table(*m_db_client);
+    dm_bss_list_t::delete_table(*m_db_client);
+    dm_sta_list_t::delete_table(*m_db_client);
+    dm_policy_list_t::delete_table(*m_db_client);
 
-    dm_network_list_t::load_table(m_db_client);
-    dm_device_list_t::load_table(m_db_client);
-    dm_radio_list_t::load_table(m_db_client);    
-    dm_network_ssid_list_t::load_table(m_db_client);    
-    //dm_ieee_1905_security_list_t::load_table(m_db_client);
-    //dm_radio_cap_list_t::load_table(m_db_client);
-    dm_op_class_list_t::load_table(m_db_client);
-    dm_bss_list_t::load_table(m_db_client);
-    dm_sta_list_t::load_table(m_db_client);
-    dm_policy_list_t::load_table(m_db_client);
-    dm_scan_result_list_t::load_table(m_db_client);
+    dm_network_list_t::load_table(*m_db_client);
+    dm_device_list_t::load_table(*m_db_client);
+    dm_radio_list_t::load_table(*m_db_client);    
+    dm_network_ssid_list_t::load_table(*m_db_client);    
+    //dm_ieee_1905_security_list_t::load_table(*m_db_client);
+    //dm_radio_cap_list_t::load_table(*m_db_client);
+    dm_op_class_list_t::load_table(*m_db_client);
+    dm_bss_list_t::load_table(*m_db_client);
+    dm_sta_list_t::load_table(*m_db_client);
+    dm_policy_list_t::load_table(*m_db_client);
+    dm_scan_result_list_t::load_table(*m_db_client);
 
     return 0;
 }
@@ -4385,36 +5690,55 @@ int dm_easy_mesh_ctrl_t::get_wifi_reset_config(cJSON *parent, char *key)
 {
     cJSON *obj;
     dm_easy_mesh_t dm;
-    em_interface_t *intf;
+    em_interface_t *intf = NULL;
     em_subdoc_info_t *subdoc;
     unsigned char buff[EM_IO_BUFF_SZ];
 
     subdoc = reinterpret_cast<em_subdoc_info_t*>(buff);
 
     if (em_cmd_exec_t::load_params_file("/nvram/Reset.json",  subdoc->buff) < 0) {
-        printf("%s:%d: Failed to load test file\n", __func__, __LINE__);
+        em_printfout("%s:%d: Failed to load test file", __func__, __LINE__);
+        return -1;
+    }
+    dm.init();
+    if (dm.decode_config(subdoc, "Reset") < 0) {
+        em_printfout("Failed to decode reset config");
         return -1;
     }
 
-    dm.init();
-    dm.decode_config(subdoc, "Reset");
-
     const char* platform = dm.get_platform();
 
-    // Prioritize the interface list depending on platform
-    if ((intf = dm.get_prioritized_interface(platform)) == NULL) {
-        intf = dm.get_interface_by_index(0);//Todo: check why index 0 as it is taking brlan0
+    if (platform != NULL) {
+        intf = dm.get_prioritized_interface(platform);
+    }
+    if (intf == NULL && dm.m_num_interfaces > 0) {
+        intf = dm.get_interface_by_index(0);
     }
 
-    dm.set_ctrl_al_interface_mac(intf->mac);
-    dm.set_ctrl_al_interface_name(intf->name);
-    dm.set_controller_id(intf->mac);//Should be set to eth0-virt-peer mac
-    dm.set_controller_intf_media(intf->media);
+    /*
+     * Keep the controller ID tied to the AL-SAP MAC only.
+     * Do not overwrite it with the interface-derived MAC from config.
+     */
+    if (intf == NULL) {
+        em_printfout("%s:%d: No valid interface found", __func__, __LINE__);
+        return -1;
+    }
+    if (memcmp(m_device_info.intf.mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) != 0) {
+        dm.set_ctrl_al_interface_mac(m_device_info.intf.mac);
+    }
+    // Name/media are only known if the AL MAC matched a local interface at AL-SAP registration;
+    // otherwise use the platform-preferred interface.
+    if (m_device_info.intf.name[0] != '\0') {
+        dm.set_ctrl_al_interface_name(m_device_info.intf.name);
+        dm.set_controller_intf_media(m_device_info.intf.media);
+    } else {
+        dm.set_ctrl_al_interface_name(intf->name);
+        dm.set_controller_intf_media(intf->media);
+    }
 
     //dm.print_config();
 
     dm.encode_config(subdoc, "Reset");
-
 
     if ((obj = cJSON_Parse(subdoc->buff)) == NULL) {
         printf("%s:%d: Failed to load test file\n", __func__, __LINE__);
@@ -4563,6 +5887,10 @@ dm_easy_mesh_t  *dm_easy_mesh_ctrl_t::get_data_model(const char *net_id, const u
 
 void dm_easy_mesh_ctrl_t::init_tables()
 {
+    if (m_db_client == nullptr) {
+        em_printfout("Database client is not initialized");
+        return;
+    }
     dm_network_list_t::init();
     dm_device_list_t::init();
     dm_network_ssid_list_t::init();
@@ -4578,30 +5906,38 @@ void dm_easy_mesh_ctrl_t::init_tables()
 
 int dm_easy_mesh_ctrl_t::load_net_ssid_table()
 {
-	return dm_network_ssid_list_t::load_table(m_db_client);
+	return dm_network_ssid_list_t::load_table(*m_db_client);
 }
 
 int dm_easy_mesh_ctrl_t::load_tables()
 {
+    if (m_db_client == nullptr || m_db_client->get_type() == db_client_type_none) {
+        em_printfout("Database client not initialized or set to 'none'\n");
+        return 0;
+    }
+
+    em_printfout("Loading tables from database client for DB type: %d\n", m_db_client->get_type());
+
+
     db_cfg_type_t type = db_cfg_type_none;
     
-    if (dm_network_list_t::load_table(m_db_client) != 0) {
+    if (dm_network_list_t::load_table(*m_db_client) != 0) {
         type = db_cfg_type_network_list_update;
-    } else if (dm_device_list_t::load_table(m_db_client) != 0) {
+    } else if (dm_device_list_t::load_table(*m_db_client) != 0) {
         type = db_cfg_type_device_list_update;
-    } else if (dm_radio_list_t::load_table(m_db_client) != 0) {
+    } else if (dm_radio_list_t::load_table(*m_db_client) != 0) {
         type = db_cfg_type_radio_list_update;
-    } else if (dm_network_ssid_list_t::load_table(m_db_client) != 0) {
+    } else if (dm_network_ssid_list_t::load_table(*m_db_client) != 0) {
         type = db_cfg_type_network_ssid_list_update;
-    } else if (dm_op_class_list_t::load_table(m_db_client) != 0) {
+    } else if (dm_op_class_list_t::load_table(*m_db_client) != 0) {
         type = db_cfg_type_op_class_list_update;
-    } else if (dm_bss_list_t::load_table(m_db_client) != 0) {
+    } else if (dm_bss_list_t::load_table(*m_db_client) != 0) {
         type = db_cfg_type_bss_list_update;
-    } else if (dm_sta_list_t::load_table(m_db_client) != 0) {
+    } else if (dm_sta_list_t::load_table(*m_db_client) != 0) {
         type = db_cfg_type_sta_list_update;
-    } else if (dm_policy_list_t::load_table(m_db_client) != 0) {
+    } else if (dm_policy_list_t::load_table(*m_db_client) != 0) {
         type = db_cfg_type_policy_list_update;
-    } else if (dm_scan_result_list_t::load_table(m_db_client) != 0) {
+    } else if (dm_scan_result_list_t::load_table(*m_db_client) != 0) {
         type = db_cfg_type_scan_result_list_update;
     }
 
@@ -4609,8 +5945,8 @@ int dm_easy_mesh_ctrl_t::load_tables()
         return type;
     }
 
-    if (dm_network_list_t::is_table_empty(m_db_client) == true) {
-        printf("%s:%d: data base empty ... needs reset / init setup\n", __func__, __LINE__);
+    if (dm_network_list_t::is_table_empty(*m_db_client) == true) {
+        em_printfout("%s:%d: data base empty ... needs reset / init setup with type: %d\n", __func__, __LINE__, type);
         return -1;
     }
 
@@ -4642,14 +5978,14 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
 
     if (dm->db_cfg_type_is_set(db_cfg_type_network_list_update)) {
 		criteria = dm->db_cfg_type_get_criteria(db_cfg_type_network_list_update);
-        if (dm_network_list_t::set_config(m_db_client, dm->get_network_by_ref(), static_cast<void*>(const_cast<char*>(GLOBAL_NET_ID))) == 0) {
+        if (dm_network_list_t::set_config(*m_db_client, dm->get_network_by_ref(), static_cast<void*>(const_cast<char*>(GLOBAL_NET_ID))) == 0) {
             dm->reset_db_cfg_type(db_cfg_type_network_list_update);
         }
     }
 
     if (dm->db_cfg_type_is_set(db_cfg_type_network_list_delete)) {
 		criteria = dm->db_cfg_type_get_criteria(db_cfg_type_network_list_delete);
-        if (dm_network_list_t::update_db(m_db_client, dm_orch_type_db_delete, dm->get_network_info()) == 0) {
+        if (dm_network_list_t::update_db(*m_db_client, dm_orch_type_db_delete, dm->get_network_info()) == 0) {
             dm->reset_db_cfg_type(db_cfg_type_network_list_delete);
         }
     }
@@ -4659,14 +5995,14 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
 		dm_easy_mesh_t::macbytes_to_string(const_cast<unsigned char *> (dm->m_device.m_device_info.intf.mac), dev_mac_str);
     	snprintf(key, sizeof(em_2xlong_string_t), "%s@%s@%d", dm->m_network.m_net_info.id, 
 					dev_mac_str, dm->m_device.m_device_info.id.media);
-        if (dm_device_list_t::set_config(m_db_client, dm->get_device_by_ref(), key) == 0) {
+        if (dm_device_list_t::set_config(*m_db_client, dm->get_device_by_ref(), key) == 0) {
             dm->reset_db_cfg_type(db_cfg_type_device_list_update);
         }
     }
 
     if (dm->db_cfg_type_is_set(db_cfg_type_device_list_delete)) {
 		criteria = dm->db_cfg_type_get_criteria(db_cfg_type_device_list_delete);
-        if (dm_device_list_t::update_db(m_db_client, dm_orch_type_db_delete, dm->get_device_info()) != 0) {
+        if (dm_device_list_t::update_db(*m_db_client, dm_orch_type_db_delete, dm->get_device_info()) != 0) {
             dm->reset_db_cfg_type(db_cfg_type_device_list_delete);
         }
     }
@@ -4679,7 +6015,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
             dm_easy_mesh_t::macbytes_to_string(const_cast<unsigned char *> (radio->m_radio_info.intf.mac), radio_mac_str);
             snprintf(parent, sizeof(em_2xlong_string_t), "%s@%s@%s", device.m_device_info.id.net_id, dev_mac_str, radio_mac_str);
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_radio_list_update);
-            if (dm_radio_list_t::set_config(m_db_client, *radio, parent) != 0) {
+            if (dm_radio_list_t::set_config(*m_db_client, *radio, parent) != 0) {
                 at_least_one_failed = true;;
             }
         }
@@ -4699,7 +6035,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
             snprintf(parent, sizeof(em_2xlong_string_t), "%s@%s@%s", device.m_device_info.id.net_id, dev_mac_str, radio_mac_str);
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_radio_list_delete);
 			if (dm->get_radio(i) &&
-				dm_radio_list_t::update_db(m_db_client, dm_orch_type_db_delete, dm->get_radio(i)->get_radio_info()) != 0) {
+				dm_radio_list_t::update_db(*m_db_client, dm_orch_type_db_delete, dm->get_radio(i)->get_radio_info()) != 0) {
                 at_least_one_failed = true;
             }
 			dm_radio_list_t::update_list(*radio, dm_orch_type_db_delete);
@@ -4721,7 +6057,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
 					dev_mac_str, radio_mac_str, bssid_str, bss.m_bss_info.id.haul_type);
             em_printfout("BSS[%d] Parent ID: %s\n", i, parent);
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_bss_list_update);
-            if (dm_bss_list_t::set_config(m_db_client, bss, parent) != 0) {
+            if (dm_bss_list_t::set_config(*m_db_client, bss, parent) != 0) {
                 at_least_one_failed = true;
             }
         }
@@ -4737,7 +6073,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
             bss = dm->get_bss_by_ref(i);
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_bss_list_delete);
 			if ((bss.match_criteria(criteria) == true) && (dm->get_bss(i)) &&
-					(dm_bss_list_t::update_db(m_db_client, dm_orch_type_db_delete, dm->get_bss(i)->get_bss_info()) != 0)) {
+					(dm_bss_list_t::update_db(*m_db_client, dm_orch_type_db_delete, dm->get_bss(i)->get_bss_info()) != 0)) {
                 at_least_one_failed = true;
             }
 			dm_bss_list_t::update_list(bss, dm_orch_type_db_delete);
@@ -4759,7 +6095,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
             snprintf(parent, sizeof(em_2xlong_string_t), "%s@%d@%d", radio_mac_str, dm->m_op_class[i].m_op_class_info.id.type, 
 					dm->m_op_class[i].m_op_class_info.id.op_class);
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_op_class_list_update);
-            if (dm_op_class_list_t::set_config(m_db_client, dm->m_op_class[i], parent) != 0) {
+            if (dm_op_class_list_t::set_config(*m_db_client, dm->m_op_class[i], parent) != 0) {
                 at_least_one_failed = true;
             }
         }
@@ -4780,7 +6116,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
             snprintf(parent, sizeof(em_2xlong_string_t), "%s@%d@%d", radio_mac_str, op_class.m_op_class_info.id.type, op_class.m_op_class_info.id.op_class);
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_op_class_list_delete);
 			if (dm->get_op_class(i) &&
-				dm_op_class_list_t::update_db(m_db_client, dm_orch_type_db_delete, dm->get_op_class(i)->get_op_class_info()) != 0) {
+				dm_op_class_list_t::update_db(*m_db_client, dm_orch_type_db_delete, dm->get_op_class(i)->get_op_class_info()) != 0) {
 				at_least_one_failed = true;
 			}
 			dm_op_class_list_t::update_list(op_class, dm_orch_type_db_delete);
@@ -4797,7 +6133,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
         sta = static_cast<dm_sta_t *> (hash_map_get_first(dm->m_sta_assoc_map));
         while (sta != NULL) {
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_sta_list_update);
-            if (dm_sta_list_t::set_config(m_db_client, *sta, NULL) == 0) {
+            if (dm_sta_list_t::set_config(*m_db_client, *sta, NULL) == 0) {
                 dm->reset_db_cfg_type(db_cfg_type_sta_list_update);
             }
             sta = static_cast<dm_sta_t *> (hash_map_get_next(dm->m_sta_assoc_map, sta));
@@ -4807,7 +6143,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
         while (sta != NULL) {
             tmp = sta;
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_sta_list_update);
-            if (dm_sta_list_t::set_config(m_db_client, *sta, NULL) == 0) {
+            if (dm_sta_list_t::set_config(*m_db_client, *sta, NULL) == 0) {
                 dm->reset_db_cfg_type(db_cfg_type_sta_list_update);
             }
 
@@ -4827,7 +6163,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
         sta = static_cast<dm_sta_t *> (hash_map_get_first(dm->m_sta_dassoc_map));
         while (sta != NULL) {
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_sta_list_delete);
-            if (dm_sta_list_t::update_db(m_db_client, dm_orch_type_db_delete, sta->get_sta_info()) != 0) {
+            if (dm_sta_list_t::update_db(*m_db_client, dm_orch_type_db_delete, sta->get_sta_info()) != 0) {
                 dm->reset_db_cfg_type(db_cfg_type_sta_list_delete);
             }
             sta = static_cast<dm_sta_t *> (hash_map_get_next(dm->m_sta_dassoc_map, sta));
@@ -4837,7 +6173,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
         while (sta != NULL) {
             tmp = sta;
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_sta_list_delete);
-            if (dm_sta_list_t::update_db(m_db_client, dm_orch_type_db_delete, sta->get_sta_info()) != 0) {
+            if (dm_sta_list_t::update_db(*m_db_client, dm_orch_type_db_delete, sta->get_sta_info()) != 0) {
                 dm->reset_db_cfg_type(db_cfg_type_sta_list_delete);
             }
             dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.id, sta_mac_str);
@@ -4857,7 +6193,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
         sta = static_cast<dm_sta_t *> (hash_map_get_first(dm->m_sta_map));
         while (sta != NULL) {
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_sta_metrics_update);
-            if (dm_sta_list_t::set_config(m_db_client, *sta, NULL) == 0) {
+            if (dm_sta_list_t::set_config(*m_db_client, *sta, NULL) == 0) {
                 dm->reset_db_cfg_type(db_cfg_type_sta_metrics_update);
             }
             sta = static_cast<dm_sta_t *> (hash_map_get_next(dm->m_sta_map, sta));
@@ -4866,13 +6202,15 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
     }
 
     if (dm->db_cfg_type_is_set(db_cfg_type_network_ssid_list_update)) {
+        em_printfout("SSID_TRACE: update_tables: db_cfg_type_network_ssid_list_update set, num_network_ssid in incoming dm: %d",
+            dm->get_num_network_ssid());
         for (i = 0; i < dm->get_num_network_ssid(); i++) {
             net_ssid = dm->get_network_ssid_by_ref(i);
             snprintf(parent, sizeof(em_2xlong_string_t), "%s@%s",
                     GLOBAL_NET_ID, dm_network_ssid_t::haul_type_to_string(net_ssid.m_network_ssid_info.haul_type[0], haul_str));
             //printf("%s:%d: Key: %s\n", __func__, __LINE__, parent);
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_network_ssid_list_update);
-            if (dm_network_ssid_list_t::set_config(m_db_client, dm->get_network_ssid_by_ref(i), parent) != 0) {
+            if (dm_network_ssid_list_t::set_config(*m_db_client, dm->get_network_ssid_by_ref(i), parent) != 0) {
                 at_least_one_failed = true;
             }
         }
@@ -4884,14 +6222,14 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
     }
 
     if (dm->db_cfg_type_is_set(db_cfg_type_policy_list_update)) {
-        for (i = 0; i < dm->get_num_policy(); i++) {
-			policy = dm->get_policy_by_ref(i);
-			dm_easy_mesh_t::macbytes_to_string(policy.m_policy.id.dev_mac, dev_mac_str);
-			dm_easy_mesh_t::macbytes_to_string(policy.m_policy.id.radio_mac, radio_mac_str);
-            snprintf(parent, sizeof(em_2xlong_string_t), "%s@%s@%s@%d", GLOBAL_NET_ID, dev_mac_str, radio_mac_str, policy.m_policy.id.type);
-            //printf("%s:%d: Key: %s\n", __func__, __LINE__, parent);
+        for (dm_policy_t *pol_ptr = dm->m_policy_map ? static_cast<dm_policy_t *>(hash_map_get_first(dm->m_policy_map)) : NULL;
+             pol_ptr != NULL;
+             pol_ptr = static_cast<dm_policy_t *>(hash_map_get_next(dm->m_policy_map, pol_ptr))) {
+			dm_easy_mesh_t::macbytes_to_string(pol_ptr->m_policy.id.dev_mac, dev_mac_str);
+			dm_easy_mesh_t::macbytes_to_string(pol_ptr->m_policy.id.radio_mac, radio_mac_str);
+            snprintf(parent, sizeof(em_2xlong_string_t), "%s@%s@%s@%d", GLOBAL_NET_ID, dev_mac_str, radio_mac_str, pol_ptr->m_policy.id.type);
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_policy_list_update);
-            if (dm_policy_list_t::set_config(m_db_client, dm->get_policy_by_ref(i), parent) != 0) {
+            if (dm_policy_list_t::set_config(*m_db_client, *pol_ptr, parent) != 0) {
                 at_least_one_failed = true;
             }
         }
@@ -4912,7 +6250,7 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
 					scan_result->m_scan_result.id.channel, scan_result->m_scan_result.id.scanner_type);
             //printf("%s:%d: Key: %s\n", __func__, __LINE__, parent);
 			criteria = dm->db_cfg_type_get_criteria(db_cfg_type_scan_result_list_update);
-            if (dm_scan_result_list_t::set_config(m_db_client, *scan_result, parent) != 0) {
+            if (dm_scan_result_list_t::set_config(*m_db_client, *scan_result, parent) != 0) {
                 at_least_one_failed = true;
             }
         }
@@ -4930,13 +6268,13 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
 			// first delect self
 			res.result = scan_result->get_scan_result();
         	res.index = scan_result_self_index;		
-            if (dm_scan_result_list_t::update_db(m_db_client, dm_orch_type_db_delete, &res) != 0) {
+            if (dm_scan_result_list_t::update_db(*m_db_client, dm_orch_type_db_delete, &res) != 0) {
                 at_least_one_failed = true;
             }
 			for (j = 0; j < scan_result->m_scan_result.num_neighbors; j++) {
 				res.result = scan_result->get_scan_result();
         		res.index = j;		
-            	if (dm_scan_result_list_t::update_db(m_db_client, dm_orch_type_db_delete, &res) != 0) {
+            	if (dm_scan_result_list_t::update_db(*m_db_client, dm_orch_type_db_delete, &res) != 0) {
                 	at_least_one_failed = true;
             	}
 			}
@@ -5030,20 +6368,51 @@ dm_radio_t *dm_easy_mesh_ctrl_t::get_dm_radio(dm_easy_mesh_t *dm, char *instance
     }
 
     for (unsigned int i = 0; i < dm->get_num_radios(); i++) {
-        char mac_str[18];
         radio = dm->get_radio(i);
         if (radio == NULL) {
             continue;
         }
         em_radio_info_t *ri = radio->get_radio_info();
-        dm_easy_mesh_t::macbytes_to_string(const_cast<unsigned char *> (ri->id.ruid), mac_str);
-        /* Probably wrong, we need base64 */
-        if (strcmp(instance, mac_str) == 0) {
+        /* Radio.{i} aliases are published as base64(RUID), see radio_get_inner(). */
+        std::string id_b64 = em_crypto_t::base64_encode(ri->id.ruid, sizeof(ri->id.ruid));
+        if (strcmp(instance, id_b64.c_str()) == 0) {
             return radio;
         }
     }
 
-    return radio;
+    return NULL;
+}
+
+/* MAC of the backhaul STA on this radio, NULL if there is none */
+static const unsigned char *radio_bsta_mac(dm_easy_mesh_t *dm, dm_radio_t *radio_obj)
+{
+    const unsigned char *ruid = radio_obj->get_radio_info()->id.ruid;
+
+    if (memcmp(radio_obj->get_radio_info()->backhaul_sta, ZERO_MAC_ADDR, sizeof(mac_address_t)) != 0) {
+        return radio_obj->get_radio_info()->backhaul_sta;
+    }
+
+    for (unsigned int i = 0; i < dm->get_num_bss(); i++) {
+        em_bss_info_t *bi = dm->get_bss_info(i);
+
+        if ((bi == NULL) || (bi->vap_mode != em_vap_mode_sta) || (bi->id.haul_type != em_haul_type_backhaul) ||
+            (memcmp(bi->ruid.mac, ruid, sizeof(mac_address_t)) != 0) ||
+            (memcmp(bi->sta_mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) == 0)) {
+            continue;
+        }
+        return bi->sta_mac;
+    }
+
+    /* Legacy fallback */
+    /* Very nasty hack, only report backhaulsta for radio with 4 bss */
+    if (radio_obj->get_radio_info()->number_of_bss == 4) {
+        dm_sta_t *bh_sta = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl()->get_dm_bh_sta(dm, radio_obj);
+        if (bh_sta != NULL) {
+            return bh_sta->get_sta_info()->id;
+        }
+    }
+
+    return NULL;
 }
 
 dm_sta_t *dm_easy_mesh_ctrl_t::get_dm_bh_sta(dm_easy_mesh_t *dm, dm_radio_t *radio)
@@ -5113,6 +6482,115 @@ void dm_easy_mesh_ctrl_t::fill_comma_sep(em_short_string_t str[], size_t max, ch
             break;
         }
         cnt++;
+    }
+}
+
+void dm_easy_mesh_ctrl_t::fill_akms_allowed(em_short_string_t akms[], unsigned char num_akms, char *buf, size_t buf_len)
+{
+    bool psk = false, sae = false, dpp = false;
+    const char *delim = "";
+
+    for (unsigned char i = 0; (i < num_akms) && (i < EM_MAX_AKMS); i++) {
+        if ((strcmp(akms[i], "wpa2-psk") == 0) || (strcmp(akms[i], "wpa-psk") == 0) ||
+            (strcmp(akms[i], "psk") == 0)) {
+            psk = true;
+        } else if (strcmp(akms[i], "sae") == 0) {
+            sae = true;
+        } else if (strcmp(akms[i], "dpp") == 0) {
+            dpp = true;
+        }
+    }
+
+    buf[0] = '\0';
+
+    /* akm_t defines a joint value for every combination that includes sae. */
+    if (sae && (psk || dpp)) {
+        snprintf(buf, buf_len, "%s%ssae", dpp ? "dpp+" : "", psk ? "psk+" : "");
+        return;
+    }
+
+    if (dpp) {
+        snprintf(buf + strlen(buf), buf_len - strlen(buf), "%sdpp", delim);
+        delim = ",";
+    }
+    if (psk) {
+        snprintf(buf + strlen(buf), buf_len - strlen(buf), "%spsk", delim);
+        delim = ",";
+    }
+    if (sae) {
+        snprintf(buf + strlen(buf), buf_len - strlen(buf), "%ssae", delim);
+    }
+}
+
+void dm_easy_mesh_ctrl_t::fill_bss_akms_allowed(dm_easy_mesh_t *dm, em_bss_info_t *bi, bool backhaul, char *buf, size_t buf_len)
+{
+    buf[0] = '\0';
+
+    /* A BSS has one haul type, its other side is empty whatever the source of the AKMs. */
+    if (backhaul != (bi->id.haul_type == em_haul_type_backhaul)) {
+        return;
+    }
+
+    em_network_ssid_info_t *profile =
+        (dm != NULL) ? dm->get_network_ssid_info_by_haul_type(bi->id.haul_type) : NULL;
+    /* Profiles are network wide but not present in every agent's dm;
+       scan the same network's other instances for a remote agent's BSS. */
+    if ((profile == NULL) && (dm != NULL)) {
+        const char *net_id = dm->get_device_info()->id.net_id;
+        dm_easy_mesh_t *pdm = m_data_model_list.get_first_dm();
+        while (pdm != NULL) {
+            if ((strncmp(pdm->get_device_info()->id.net_id, net_id, sizeof(em_long_string_t)) == 0) &&
+                ((profile = pdm->get_network_ssid_info_by_haul_type(bi->id.haul_type)) != NULL)) {
+                break;
+            }
+            pdm = m_data_model_list.get_next_dm(pdm);
+        }
+    }
+    if (profile != NULL) {
+        uint16_t auth_flags = 0;
+        bool auth_known = false;
+        for (size_t s = 0; s < sizeof(securityTypeMap)/sizeof(securityTypeMap[0]); s++) {
+            if (strcmp(profile->auth_type, securityTypeMap[s].name) == 0) {
+                auth_flags = static_cast<uint16_t>(securityTypeMap[s].hex);
+                auth_known = true;
+                break;
+            }
+        }
+        if (auth_known) {
+            dm_radio_t *radio = dm->get_radio(bi->ruid.mac);
+            if ((radio != NULL) && (radio->get_radio_info()->band == em_freq_band_6) &&
+                ((auth_flags == EM_AUTH_WPA2PSK) ||
+                 (auth_flags == EM_AUTH_WPA2) ||
+                 (auth_flags == EM_AUTH_OPEN) ||
+                 (auth_flags == EM_AUTH_WPA3_TRANSITION))) {
+                auth_flags = EM_AUTH_WPA3_PERSONAL;
+            }
+#if defined(_PLATFORM_RASPBERRYPI_)
+            if (auth_flags == EM_AUTH_WPA3_PERSONAL) {
+                auth_flags = EM_AUTH_WPA3_TRANSITION;
+            }
+#endif
+            bool psk = (auth_flags & EM_AUTH_WPA2PSK) != 0;
+            bool sae = (auth_flags & EM_AUTH_SAE_AKM8) != 0;
+            bool dpp = (auth_flags & EM_AUTH_DPP_AKM) != 0;
+            if (sae && (psk || dpp)) {
+                snprintf(buf, buf_len, "%s%ssae", dpp ? "dpp+" : "", psk ? "psk+" : "");
+            } else if (dpp) {
+                snprintf(buf, buf_len, "dpp");
+            } else if (psk) {
+                snprintf(buf, buf_len, "psk");
+            } else if (sae) {
+                snprintf(buf, buf_len, "sae");
+            }
+            /* Open and other AKM-less auth types leave the list empty. */
+            return;
+        }
+    }
+
+    if (backhaul) {
+        fill_akms_allowed(bi->backhaul_akm, bi->num_backhaul_akms, buf, buf_len);
+    } else {
+        fill_akms_allowed(bi->fronthaul_akm, bi->num_fronthaul_akms, buf, buf_len);
     }
 }
 
@@ -5259,6 +6737,16 @@ bus_error_t dm_easy_mesh_ctrl_t::sta_tget(char *event_name, raw_data_t *p_data)
     return bus_get_cb_fwd(event_name, p_data, sta_tget_inner);
 }
 
+bus_error_t dm_easy_mesh_ctrl_t::unassocsta_get(char *event_name, raw_data_t *p_data)
+{
+    return bus_get_cb_fwd(event_name, p_data, unassocsta_get_inner);
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::unassocsta_tget(char *event_name, raw_data_t *p_data)
+{
+    return bus_get_cb_fwd(event_name, p_data, unassocsta_tget_inner);
+}
+
 bus_error_t dm_easy_mesh_ctrl_t::apmld_get(char *event_name, raw_data_t *p_data)
 {
     return bus_get_cb_fwd(event_name, p_data, apmld_get_inner);
@@ -5272,6 +6760,11 @@ bus_error_t dm_easy_mesh_ctrl_t::apmld_tget(char *event_name, raw_data_t *p_data
 bus_error_t dm_easy_mesh_ctrl_t::apmldcfg_get(char *event_name, raw_data_t *p_data)
 {
     return bus_get_cb_fwd(event_name, p_data, apmldcfg_get_inner);
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::apmldcfg_set(char *event_name, raw_data_t *p_data)
+{
+    return bus_set_cb_fwd(event_name, p_data, apmldcfg_set_inner);
 }
 
 bus_error_t dm_easy_mesh_ctrl_t::affap_get(char *event_name, raw_data_t *p_data)
@@ -5329,7 +6822,15 @@ const char* dm_easy_mesh_ctrl_t::get_table_instance(const char *src, char *insta
 	char *dst = instance;
 	size_t len = 0;
 
+    if (src == NULL) {
+        return NULL;
+    }
+
     src = strstr(src, ".");
+
+    if (src == NULL) {
+        return NULL;
+    }
     ++src;
 
 	if (*src == '[') {
@@ -5339,14 +6840,20 @@ const char* dm_easy_mesh_ctrl_t::get_table_instance(const char *src, char *insta
 			*dst++ = *src++;
 		}
 		*dst++ = 0;
-		src += 2;
+        if (*src != ']' || src[1] != '.') {
+            return NULL;
+        }
+        src += 2;
+
 	} else {
 		*is_num = true;
 		while (*src && *src != '.' && ++len < max_len) {
 			*dst++ = *src++;
 		}
 		*dst++ = 0;
-		src++;
+        if (*src) {
+            src++;
+        }
 	}
 
 	return src;
@@ -5439,8 +6946,17 @@ bus_error_t dm_easy_mesh_ctrl_t::device_get_inner(char *event_name, raw_data_t *
 
     /* Extract device instance (numeric or alias) and find the dm object for
      * that device instance */
+    if (strlen(name) < sizeof(DATAELEMS_NETWORK)) {
+        return bus_error_invalid_input;
+    }
     name += sizeof(DATAELEMS_NETWORK);
+    if (strchr(name, '.') == NULL) {
+        return bus_error_invalid_input;
+    }
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        return bus_error_invalid_input;
+    }
     dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
     if (dm == NULL) {
         printf("device not found\n");
@@ -5488,11 +7004,14 @@ bus_error_t dm_easy_mesh_ctrl_t::device_get_inner(char *event_name, raw_data_t *
     } else if (strcmp(param, "LocalSteeringDisallowedSTAList") == 0) {
         //rc = dm_ctrl->raw_data_set(p_data, );
     } else if (strcmp(param, "BTMSteeringDisallowedSTAList") == 0) {
-        unsigned int count = 0;
-        dm_policy_t *pi = &dm->m_policy[count];
-        while (pi != NULL && count < dm->m_num_policy) {
+        for (dm_policy_t *pi = dm->m_policy_map ? static_cast<dm_policy_t *>(hash_map_get_first(dm->m_policy_map)) : NULL;
+             pi != NULL;
+             pi = static_cast<dm_policy_t *>(hash_map_get_next(dm->m_policy_map, pi))) {
             if(pi->m_policy.id.type == em_policy_id_type_steering_btm) {
-                const size_t n = static_cast<size_t>(pi->m_policy.num_sta);
+                size_t n = static_cast<size_t>(pi->m_policy.num_sta);
+                if (n > EM_MAX_STA_PER_STEER_POLICY) {
+                    n = EM_MAX_STA_PER_STEER_POLICY;
+                }
                 std::vector<em_short_string_t> BTMSteeringDisallowed(n);
                 for (size_t index = 0; index < n; index++) {
 			const std::string mac = util::mac_to_string(pi->m_policy.sta_mac[index]);
@@ -5502,8 +7021,6 @@ bus_error_t dm_easy_mesh_ctrl_t::device_get_inner(char *event_name, raw_data_t *
                 rc = dm_ctrl->raw_data_set(p_data, val_str);
                 break;
             }
-            count++;
-            pi = &dm->m_policy[count];
         }
     } else if (strcmp(param, "MaxVIDs") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, di->max_vids);
@@ -5542,7 +7059,10 @@ bus_error_t dm_easy_mesh_ctrl_t::device_get_inner(char *event_name, raw_data_t *
             rc = dm_ctrl->raw_data_set(p_data, di->backhaul_mac.mac);
         }
     } else if (strcmp(param, "BackhaulDownMACAddress") == 0) {
-        const size_t n = static_cast<size_t>(di->num_backhaul_down_mac);
+        size_t n = static_cast<size_t>(di->num_backhaul_down_mac);
+        if (n > EM_BACKHAUL_DOWNMAC_ADDR) {
+            n = EM_BACKHAUL_DOWNMAC_ADDR;
+        }
         std::vector<em_short_string_t> tmp(n);
 
         for (size_t i = 0; i < n; i++) {
@@ -5591,12 +7111,41 @@ bus_error_t dm_easy_mesh_ctrl_t::device_get_inner(char *event_name, raw_data_t *
         rc = dm_ctrl->raw_data_set(p_data, 0U);
     } else if (strcmp(param, "BackhaulDownNumberOfEntries") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, di->num_backhaul_down_mac);
+    } else if (strcmp(param, "Uptime") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, di->uptime);
+    } else if (strcmp(param, "Total") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, di->total_mem);
+    } else if (strcmp(param, "Free") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, di->free_mem);
+    } else if (strcmp(param, "Cached") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, di->cached_mem);
+    } else if (strcmp(param, "CPUUsage") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, di->cpu_load);
+    } else if (strcmp(param, "CPUTemperature") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, di->cpu_temp);
     } else if (strcmp(param, "OnboardingProtocol") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, sec_cap ? sec_cap->onboarding_proto : 0);
     } else if (strcmp(param, "IntegrityAlgorithm") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, sec_cap ? sec_cap->integrity_algo : 0);
     } else if (strcmp(param, "EncryptionAlgorithm") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, sec_cap ? sec_cap->encryption_algo : 0);
+    } else if (strcmp(param, "X_AIRTIES_BootID") == 0) {
+        em_ext_device_info_t *edi = &di->extended_info;
+        rc = dm_ctrl->raw_data_set(p_data, edi->received ? edi->boot_id : 0);
+    } else if (strcmp(param, "X_AIRTIES_ClientID") == 0) {
+        em_ext_device_info_t *edi = &di->extended_info;
+        if (edi->received && edi->client_id_len) {
+            rc = dm_ctrl->raw_data_set(p_data, edi->client_id);
+        } else {
+            rc = dm_ctrl->raw_data_set(p_data, "");
+        }
+    } else if (strcmp(param, "X_AIRTIES_ClientSecret") == 0) {
+        em_ext_device_info_t *edi = &di->extended_info;
+        if (edi->received && edi->client_secret_len) {
+            rc = dm_ctrl->raw_data_set(p_data, edi->client_secret);
+        } else {
+            rc = dm_ctrl->raw_data_set(p_data, "");
+        }
     } else {
         em_printfout("Invalid param: %s", param);
         rc = bus_error_invalid_input;
@@ -5731,6 +7280,25 @@ bus_error_t dm_easy_mesh_ctrl_t::device_tget_inner(char *event_name, raw_data_t 
         dm_ctrl->property_append_tail(&property, root, idx, "OnboardingProtocol", sec_cap ? sec_cap->onboarding_proto : 0);
         dm_ctrl->property_append_tail(&property, root, idx, "IntegrityAlgorithm", sec_cap ? sec_cap->integrity_algo : 0);
         dm_ctrl->property_append_tail(&property, root, idx, "EncryptionAlgorithm", sec_cap ? sec_cap->encryption_algo : 0);
+        dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_DeviceInfo.Uptime", di->uptime);
+        dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_DeviceInfo.MemoryStatus.Total", di->total_mem);
+        dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_DeviceInfo.MemoryStatus.Free", di->free_mem);
+        dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_DeviceInfo.MemoryStatus.Cached", di->cached_mem);
+        dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_DeviceInfo.ProcessStatus.CPUUsage", di->cpu_load);
+        dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_DeviceInfo.ProcessStatus.CPUTemperature", di->cpu_temp);
+
+        em_ext_device_info_t *edi = &di->extended_info;
+        dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_BootID", edi->received ? edi->boot_id : 0);
+        if (edi->received && edi->client_id_len) {
+            dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_ClientID", edi->client_id);
+        } else {
+            dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_ClientID", "");
+        }
+        if (edi->received && edi->client_secret_len) {
+            dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_ClientSecret", edi->client_secret);
+        } else {
+            dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_ClientSecret", "");
+        }
 
         snprintf(path, sizeof(path) - 1, "%s%d.Radio.", root, idx);
         dm_ctrl->radio_tget_params(dm, path, &property);
@@ -5770,7 +7338,6 @@ bus_error_t dm_easy_mesh_ctrl_t::policy_get_inner(char *event_name, raw_data_t *
     (void) user_data;
     const char *name = event_name;
     const char *param;
-    unsigned int count = 0;
     char instance[MAX_INSTANCE_LEN] = { 0 };
     bool is_num;
     bus_error_t rc = bus_error_success;
@@ -5797,12 +7364,19 @@ bus_error_t dm_easy_mesh_ctrl_t::policy_get_inner(char *event_name, raw_data_t *
         return bus_error_invalid_namespace;
     }
 
-    dm_policy_t *pi = &dm->m_policy[count];
-    em_printfout("num_policy:%d", dm->m_num_policy);
-    while (pi == NULL && count < dm->m_num_policy) {
-        em_printfout("policy is NULL, checking next:%d", count);
-        count++;
-        pi = &dm->m_policy[count];
+    em_printfout("num_policy:%u", dm->get_num_policy());
+    if (dm->m_policy_map == NULL) {
+        em_printfout("policy_map is NULL");
+        return bus_error_invalid_input;
+    }
+    dm_policy_t *pi = NULL;
+    for (dm_policy_t *p = static_cast<dm_policy_t *>(hash_map_get_first(dm->m_policy_map));
+         p != NULL;
+         p = static_cast<dm_policy_t *>(hash_map_get_next(dm->m_policy_map, p))) {
+        if (p->m_policy.id.type == em_policy_id_type_default_8021q_settings) {
+            pi = p;
+            break;
+        }
     }
 
     if(pi == NULL) {
@@ -5867,12 +7441,12 @@ bus_error_t dm_easy_mesh_ctrl_t::ssid_get_inner(char *event_name, raw_data_t *p_
     if (strcmp(param, "SSID") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, si->ssid);
     } else if (strcmp(param, "Band") == 0) {
-        dm_ctrl->fill_comma_sep(si->band, ARRAY_SIZE(si->band), val_str);
+        dm_ctrl->fill_comma_sep(si->band, std::min(static_cast<size_t>(si->num_bands), ARRAY_SIZE(si->band)), val_str);
         rc = dm_ctrl->raw_data_set(p_data, val_str);
     } else if (strcmp(param, "Enable") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, si->enable);
     } else if (strcmp(param, "AKMsAllowed") == 0) {
-        dm_ctrl->fill_comma_sep(si->akm, ARRAY_SIZE(si->akm), val_str);
+        dm_ctrl->fill_comma_sep(si->akm, std::min(static_cast<size_t>(si->num_akms), ARRAY_SIZE(si->akm)), val_str);
         rc = dm_ctrl->raw_data_set(p_data, val_str);
     } else if (strcmp(param, "SuiteSelector") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, si->suite_select);
@@ -5924,11 +7498,11 @@ bus_error_t dm_easy_mesh_ctrl_t::ssid_tget_inner(char *event_name, raw_data_t *p
 
         dm_ctrl->property_append_tail(&property, root, idx, "SSID", si->ssid);
         memset(val_str, 0, sizeof(val_str));
-        dm_ctrl->fill_comma_sep(si->band, ARRAY_SIZE(si->band), val_str);
+        dm_ctrl->fill_comma_sep(si->band, std::min(static_cast<size_t>(si->num_bands), ARRAY_SIZE(si->band)), val_str);
         dm_ctrl->property_append_tail(&property, root, idx, "Band", val_str);
         dm_ctrl->property_append_tail(&property, root, idx, "Enable", si->enable);
         memset(val_str, 0, sizeof(val_str));
-        dm_ctrl->fill_comma_sep(si->akm, ARRAY_SIZE(si->akm), val_str);
+        dm_ctrl->fill_comma_sep(si->akm, std::min(static_cast<size_t>(si->num_akms), ARRAY_SIZE(si->akm)), val_str);
         dm_ctrl->property_append_tail(&property, root, idx, "AKMsAllowed", val_str);
         dm_ctrl->property_append_tail(&property, root, idx, "SuiteSelector", si->suite_select);
         dm_ctrl->property_append_tail(&property, root, idx, "AdvertisementEnabled", si->advertisement);
@@ -6293,6 +7867,11 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_get_inner(char *event_name, raw_data_t *p
         rc = dm_ctrl->raw_data_set(p_data, curop_count);
     } else if (strcmp(param, "BSSNumberOfEntries") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, ri->number_of_bss);
+    } else if (strcmp(param, "UnassociatedSTANumberOfEntries") == 0) {
+        em_unassoc_sta_metric_entry_t *entries[EM_MAX_UNASSOC_STA];
+        rc = dm_ctrl->raw_data_set(p_data, dm->get_unassoc_sta_metrics(ri->id.ruid, entries, EM_MAX_UNASSOC_STA));
+    } else if (strcmp(param, "X_AIRTIES_Temperature") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, ri->radio_temp);
     } else {
         em_printfout("Invalid param: %s\n", param);
         rc = bus_error_invalid_input;
@@ -6339,6 +7918,8 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_tget_inner(char *event_name, raw_data_t *
     return rc;
 }
 
+static void scanres_append_scanresult(const char *root, dm_easy_mesh_t *dm, em_radio_info_t *ri, bus_data_prop_t **property);
+
 bus_error_t dm_easy_mesh_ctrl_t::radio_tget_params(dm_easy_mesh_t *dm, const char *root, bus_data_prop_t **property)
 {
     char path[512];
@@ -6365,6 +7946,7 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_tget_params(dm_easy_mesh_t *dm, const cha
         dm_ctrl->property_append_tail(property, root, idx, "ReceiveSelf", static_cast<unsigned int> (ri->receive_self));
         dm_ctrl->property_append_tail(property, root, idx, "ReceiveOther", static_cast<unsigned int> (ri->receive_other));
         dm_ctrl->property_append_tail(property, root, idx, "ChipsetVendor", ri->chip_vendor);
+        dm_ctrl->property_append_tail(property, root, idx, "X_AIRTIES_Temperature", ri->radio_temp);
         unsigned int curop_count = 0;
         for (unsigned int i = 0; i < dm->get_num_op_class(); i++) {
             dm_op_class_t *op_class = dm->get_op_class(i);
@@ -6382,17 +7964,15 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_tget_params(dm_easy_mesh_t *dm, const cha
         }
         dm_ctrl->property_append_tail(property, root, idx, "CurrentOperatingClassProfileNumberOfEntries", curop_count);
         dm_ctrl->property_append_tail(property, root, idx, "BSSNumberOfEntries", ri->number_of_bss);
+        em_unassoc_sta_metric_entry_t *unassoc_entries[EM_MAX_UNASSOC_STA];
+        dm_ctrl->property_append_tail(property, root, idx, "UnassociatedSTANumberOfEntries",
+            dm->get_unassoc_sta_metrics(ri->id.ruid, unassoc_entries, EM_MAX_UNASSOC_STA));
 
-        dm_sta_t *bh_sta = dm_ctrl->get_dm_bh_sta(dm, radio);
-        if (bh_sta == NULL) {
+        const unsigned char *bsta_mac = radio_bsta_mac(dm, radio);
+        if (bsta_mac == NULL) {
             dm_ctrl->property_append_tail(property, root, idx, "BackhaulSta.MACAddress", "");
         } else {
-            em_sta_info_t *si = bh_sta->get_sta_info();
-            if (ri->number_of_bss != 4) { /* Very nasty hack, only report backhaulsta for radio with 4 bss */
-                dm_ctrl->property_append_tail(property, root, idx, "BackhaulSta.MACAddress", "");
-            } else {
-                dm_ctrl->property_append_tail(property, root, idx, "BackhaulSta.MACAddress", si->id);
-            }
+            dm_ctrl->property_append_tail(property, root, idx, "BackhaulSta.MACAddress", const_cast<unsigned char *>(bsta_mac));
         }
 
         unsigned int capop_count = 0;
@@ -6441,6 +8021,12 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_tget_params(dm_easy_mesh_t *dm, const cha
 
         snprintf(path, sizeof(path) - 1, "%s%d.BSS.", root, idx);
         dm_ctrl->bss_tget_params(dm, path, ri, property);
+
+        snprintf(path, sizeof(path) - 1, "%s%d.ScanResult.", root, idx);
+        scanres_append_scanresult(path, dm, ri, property);
+
+        snprintf(path, sizeof(path) - 1, "%s%d.UnassociatedSTA.", root, idx);
+        dm_ctrl->unassocsta_tget_params(dm, path, ri, property);
     }
 
     return rc;
@@ -6453,7 +8039,6 @@ bus_error_t dm_easy_mesh_ctrl_t::rbhsta_get_inner(char *event_name, raw_data_t *
     const char *param;
     char instance[MAX_INSTANCE_LEN] = { 0 };
     bool is_num;
-    int radio_instance = 0;
     bus_error_t rc;
 
     if (!name || !p_data) {
@@ -6479,21 +8064,18 @@ bus_error_t dm_easy_mesh_ctrl_t::rbhsta_get_inner(char *event_name, raw_data_t *
     }
 
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
-    radio_instance = is_num ? atoi(instance) : 0;
-    dm_radio_t *radio = &dm->m_radio[radio_instance - 1];
+    dm_radio_t *radio = dm_ctrl->get_dm_radio(dm, instance, is_num);
     if (radio == NULL) {
         em_printfout("radio is NULL\n");
         return bus_error_invalid_input;
     }
-    dm_sta_t *bh_sta = dm_ctrl->get_dm_bh_sta(dm, radio);
+    const unsigned char *bsta_mac = radio_bsta_mac(dm, radio);
 
     if (strcmp(param, "MACAddress") == 0) {
-        if (bh_sta == NULL || radio->get_radio_info()->number_of_bss != 4) {
-            /* Very nasty hack, only report backhaulsta for radio with 4 bss */
+        if (bsta_mac == NULL) {
             rc = dm_ctrl->raw_data_set(p_data, "");
         } else {
-            em_sta_info_t *si = bh_sta->get_sta_info();
-            rc = dm_ctrl->raw_data_set(p_data, si->id);
+            rc = dm_ctrl->raw_data_set(p_data, const_cast<unsigned char *>(bsta_mac));
         }
     } else {
         em_printfout("Invalid param: %s\n", param);
@@ -7031,8 +8613,14 @@ bus_error_t dm_easy_mesh_ctrl_t::curops_get_inner(char *event_name, raw_data_t *
 
     /* Extract device instance (numeric or alias) and find the dm object for
      * that device instance */
+    if (strlen(name) < sizeof(DATAELEMS_NETWORK)) {
+        return bus_error_invalid_input;
+    }
     name += sizeof(DATAELEMS_NETWORK);
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        return bus_error_invalid_input;
+    }
     dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
     if (dm == NULL) {
         printf("device not found\n");
@@ -7040,7 +8628,21 @@ bus_error_t dm_easy_mesh_ctrl_t::curops_get_inner(char *event_name, raw_data_t *
     }
 
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
-    radio_instance = is_num ? atoi(instance) : 0;
+    if (name == NULL) {
+        return bus_error_invalid_input;
+    }
+    if (!is_num) {
+        return bus_error_invalid_input;
+    }
+    char *end = NULL;
+    errno = 0;
+    long parsed_radio_instance = strtol(instance, &end, 10);
+    if (end == instance || *end != '\0' || errno == ERANGE ||
+        parsed_radio_instance < 1 || parsed_radio_instance > EM_MAX_BANDS) {
+        em_printfout("invalid radio instance: %s", instance);
+        return bus_error_invalid_input;
+    }
+    radio_instance = static_cast<int>(parsed_radio_instance);
     dm_radio_t *radio = &dm->m_radio[radio_instance - 1];
     if (radio == NULL) {
         em_printfout("radio is NULL\n");
@@ -7048,6 +8650,9 @@ bus_error_t dm_easy_mesh_ctrl_t::curops_get_inner(char *event_name, raw_data_t *
     }
 
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        return bus_error_invalid_input;
+    }
     curop_class_instance = is_num ? atoi(instance) : 0;
     dm_op_class_t *op_class = dm_ctrl->get_dm_curop(dm, radio, curop_class_instance);
     if (op_class == NULL) {
@@ -7154,6 +8759,503 @@ bus_error_t dm_easy_mesh_ctrl_t::curops_tget_params(dm_easy_mesh_t *dm, const ch
     }
 
     return rc;
+}
+
+
+/* Scan results of a radio are exposed as ScanResult.1, with the op classes, the channels of an
+ * op class and the neighbors of a channel as instances in ascending order. */
+#define SCANRES_MAX_OPCLASSES   32
+#define SCANRES_MAX_CHANNELS    96
+
+typedef struct {
+    dm_easy_mesh_t *dm;
+    em_radio_info_t *ri;
+    unsigned int level;     /* 1 ScanResult, 2 OpClassScan, 3 ChannelScan, 4 NeighborBSS */
+    unsigned int idx[4];    /* instance number of each level */
+    const char *param;      /* leaf name, for get */
+} scanres_path_t;
+
+/* the instances a path resolves to, filled in as deep as requested */
+typedef struct {
+    unsigned char opcs[SCANRES_MAX_OPCLASSES];
+    unsigned int num_opcs;
+    dm_scan_result_t *chans[SCANRES_MAX_CHANNELS];  /* channels of op class idx[1] */
+    unsigned int num_chans;
+    dm_scan_result_t *sr;                           /* channel idx[2] */
+    em_neighbor_t *nbrs[EM_MAX_NEIGHBORS];          /* neighbors of channel idx[2] */
+    unsigned int num_nbrs;
+} scanres_view_t;
+
+static bool scanres_is_radio_result(dm_scan_result_t *sr, em_radio_info_t *ri)
+{
+    em_scan_result_id_t *id = &sr->get_scan_result()->id;
+
+    return (id->scanner_type == em_scanner_type_radio) &&
+            (memcmp(id->scanner_mac, ri->id.ruid, sizeof(mac_address_t)) == 0);
+}
+
+static const char *scanres_bw_str(wifi_channelBandwidth_t bw)
+{
+    switch (bw) {
+    case WIFI_CHANNELBANDWIDTH_20MHZ:
+        return "20";
+    case WIFI_CHANNELBANDWIDTH_40MHZ:
+        return "40";
+    case WIFI_CHANNELBANDWIDTH_80MHZ:
+        return "80";
+    case WIFI_CHANNELBANDWIDTH_160MHZ:
+        return "160";
+    case WIFI_CHANNELBANDWIDTH_80_80MHZ:
+        return "80+80";
+    case WIFI_CHANNELBANDWIDTH_320MHZ:
+        return "320";
+    default:
+        return "";
+    }
+}
+
+/* latest timestamp of the channel scans of the radio */
+static const char *scanres_get_timestamp(dm_easy_mesh_t *dm, em_radio_info_t *ri)
+{
+    const char *ts = "";
+
+    for (dm_scan_result_t *sr = static_cast<dm_scan_result_t *> (hash_map_get_first(dm->m_scan_result_map));
+            sr != NULL; sr = static_cast<dm_scan_result_t *> (hash_map_get_next(dm->m_scan_result_map, sr))) {
+        if (scanres_is_radio_result(sr, ri) && strcmp(sr->get_scan_result()->timestamp, ts) > 0) {
+            ts = sr->get_scan_result()->timestamp;
+        }
+    }
+
+    return ts;
+}
+
+static unsigned int scanres_get_opclasses(dm_easy_mesh_t *dm, em_radio_info_t *ri, unsigned char *opcs, unsigned int max)
+{
+    unsigned int n = 0;
+    bool truncated = false;
+
+    for (dm_scan_result_t *sr = static_cast<dm_scan_result_t *> (hash_map_get_first(dm->m_scan_result_map));
+            sr != NULL; sr = static_cast<dm_scan_result_t *> (hash_map_get_next(dm->m_scan_result_map, sr))) {
+        unsigned char op_class = sr->get_scan_result()->id.op_class;
+        unsigned int i;
+
+        if (!scanres_is_radio_result(sr, ri)) {
+            continue;
+        }
+        for (i = 0; i < n; i++) {
+            if (opcs[i] == op_class) {
+                break;
+            }
+        }
+        if (i < n) {
+            continue;
+        }
+        if (n >= max) {
+            truncated = true;
+            continue;
+        }
+        for (i = n; i > 0 && opcs[i - 1] > op_class; i--) {
+            opcs[i] = opcs[i - 1];
+        }
+        opcs[i] = op_class;
+        n++;
+    }
+
+    if (truncated) {
+        em_printfout("Scan result op classes truncated to %u\n", max);
+    }
+
+    return n;
+}
+
+static unsigned int scanres_get_channels(dm_easy_mesh_t *dm, em_radio_info_t *ri, unsigned char op_class, dm_scan_result_t **out, unsigned int max)
+{
+    unsigned int n = 0;
+    bool truncated = false;
+
+    for (dm_scan_result_t *sr = static_cast<dm_scan_result_t *> (hash_map_get_first(dm->m_scan_result_map));
+            sr != NULL; sr = static_cast<dm_scan_result_t *> (hash_map_get_next(dm->m_scan_result_map, sr))) {
+        unsigned int i;
+
+        if (!scanres_is_radio_result(sr, ri) || sr->get_scan_result()->id.op_class != op_class) {
+            continue;
+        }
+        if (n >= max) {
+            truncated = true;
+            continue;
+        }
+        for (i = n; i > 0 && out[i - 1]->get_scan_result()->id.channel > sr->get_scan_result()->id.channel; i--) {
+            out[i] = out[i - 1];
+        }
+        out[i] = sr;
+        n++;
+    }
+
+    if (truncated) {
+        em_printfout("Scan result channels of op class %u truncated to %u\n", op_class, max);
+    }
+
+    return n;
+}
+
+static unsigned int scanres_get_neighbors(dm_scan_result_t *sr, em_neighbor_t **out, unsigned int max)
+{
+    em_scan_result_t *res = sr->get_scan_result();
+    mac_address_t null_mac = { 0 };
+    unsigned int n = 0;
+
+    if (res->num_neighbors > EM_MAX_NEIGHBORS) {
+        em_printfout("Scan result neighbors truncated to %d\n", EM_MAX_NEIGHBORS);
+    }
+
+    for (unsigned int i = 0; i < res->num_neighbors && i < EM_MAX_NEIGHBORS && n < max; i++) {
+        if (memcmp(res->neighbor[i].bssid, null_mac, sizeof(mac_address_t)) == 0) {
+            continue;
+        }
+        out[n++] = &res->neighbor[i];
+    }
+
+    return n;
+}
+
+static bus_error_t scanres_parse_path(char *event_name, bool is_table, scanres_path_t *sp)
+{
+    static const char *tables[] = { "ScanResult.", "OpClassScan.", "ChannelScan.", "NeighborBSS." };
+    const char *name = event_name;
+    char instance[MAX_INSTANCE_LEN] = { 0 };
+    bool is_num;
+
+    memset(sp, 0, sizeof(*sp));
+
+    if (is_table && *(name + (strlen(name) - 1)) != '.') {
+        return bus_error_invalid_operation;
+    }
+
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+
+    name += sizeof(DATAELEMS_NETWORK);
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    sp->dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
+    if (sp->dm == NULL) {
+        em_printfout("Device not found");
+        return bus_error_invalid_namespace;
+    }
+
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_radio_t *radio = dm_ctrl->get_dm_radio(sp->dm, instance, is_num);
+    if (radio == NULL) {
+        em_printfout("Radio not found");
+        return bus_error_invalid_namespace;
+    }
+    sp->ri = radio->get_radio_info();
+
+    for (unsigned int d = 1; d <= 4; d++) {
+        size_t len = strlen(tables[d - 1]);
+
+        if (strncmp(name, tables[d - 1], len) != 0) {
+            return bus_error_invalid_input;
+        }
+        if (is_table && name[len] == '\0') {
+            sp->level = d;
+            return bus_error_success;
+        }
+
+        name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+        sp->idx[d - 1] = static_cast<unsigned int> (atoi(instance));
+        if (sp->idx[d - 1] == 0) {
+            return bus_error_invalid_input;
+        }
+
+        if (d < 4 && strncmp(name, tables[d], strlen(tables[d])) == 0) {
+            continue;
+        }
+        if (is_table) {
+            return bus_error_invalid_input;
+        }
+        sp->level = d;
+        sp->param = name;
+        return bus_error_success;
+    }
+
+    return bus_error_invalid_input;
+}
+
+/* Resolve the first 'depth' instances of the path. v->opcs and v->num_opcs have to be filled in. */
+static bus_error_t scanres_resolve(const scanres_path_t *sp, unsigned int depth, scanres_view_t *v)
+{
+    v->num_chans = 0;
+    v->num_nbrs = 0;
+    v->sr = NULL;
+
+    if (depth < 2) {
+        return bus_error_success;
+    }
+    if (sp->idx[1] > v->num_opcs) {
+        return bus_error_invalid_namespace;
+    }
+    v->num_chans = scanres_get_channels(sp->dm, sp->ri, v->opcs[sp->idx[1] - 1], v->chans, SCANRES_MAX_CHANNELS);
+
+    if (depth < 3) {
+        return bus_error_success;
+    }
+    if (sp->idx[2] > v->num_chans) {
+        return bus_error_invalid_namespace;
+    }
+    v->sr = v->chans[sp->idx[2] - 1];
+    v->num_nbrs = scanres_get_neighbors(v->sr, v->nbrs, EM_MAX_NEIGHBORS);
+
+    if (depth < 4) {
+        return bus_error_success;
+    }
+    if (sp->idx[3] > v->num_nbrs) {
+        return bus_error_invalid_namespace;
+    }
+
+    return bus_error_success;
+}
+
+/* The tget functions below write their own table and also the tables below it, like bss_tget_params
+ * does for the STAs, so that one get on a table returns the whole subtree. 'root' is the path of the
+ * table, ending in '.'. */
+static void scanres_append_neighbors(const char *root, dm_scan_result_t *sr, bus_data_prop_t **property)
+{
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+    em_neighbor_t *nbrs[EM_MAX_NEIGHBORS];
+    unsigned int num_nbrs = scanres_get_neighbors(sr, nbrs, EM_MAX_NEIGHBORS);
+
+    for (unsigned int k = 0; k < num_nbrs; k++) {
+        mac_addr_str_t bssid_str;
+        dm_easy_mesh_t::macbytes_to_string(nbrs[k]->bssid, bssid_str);
+        dm_ctrl->property_append_tail(property, root, k + 1, "BSSID", static_cast<const char *> (bssid_str));
+        dm_ctrl->property_append_tail(property, root, k + 1, "SSID", static_cast<const char *> (nbrs[k]->ssid));
+        dm_ctrl->property_append_tail(property, root, k + 1, "SignalStrength", static_cast<uint32_t> (static_cast<unsigned char> (nbrs[k]->signal_strength)));
+        dm_ctrl->property_append_tail(property, root, k + 1, "ChannelBandwidth", scanres_bw_str(nbrs[k]->bandwidth));
+        dm_ctrl->property_append_tail(property, root, k + 1, "ChannelUtilization", static_cast<uint32_t> (nbrs[k]->channel_util));
+        dm_ctrl->property_append_tail(property, root, k + 1, "StationCount", static_cast<uint32_t> (nbrs[k]->sta_count));
+    }
+}
+
+static void scanres_append_channels(const char *root, dm_easy_mesh_t *dm, em_radio_info_t *ri, unsigned char op_class, bus_data_prop_t **property)
+{
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+    dm_scan_result_t *chans[SCANRES_MAX_CHANNELS];
+    em_neighbor_t *nbrs[EM_MAX_NEIGHBORS];
+    unsigned int num_chans = scanres_get_channels(dm, ri, op_class, chans, SCANRES_MAX_CHANNELS);
+    char path[512];
+
+    for (unsigned int j = 0; j < num_chans; j++) {
+        em_scan_result_t *res = chans[j]->get_scan_result();
+        unsigned int num_nbrs = scanres_get_neighbors(chans[j], nbrs, EM_MAX_NEIGHBORS);
+
+        dm_ctrl->property_append_tail(property, root, j + 1, "ScanStatus", static_cast<uint32_t> (res->scan_status));
+        dm_ctrl->property_append_tail(property, root, j + 1, "Channel", static_cast<uint32_t> (res->id.channel));
+        dm_ctrl->property_append_tail(property, root, j + 1, "TimeStamp", static_cast<const char *> (res->timestamp));
+        dm_ctrl->property_append_tail(property, root, j + 1, "Utilization", static_cast<uint32_t> (res->util));
+        dm_ctrl->property_append_tail(property, root, j + 1, "Noise", static_cast<uint32_t> (res->noise));
+        dm_ctrl->property_append_tail(property, root, j + 1, "NeighborBSSNumberOfEntries", static_cast<uint32_t> (num_nbrs));
+
+        snprintf(path, sizeof(path), "%s%u.NeighborBSS.", root, j + 1);
+        scanres_append_neighbors(path, chans[j], property);
+    }
+}
+
+static void scanres_append_opclasses(const char *root, dm_easy_mesh_t *dm, em_radio_info_t *ri, bus_data_prop_t **property)
+{
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+    unsigned char opcs[SCANRES_MAX_OPCLASSES];
+    dm_scan_result_t *chans[SCANRES_MAX_CHANNELS];
+    unsigned int num_opcs = scanres_get_opclasses(dm, ri, opcs, SCANRES_MAX_OPCLASSES);
+    char path[512];
+
+    for (unsigned int i = 0; i < num_opcs; i++) {
+        unsigned int num_chans = scanres_get_channels(dm, ri, opcs[i], chans, SCANRES_MAX_CHANNELS);
+
+        dm_ctrl->property_append_tail(property, root, i + 1, "OperatingClass", static_cast<uint32_t> (opcs[i]));
+        dm_ctrl->property_append_tail(property, root, i + 1, "ChannelScanNumberOfEntries", static_cast<uint32_t> (num_chans));
+
+        snprintf(path, sizeof(path), "%s%u.ChannelScan.", root, i + 1);
+        scanres_append_channels(path, dm, ri, opcs[i], property);
+    }
+}
+
+static void scanres_append_scanresult(const char *root, dm_easy_mesh_t *dm, em_radio_info_t *ri, bus_data_prop_t **property)
+{
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+    unsigned char opcs[SCANRES_MAX_OPCLASSES];
+    unsigned int num_opcs = scanres_get_opclasses(dm, ri, opcs, SCANRES_MAX_OPCLASSES);
+    char path[512];
+
+    if (num_opcs == 0) {
+        return;
+    }
+
+    dm_ctrl->property_append_tail(property, root, 1, "TimeStamp", scanres_get_timestamp(dm, ri));
+    dm_ctrl->property_append_tail(property, root, 1, "OpClassScanNumberOfEntries", static_cast<uint32_t> (num_opcs));
+
+    snprintf(path, sizeof(path), "%s1.OpClassScan.", root);
+    scanres_append_opclasses(path, dm, ri, property);
+}
+
+static bus_error_t scanres_tget_params(const char *root, scanres_path_t *sp, bus_data_prop_t **property)
+{
+    scanres_view_t v = {};
+    bus_error_t rc;
+
+    v.num_opcs = scanres_get_opclasses(sp->dm, sp->ri, v.opcs, SCANRES_MAX_OPCLASSES);
+    if (v.num_opcs == 0 || sp->idx[0] > 1) {
+        return bus_error_success;
+    }
+
+    /* a table path has one instance less than its level */
+    rc = scanres_resolve(sp, sp->level - 1, &v);
+    if (rc != bus_error_success) {
+        return rc;
+    }
+
+    switch (sp->level) {
+    case 1:
+        scanres_append_scanresult(root, sp->dm, sp->ri, property);
+        break;
+    case 2:
+        scanres_append_opclasses(root, sp->dm, sp->ri, property);
+        break;
+    case 3:
+        scanres_append_channels(root, sp->dm, sp->ri, v.opcs[sp->idx[1] - 1], property);
+        break;
+    case 4:
+        scanres_append_neighbors(root, v.sr, property);
+        break;
+    default:
+        return bus_error_invalid_input;
+    }
+
+    return bus_error_success;
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::scanres_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    (void) user_data;
+    scanres_path_t sp;
+    bus_data_prop_t *property = NULL;
+    bus_error_t rc;
+
+    if (!event_name || !p_data) {
+        return bus_error_invalid_input;
+    }
+
+    rc = scanres_parse_path(event_name, true, &sp);
+    if (rc != bus_error_success) {
+        return rc;
+    }
+
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+    rc = scanres_tget_params(event_name, &sp, &property);
+    if (rc == bus_error_success && property) {
+        dm_ctrl->raw_data_set(p_data, property);
+    }
+
+    return rc;
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::scanres_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    (void) user_data;
+    scanres_path_t sp;
+    scanres_view_t v = {};
+    bus_error_t rc;
+
+    if (!event_name || !p_data) {
+        return bus_error_invalid_input;
+    }
+
+    rc = scanres_parse_path(event_name, false, &sp);
+    if (rc != bus_error_success) {
+        return rc;
+    }
+
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+    const char *param = sp.param;
+
+    v.num_opcs = scanres_get_opclasses(sp.dm, sp.ri, v.opcs, SCANRES_MAX_OPCLASSES);
+    if (sp.idx[0] != 1 || v.num_opcs == 0) {
+        return bus_error_invalid_namespace;
+    }
+
+    rc = scanres_resolve(&sp, sp.level, &v);
+    if (rc != bus_error_success) {
+        return rc;
+    }
+
+    if (sp.level == 1) {
+        if (strcmp(param, "OpClassScanNumberOfEntries") == 0) {
+            return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (v.num_opcs));
+        } else if (strcmp(param, "TimeStamp") == 0) {
+            return dm_ctrl->raw_data_set(p_data, scanres_get_timestamp(sp.dm, sp.ri));
+        }
+        em_printfout("Invalid param: %s\n", param);
+        return bus_error_invalid_input;
+    }
+
+    if (sp.level == 2) {
+        if (strcmp(param, "OperatingClass") == 0) {
+            return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (v.opcs[sp.idx[1] - 1]));
+        } else if (strcmp(param, "ChannelScanNumberOfEntries") == 0) {
+            return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (v.num_chans));
+        }
+        em_printfout("Invalid param: %s\n", param);
+        return bus_error_invalid_input;
+    }
+
+    em_scan_result_t *res = v.sr->get_scan_result();
+
+    if (sp.level == 3) {
+        if (strcmp(param, "ScanStatus") == 0) {
+            return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (res->scan_status));
+        } else if (strcmp(param, "Channel") == 0) {
+            return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (res->id.channel));
+        } else if (strcmp(param, "TimeStamp") == 0) {
+            return dm_ctrl->raw_data_set(p_data, static_cast<const char *> (res->timestamp));
+        } else if (strcmp(param, "Utilization") == 0) {
+            return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (res->util));
+        } else if (strcmp(param, "Noise") == 0) {
+            return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (res->noise));
+        } else if (strcmp(param, "NeighborBSSNumberOfEntries") == 0) {
+            return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (v.num_nbrs));
+        }
+        em_printfout("Invalid param: %s\n", param);
+        return bus_error_invalid_input;
+    }
+
+    em_neighbor_t *nbr = v.nbrs[sp.idx[3] - 1];
+
+    if (strcmp(param, "BSSID") == 0) {
+        mac_addr_str_t bssid_str;
+        dm_easy_mesh_t::macbytes_to_string(nbr->bssid, bssid_str);
+        return dm_ctrl->raw_data_set(p_data, static_cast<const char *> (bssid_str));
+    } else if (strcmp(param, "SSID") == 0) {
+        return dm_ctrl->raw_data_set(p_data, static_cast<const char *> (nbr->ssid));
+    } else if (strcmp(param, "SignalStrength") == 0) {
+        return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (static_cast<unsigned char> (nbr->signal_strength)));
+    } else if (strcmp(param, "ChannelBandwidth") == 0) {
+        return dm_ctrl->raw_data_set(p_data, scanres_bw_str(nbr->bandwidth));
+    } else if (strcmp(param, "ChannelUtilization") == 0) {
+        return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (nbr->channel_util));
+    } else if (strcmp(param, "StationCount") == 0) {
+        return dm_ctrl->raw_data_set(p_data, static_cast<uint32_t> (nbr->sta_count));
+    }
+
+    em_printfout("Invalid param: %s\n", param);
+    return bus_error_invalid_input;
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::scanres_get(char *event_name, raw_data_t *p_data)
+{
+    return bus_get_cb_fwd(event_name, p_data, scanres_get_inner);
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::scanres_tget(char *event_name, raw_data_t *p_data)
+{
+    return bus_get_cb_fwd(event_name, p_data, scanres_tget_inner);
 }
 
 /* Build a comma-separated list string of the non-operable channels of a
@@ -7377,9 +9479,11 @@ dm_bss_t *dm_easy_mesh_ctrl_t::get_dm_bss(dm_easy_mesh_t *dm, em_radio_info_t *r
     for (unsigned int i = 0; i < dm->get_num_bss(); i++) {
         dm_bss_t *bss = dm->get_bss(i);
         em_bss_info_t *bi = bss->get_bss_info();
-        if (memcmp(ri->id.ruid, bi->ruid.mac, sizeof(mac_address_t)) == 0) {
-            ++bcnt;
+        if (memcmp(ri->id.ruid, bi->ruid.mac, sizeof(mac_address_t)) != 0 ||
+            memcmp(bi->bssid.mac, ZERO_MAC_ADDR, sizeof(ZERO_MAC_ADDR)) == 0) {
+            continue;
         }
+        ++bcnt;
         if (is_num) {
             if (bcnt == idx) {
                 return bss;
@@ -7472,12 +9576,17 @@ bus_error_t dm_easy_mesh_ctrl_t::bss_get_inner(char *event_name, raw_data_t *p_d
         bi = dm->get_bss_info(i);
         dm_easy_mesh_t::macbytes_to_string(bi->ruid.mac, bss_str);
         dm_easy_mesh_t::macbytes_to_string(ri->id.ruid, radio_str);
-        if(memcmp(ri->id.ruid, bi->ruid.mac, sizeof(mac_address_t)) == 0) {
+        if(memcmp(ri->id.ruid, bi->ruid.mac, sizeof(mac_address_t)) == 0 &&
+           memcmp(bi->bssid.mac, ZERO_MAC_ADDR, sizeof(ZERO_MAC_ADDR)) != 0) {
             count++;
             if(count == bss_instance) {
                 break;
             }
         }
+    }
+    if (bss_instance < 1 || count != bss_instance) {
+        em_printfout("BSS not found");
+        return bus_error_invalid_namespace;
     }
 
     if (strcmp(param, "BSSID") == 0) {
@@ -7531,10 +9640,10 @@ bus_error_t dm_easy_mesh_ctrl_t::bss_get_inner(char *event_name, raw_data_t *p_d
     } else if (strcmp(param, "TransmittedBSSID") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, bi->transmitted_bssid);
     } else if (strcmp(param, "FronthaulAKMsAllowed") == 0) {
-        dm_ctrl->fill_comma_sep(bi->fronthaul_akm, ARRAY_SIZE(bi->fronthaul_akm), val_str);
+        dm_ctrl->fill_bss_akms_allowed(dm, bi, false, val_str, sizeof(val_str));
         rc = dm_ctrl->raw_data_set(p_data, val_str);
     } else if (strcmp(param, "BackhaulAKMsAllowed") == 0) {
-        dm_ctrl->fill_comma_sep(bi->backhaul_akm, ARRAY_SIZE(bi->backhaul_akm), val_str);
+        dm_ctrl->fill_bss_akms_allowed(dm, bi, true, val_str, sizeof(val_str));
         rc = dm_ctrl->raw_data_set(p_data, val_str);
     } else if (strcmp(param, "QMDescriptor") == 0) {
         //rc = dm_ctrl->raw_data_set(p_data, bi->);
@@ -7620,6 +9729,7 @@ bus_error_t dm_easy_mesh_ctrl_t::bss_tget_params(dm_easy_mesh_t *dm, const char 
             continue;
         }
         em_bss_info_t *bi = bss->get_bss_info();
+        /* bss_get_inner(), sta_get_inner(), sta_tget_inner() and get_dm_bss() number the rows the same way. */
         if (memcmp(bi->bssid.mac, ZERO_MAC_ADDR, sizeof(ZERO_MAC_ADDR)) == 0 ||
             memcmp(ri->id.ruid, bi->ruid.mac, sizeof(bi->ruid.mac)) != 0) {
             continue;
@@ -7633,11 +9743,11 @@ bus_error_t dm_easy_mesh_ctrl_t::bss_tget_params(dm_easy_mesh_t *dm, const char 
         dm_ctrl->property_append_tail(property, root, idx, "BackhaulUse", (bi->id.haul_type == em_haul_type_backhaul));
         dm_ctrl->property_append_tail(property, root, idx, "FronthaulUse", (bi->id.haul_type == em_haul_type_fronthaul));
         memset(val_str, 0, sizeof(val_str));
-        dm_ctrl->fill_comma_sep(bi->fronthaul_akm, ARRAY_SIZE(bi->fronthaul_akm), val_str);
+        dm_ctrl->fill_bss_akms_allowed(dm, bi, false, val_str, sizeof(val_str));
         dm_ctrl->property_append_tail(property, root, idx, "FronthaulAKMsAllowed", val_str);
         dm_ctrl->property_append_tail(property, root, idx, "FronthaulSuiteSelector", 0U);
         memset(val_str, 0, sizeof(val_str));
-        dm_ctrl->fill_comma_sep(bi->backhaul_akm, ARRAY_SIZE(bi->backhaul_akm), val_str);
+        dm_ctrl->fill_bss_akms_allowed(dm, bi, true, val_str, sizeof(val_str));
         dm_ctrl->property_append_tail(property, root, idx, "BackhaulAKMsAllowed", val_str);
         dm_ctrl->property_append_tail(property, root, idx, "BackhaulSuiteSelector", 0U);
         dm_ctrl->property_append_tail(property, root, idx, "STANumberOfEntries", bi->numberofsta);
@@ -7732,12 +9842,17 @@ bus_error_t dm_easy_mesh_ctrl_t::sta_get_inner(char *event_name, raw_data_t *p_d
         bi = dm->get_bss_info(i);
         dm_easy_mesh_t::macbytes_to_string(bi->ruid.mac, bss_str);
         dm_easy_mesh_t::macbytes_to_string(ri->id.ruid, radio_str);
-        if(memcmp(ri->id.ruid, bi->ruid.mac, sizeof(mac_address_t)) == 0) {
+        if(memcmp(ri->id.ruid, bi->ruid.mac, sizeof(mac_address_t)) == 0 &&
+           memcmp(bi->bssid.mac, ZERO_MAC_ADDR, sizeof(ZERO_MAC_ADDR)) != 0) {
             count++;
             if(count == bss_instance) {
                 break;
             }
         }
+    }
+    if (bss_instance < 1 || count != bss_instance) {
+        em_printfout("BSS not found");
+        return bus_error_invalid_namespace;
     }
 
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
@@ -7876,12 +9991,17 @@ bus_error_t dm_easy_mesh_ctrl_t::sta_tget_inner(char *event_name, raw_data_t *p_
         bi = dm->get_bss_info(i);
         dm_easy_mesh_t::macbytes_to_string(bi->ruid.mac, bss_str);
         dm_easy_mesh_t::macbytes_to_string(ri->id.ruid, radio_str);
-        if(memcmp(ri->id.ruid, bi->ruid.mac, sizeof(mac_address_t)) == 0) {
+        if(memcmp(ri->id.ruid, bi->ruid.mac, sizeof(mac_address_t)) == 0 &&
+           memcmp(bi->bssid.mac, ZERO_MAC_ADDR, sizeof(ZERO_MAC_ADDR)) != 0) {
             count++;
             if(count == bss_instance) {
                 break;
             }
         }
+    }
+    if (bss_instance < 1 || count != bss_instance) {
+        em_printfout("BSS not found");
+        return bus_error_invalid_namespace;
     }
 
     rc = dm_ctrl->sta_tget_params(dm, root, bi, &property);
@@ -7960,33 +10080,184 @@ bus_error_t dm_easy_mesh_ctrl_t::sta_tget_params(dm_easy_mesh_t *dm, const char 
     return rc;
 }
 
-dm_ap_mld_t *dm_easy_mesh_ctrl_t::get_dm_ap_mld(dm_easy_mesh_t *dm, char *instance, bool is_num)
+bus_error_t dm_easy_mesh_ctrl_t::unassocsta_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
 {
-    dm_ap_mld_t *ap_mld = NULL;
+    (void) user_data;
+    const char *name = event_name;
+    const char *param;
+    char instance[MAX_INSTANCE_LEN] = { 0 };
+    bool is_num;
+    int sta_instance = 0;
+    em_unassoc_sta_metric_entry_t *entries[EM_MAX_UNASSOC_STA];
+    unsigned int count;
+    bus_error_t rc;
 
-    if (is_num) {
-        unsigned int idx = static_cast<unsigned int>(atoi(instance) - 1);
-        if (idx >= dm->get_num_ap_mld()) {
-            return NULL;
-        }
-        ap_mld = dm->get_ap_mld(idx);
-        return ap_mld;
+    if (!name || !p_data) {
+        return bus_error_invalid_input;
+    }
+    param = strrchr(name, '.');
+    if (param == NULL) {
+        return bus_error_invalid_input;
+    }
+    ++param;
+
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+
+    /* Extract device instance (numeric or alias) and find the dm object for
+     * that device instance */
+    name += sizeof(DATAELEMS_NETWORK);
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
+    if (dm == NULL) {
+        em_printfout("device not found");
+        return bus_error_invalid_namespace;
     }
 
-    for (unsigned int i = 0; i < dm->get_num_ap_mld(); i++) {
+    /* Radio instance is a number or the base64(RUID) alias */
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (is_num && ((atoi(instance) < 1) || (static_cast<unsigned int>(atoi(instance)) > dm->get_num_radios()))) {
+        em_printfout("radio not found");
+        return bus_error_invalid_namespace;
+    }
+    dm_radio_t *radio = dm_ctrl->get_dm_radio(dm, instance, is_num);
+    if (radio == NULL) {
+        em_printfout("radio not found");
+        return bus_error_invalid_namespace;
+    }
+    em_radio_info_t *ri = radio->get_radio_info();
+
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    sta_instance = is_num ? atoi(instance) : 0;
+    count = dm->get_unassoc_sta_metrics(ri->id.ruid, entries, EM_MAX_UNASSOC_STA);
+    if ((sta_instance < 1) || (static_cast<unsigned int>(sta_instance) > count)) {
+        em_printfout("unassociated STA not found");
+        return bus_error_invalid_namespace;
+    }
+    em_unassoc_sta_metric_entry_t *entry = entries[sta_instance - 1];
+
+    if (strcmp(param, "MACAddress") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, entry->sta_mac);
+    } else if (strcmp(param, "SignalStrength") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, static_cast<int32_t>(entry->rcpi));
+    } else if (strcmp(param, "OperatingClass") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, static_cast<unsigned int>(entry->op_class));
+    } else if (strcmp(param, "Channel") == 0) {
+        rc = dm_ctrl->raw_data_set(p_data, static_cast<unsigned int>(entry->channel));
+    } else {
+        em_printfout("Invalid param: %s", param);
+        rc = bus_error_invalid_input;
+    }
+    return rc;
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::unassocsta_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    (void) user_data;
+    const char *name = event_name;
+    const char *root = name;
+    char instance[MAX_INSTANCE_LEN] = { 0 };
+    bool is_num;
+    bus_data_prop_t *property = NULL;
+    bus_error_t rc;
+
+    if (!name || !p_data) {
+        return bus_error_invalid_input;
+    }
+    if (*(name + (strlen(name) - 1)) != '.') {
+        /* Only partial paths are valid */
+        return bus_error_invalid_operation;
+    }
+
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+
+    name += sizeof(DATAELEMS_NETWORK);
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
+    if (dm == NULL) {
+        em_printfout("device not found");
+        return bus_error_invalid_namespace;
+    }
+
+    /* Radio instance is a number or the base64(RUID) alias */
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (is_num && ((atoi(instance) < 1) || (static_cast<unsigned int>(atoi(instance)) > dm->get_num_radios()))) {
+        em_printfout("radio not found");
+        return bus_error_invalid_namespace;
+    }
+    dm_radio_t *radio = dm_ctrl->get_dm_radio(dm, instance, is_num);
+    if (radio == NULL) {
+        em_printfout("radio not found");
+        return bus_error_invalid_namespace;
+    }
+    em_radio_info_t *ri = radio->get_radio_info();
+
+    rc = dm_ctrl->unassocsta_tget_params(dm, root, ri, &property);
+    if (rc == bus_error_success && property) {
+        dm_ctrl->raw_data_set(p_data, property);
+    }
+    return rc;
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::unassocsta_tget_params(dm_easy_mesh_t *dm, const char *root, em_radio_info_t *ri, bus_data_prop_t **property)
+{
+    em_unassoc_sta_metric_entry_t *entries[EM_MAX_UNASSOC_STA];
+    unsigned int count;
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+
+    count = dm->get_unassoc_sta_metrics(ri->id.ruid, entries, EM_MAX_UNASSOC_STA);
+    for (unsigned int i = 0; i < count; i++) {
+        em_unassoc_sta_metric_entry_t *entry = entries[i];
+        unsigned int idx = i + 1;
+
+        dm_ctrl->property_append_tail(property, root, idx, "MACAddress", entry->sta_mac);
+        dm_ctrl->property_append_tail(property, root, idx, "SignalStrength", static_cast<int32_t>(entry->rcpi));
+        dm_ctrl->property_append_tail(property, root, idx, "OperatingClass", static_cast<unsigned int>(entry->op_class));
+        dm_ctrl->property_append_tail(property, root, idx, "Channel", static_cast<unsigned int>(entry->channel));
+    }
+    return bus_error_success;
+}
+
+dm_ap_mld_t *dm_easy_mesh_ctrl_t::get_dm_ap_mld(dm_easy_mesh_t *dm, char *instance, bool is_num)
+{
+    dm_ap_mld_t *ap_mld;
+    em_long_string_t key;
+    unsigned int haul_type, num_hauls = em_haul_type_max;
+
+    if ((dm == NULL) || (instance == NULL) || (instance[0] == '\0')) {
+        return NULL;
+    }
+
+    if (is_num) {
+        unsigned int idx = static_cast<unsigned int>(atoi(instance));
+        unsigned int cnt = 0;
+        for (haul_type = 0; haul_type < num_hauls; haul_type++) {
+            dm_easy_mesh_t::get_ap_mld_key(dm->get_agent_al_interface_mac(), static_cast<em_haul_type_t>(haul_type), key, sizeof(key));
+            ap_mld = (dm->m_ap_mld_map != NULL) ? static_cast<dm_ap_mld_t *> (hash_map_get(dm->m_ap_mld_map, key)) : NULL;
+            if (ap_mld == NULL) {
+                /* This haul type has no AP MLD entry; skip without consuming an instance number */
+                continue;
+            }
+            if (++cnt == idx) {
+                return ap_mld;
+            }
+        }
+        return NULL;
+    }
+
+    /* MAC-based alias lookup is unaffected by ordering — match is by content, not position */
+    for (ap_mld = dm->get_first_ap_mld(); ap_mld != NULL; ap_mld = dm->get_next_ap_mld(ap_mld)) {
         char mac_str[18];
-        ap_mld = dm->get_ap_mld(i);
-        if (ap_mld == NULL) {
+        em_ap_mld_info_t *ami = ap_mld->get_ap_mld_info();
+        if (!ami->mac_addr_valid) {
             continue;
         }
-        em_ap_mld_info_t *ami = ap_mld->get_ap_mld_info();
         dm_easy_mesh_t::macbytes_to_string(const_cast<unsigned char *> (ami->mac_addr), mac_str);
         if (strcmp(instance, mac_str) == 0) {
             return ap_mld;
         }
     }
 
-    return ap_mld;
+    return NULL;
 }
 
 bus_error_t dm_easy_mesh_ctrl_t::apmld_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
@@ -8086,14 +10357,21 @@ bus_error_t dm_easy_mesh_ctrl_t::apmld_tget_params(dm_easy_mesh_t *dm, const cha
 {
     char path[512];
     bus_error_t rc = bus_error_success;
+    em_long_string_t key;
     dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
 
-    for (unsigned int idx = 1; idx <= dm->get_num_ap_mld(); idx++) {
-        /* Get ap_mld dm object for numeric instance */
-        dm_ap_mld_t *ap_mld = dm->get_ap_mld(idx - 1);
+    /* Enumerate in the same canonical haul-type order as get_dm_ap_mld() so the
+     * instance numbers listed here match single-instance gets. Only entries that
+     * exist in the map consume an instance number. */
+    unsigned int idx = 0;
+    unsigned int haul_type, num_hauls = em_haul_type_max;
+    for (haul_type = 0; haul_type < num_hauls; haul_type++) {
+        dm_easy_mesh_t::get_ap_mld_key(dm->get_agent_al_interface_mac(), static_cast<em_haul_type_t>(haul_type), key, sizeof(key));
+        dm_ap_mld_t *ap_mld = (dm->m_ap_mld_map != NULL) ? static_cast<dm_ap_mld_t *> (hash_map_get(dm->m_ap_mld_map, key)) : NULL;
         if (ap_mld == NULL) {
             continue;
         }
+        idx++;
         /* Get info structure for ap_mld object */
         em_ap_mld_info_t *ami = ap_mld->get_ap_mld_info();
 
@@ -8171,6 +10449,136 @@ bus_error_t dm_easy_mesh_ctrl_t::apmldcfg_get_inner(char *event_name, raw_data_t
     }
 
     return rc;
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::apmldcfg_set_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    (void) user_data;
+    const char *name = event_name;
+    const char *param;
+    char instance[MAX_INSTANCE_LEN] = { 0 };
+    bool is_num;
+    bool value;
+    uint8_t mode_bit;
+    bool capability_ready;
+    bool mode_supported;
+    bool *field;
+    dm_easy_mesh_ctrl_t *dm_ctrl;
+    dm_easy_mesh_t *dm;
+    dm_ap_mld_t *ap_mld;
+    em_ap_mld_info_t *ami;
+
+    if (!name || !p_data) {
+        return bus_error_invalid_input;
+    }
+
+    if (p_data->data_type != bus_data_type_boolean) {
+        em_printfout("Invalid data type for %s", name);
+        return bus_error_invalid_input;
+    }
+    value = p_data->raw_data.b;
+
+    param = strrchr(name, '.');
+    if (param == NULL) {
+        return bus_error_invalid_input;
+    }
+    ++param;
+
+    dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+
+    /* Extract device instance (numeric or alias) and find the dm object for
+     * that device instance */
+    name += sizeof(DATAELEMS_NETWORK);
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
+    if (dm == NULL) {
+        em_printfout("Device not found");
+        return bus_error_invalid_namespace;
+    }
+
+    /* Extract ap_mld instance (numeric or alias), find the ap_mld dm object
+     * for that instance, and finally get info struct for ap_mld dm object */
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    ap_mld = dm_ctrl->get_dm_ap_mld(dm, instance, is_num);
+    if (ap_mld == NULL) {
+        em_printfout("APMLD not found");
+        return bus_error_invalid_namespace;
+    }
+    ami = ap_mld->get_ap_mld_info();
+    if (strcmp(param, "EMLMREnabled") == 0) mode_bit = EM_MLO_MODE_EMLMR;
+    else if (strcmp(param, "EMLSREnabled") == 0) mode_bit = EM_MLO_MODE_EMLSR;
+    else if (strcmp(param, "STREnabled") == 0) mode_bit = EM_MLO_MODE_STR;
+    else if (strcmp(param, "NSTREnabled") == 0) mode_bit = EM_MLO_MODE_NSTR;
+    else mode_bit = 0;
+    if (mode_bit == 0) {
+        em_printfout("Invalid param: %s", param);
+        return bus_error_destination_not_found;
+    }
+
+    capability_ready = false;
+    mode_supported = true;
+    if ((ami == NULL) || (ami->num_affiliated_ap == 0)) {
+        mode_supported = false;
+    } else {
+        bool all_capabilities_found = true;
+        bool mode_supported_by_radio;
+        em_radio_cap_info_t *capability;
+        em_radio_cap_info_t *candidate;
+        const em_wifi7_mlo_cap_support_tlv_t *mlo_cap;
+
+        for (unsigned int i = 0; i < ami->num_affiliated_ap; i++) {
+            capability = NULL;
+            for (unsigned int radio = 0; radio < dm->get_num_radios(); radio++) {
+                candidate = dm->get_radio_cap_info(radio);
+                if ((candidate != NULL) &&
+                    (memcmp(candidate->ruid.mac, ami->affiliated_ap[i].ruid.mac,
+                        sizeof(mac_address_t)) == 0)) {
+                    capability = candidate;
+                    break;
+                }
+            }
+
+            if (capability == NULL) {
+                all_capabilities_found = false;
+                mode_supported = false;
+                continue;
+            }
+            capability_ready = true;
+
+            mlo_cap = &capability->wifi7_cap.mlo_cap_support;
+            if (mode_bit == EM_MLO_MODE_STR) mode_supported_by_radio = mlo_cap->ap_str_support;
+            else if (mode_bit == EM_MLO_MODE_NSTR) mode_supported_by_radio = mlo_cap->ap_nstr_support;
+            else if (mode_bit == EM_MLO_MODE_EMLSR) mode_supported_by_radio = mlo_cap->ap_emlsr_support;
+            else mode_supported_by_radio = mlo_cap->ap_emlmr_support;
+            mode_supported = mode_supported && mode_supported_by_radio;
+        }
+
+        mode_supported = capability_ready && all_capabilities_found && mode_supported;
+    }
+    if (value && !capability_ready) {
+        em_printfout("AP-MLD %s rejected: device capabilities are not available", param);
+        return bus_error_invalid_operation;
+    }
+    if (value && !mode_supported) {
+        em_printfout("AP-MLD %s rejected: mode is not supported by all affiliated radios", param);
+        return bus_error_invalid_input;
+    }
+
+    field = NULL;
+    if (mode_bit == EM_MLO_MODE_EMLMR) field = &ami->emlmr;
+    else if (mode_bit == EM_MLO_MODE_EMLSR) field = &ami->emlsr;
+    else if (mode_bit == EM_MLO_MODE_STR) field = &ami->str;
+    else if (mode_bit == EM_MLO_MODE_NSTR) field = &ami->nstr;
+
+    if (*field == value) {
+        em_printfout("AP-MLD ssid=\"%s\" %s already=%s", ami->ssid, param, value ? "true" : "false");
+        return bus_error_success;
+    }
+    *field = value;
+
+    em_printfout("Set AP-MLD ssid=\"%s\" %s=%s", ami->ssid, param, value ? "true" : "false");
+
+    return bus_error_success;
 }
 
 bus_error_t dm_easy_mesh_ctrl_t::affap_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
@@ -9035,6 +11443,44 @@ bus_error_t dm_easy_mesh_ctrl_t::bus_get_cb_fwd(char *event_name, raw_data_t *p_
     return err;
 }
 
+bus_error_t dm_easy_mesh_ctrl_t::bus_set_cb_fwd(char *event_name, raw_data_t *p_data, bus_set_handler_t cb)
+{
+    uint32_t s_id;
+    bus_error_t err = bus_error_success;
+    em_event_t *req;
+    bus_resp_get_t *resp = NULL;
+    uintptr_t buf;
+    ssize_t len;
+
+    do {
+        req = static_cast<em_event_t *>(malloc(sizeof(em_event_t)));
+        if (!req) {
+            err = bus_error_out_of_resources;
+            break;
+        }
+        s_id = get_next_nb_evt_id();
+        req->type = em_event_type_nb;
+        req->u.nevt.id = s_id;
+        req->u.nevt.type = NB_REQTYPE_SET;
+        req->u.nevt.u.get.name = event_name;
+        req->u.nevt.u.get.property = p_data;
+        req->u.nevt.cb = reinterpret_cast<void*>(cb);
+
+        em_ctrl_t::get_em_ctrl_instance()->push_to_queue(req);
+
+        len = read(get_nb_pipe_rd(), &buf, sizeof(buf));
+        assert(len == sizeof(buf));
+        resp = reinterpret_cast<bus_resp_get_t*>(buf);
+        assert(resp->id == s_id);
+        err = resp->rc;
+
+        em_printfout("  push to queue success");
+    } while (0);
+
+    free(resp);
+    return err;
+}
+
 void dm_easy_mesh_ctrl_t::update_network_topology()
 {
     dm_easy_mesh_t *dm;
@@ -9087,17 +11533,25 @@ void dm_easy_mesh_ctrl_t::init_network_topology()
     em_printfout("Root topology dev_mac:%s, num_bss:%d", dev_mac_str, dm->get_num_bss());
 }
 
-int dm_easy_mesh_ctrl_t::init(const char *data_model_path, em_mgr_t *mgr)
+int dm_easy_mesh_ctrl_t::init(const char *data_model_path, em_mgr_t *mgr, db_client_type_t db_type)
 {
     int rc;
 
-    m_data_model_list.init(mgr);
-    init_tables();
+    m_data_model_list.init(mgr, get_dev_interface());
 
-    if (m_db_client.init(data_model_path) != 0) {
-        printf("%s:%d db init failed\n", __func__, __LINE__);
+    m_db_client_type = db_type;
+    m_db_client = db_client_t::create(db_type);
+    if (m_db_client == nullptr) {
+        em_printfout("%s:%d unknown db client type: %d\n", __func__, __LINE__, static_cast<int>(db_type));
         return -1;
     }
+
+    if (m_db_client->init(data_model_path) != 0) {
+        em_printfout("%s:%d db init failed\n", __func__, __LINE__);
+        return -1;
+    }
+
+    init_tables();
 
     int pipefd[2];
     int rcp;
@@ -9111,26 +11565,109 @@ int dm_easy_mesh_ctrl_t::init(const char *data_model_path, em_mgr_t *mgr)
     tr_181_t::init(this);
     rc = load_tables();
 
-    //Database is empty and need to fill it, then load tables with data again
-    if (rc == -1) {
-       //Assuming this will not fail, and there is known setup script to fill data
-       printf("%s:%d: data base empty ... fill it from /usr/ccsp/EasyMesh/setup_mysql_db_post.sh\n", __func__, __LINE__);
-       std::system("/usr/ccsp/EasyMesh/setup_mysql_db_post.sh");
-
-       //Load tables and update rc to check it for non-empty database
-       rc = load_tables();
+    if (rc == -1 && m_db_client_type == db_client_type_local) {
+        static const char *sqlite_setup_script = "/usr/ccsp/EasyMesh/setup_sqlite_db_post.sh";
+        if (access(sqlite_setup_script, X_OK) == 0) {
+            printf("%s:%d: database is empty; initializing it with %s\n",
+                   __func__, __LINE__, sqlite_setup_script);
+            std::string setup_command = std::string(sqlite_setup_script) +
+                " >> /tmp/setup_sqlite_db_post.log 2>&1";
+            if (std::system(setup_command.c_str()) == 0) {
+                rc = load_tables();
+            } else {
+                printf("%s:%d: SQLite database initialization failed\n", __func__, __LINE__);
+            }
+        }
+        if (rc == -1) {
+            em_printfout("%s:%d: local database is unconfigured; waiting for Reset\n", __func__, __LINE__);
+            return 0;
+        }
+    } else if (rc == -1 && !m_db_client->is_persistent()) {
+       //No-DB (and future cloud) backends: empty tables at startup are normal.
+       em_printfout("%s:%d: starting with an empty in-memory data model (db type: %d)\n",
+           __func__, __LINE__, static_cast<int>(m_db_client_type));
+       rc = 0;
     }
 
     if (rc != 0) {
-        printf("%s:%d: Load operation failed, err: %s\n", __func__, __LINE__, em_cmd_t::get_orch_op_str(static_cast<dm_orch_type_t> (rc)));
+        em_printfout("%s:%d: Load operation failed, err: %s\n", __func__, __LINE__, em_cmd_t::get_orch_op_str(static_cast<dm_orch_type_t> (rc)));
+        return -1;
+    }
+
+    // For no-DB (and future cloud) backends: synthesize the controller's
+    // network entry from the AL-SAP MAC so data_model_init can find it.
+    if (get_network(GLOBAL_NET_ID) == NULL && bootstrap_controller_network() != 0) {
         return -1;
     }
 
     return 0;
 }
 
+int dm_easy_mesh_ctrl_t::bootstrap_controller_network()
+{
+    em_network_info_t info;
+    mac_address_t null_mac;
+    char date_time[EM_DATE_TIME_BUFF_SZ];
+
+    memset(null_mac, 0, sizeof(mac_address_t));
+    if (memcmp(get_dev_interface_mac(), null_mac, sizeof(mac_address_t)) == 0) {
+        em_printfout("%s:%d: no AL MAC available to bootstrap network %s", __func__, __LINE__, GLOBAL_NET_ID);
+        return -1;
+    }
+
+    memset(&info, 0, sizeof(em_network_info_t));
+    snprintf(info.id, sizeof(info.id), "%s", GLOBAL_NET_ID);
+    util::get_date_time_rfc3399(date_time, EM_DATE_TIME_BUFF_SZ);
+    snprintf(info.timestamp, sizeof(info.timestamp), "%s", date_time);
+    info.media = em_media_type_ieee8023ab;
+
+    memcpy(info.ctrl_id.mac, get_dev_interface_mac(), sizeof(mac_address_t));
+    info.ctrl_id.media = info.media;
+    dm_easy_mesh_t::name_from_mac_address(&info.ctrl_id.mac, info.ctrl_id.name);
+
+    memcpy(info.colocated_agent_id.mac, info.ctrl_id.mac, sizeof(mac_address_t));
+    info.colocated_agent_id.media = info.media;
+    dm_easy_mesh_t::name_from_mac_address(&info.colocated_agent_id.mac, info.colocated_agent_id.name);
+
+    dm_network_list_t::update_list(dm_network_t(&info), dm_orch_type_db_insert);
+    // create_data_model() not needed here: update_list() -> put_network() already creates it.
+    set_initialized();
+
+    // db-type=none has no persisted NetworkSSIDList, so without this the
+    // controller only configures agents after a manual CLI Reset.
+    if (m_db_client_type == db_client_type_none) {
+        config_network_ssid_from_reset_file();
+    }
+
+    return 0;
+}
+
+void dm_easy_mesh_ctrl_t::config_network_ssid_from_reset_file()
+{
+    dm_easy_mesh_t dm;
+    unsigned char buff[EM_IO_BUFF_SZ];
+    em_subdoc_info_t *subdoc = reinterpret_cast<em_subdoc_info_t *>(buff);
+
+    if (em_cmd_exec_t::load_params_file("/nvram/Reset.json", subdoc->buff) < 0) {
+        em_printfout("%s:%d: /nvram/Reset.json not found, skipping NetworkSSIDList auto-seed", __func__, __LINE__);
+        return;
+    }
+
+    dm.init();
+    dm.decode_config(subdoc, "Reset");
+
+    // Only the SSID list flag is set here; the Network entry from the file
+    // (placeholder ControllerID) is deliberately never applied.
+    dm.set_db_cfg_param(db_cfg_type_network_ssid_list_update, "");
+    set_config(&dm);
+
+    em_printfout("%s:%d: auto-seeded NetworkSSIDList from /nvram/Reset.json for db-type=none", __func__, __LINE__);
+}
+
 dm_easy_mesh_ctrl_t::dm_easy_mesh_ctrl_t()
 {
+    m_db_client = nullptr;
+    m_db_client_type = db_client_type_local;
     m_initialized = false;
     m_network_initialized = false;
     m_nb_pipe_rd = 0;
@@ -9146,5 +11683,9 @@ dm_easy_mesh_ctrl_t::~dm_easy_mesh_ctrl_t()
     }
     if (m_nb_pipe_wr != 0) {
         close(m_nb_pipe_wr);
+    }
+    if (m_db_client != nullptr) {
+        delete m_db_client;
+        m_db_client = nullptr;
     }
 }

@@ -25,7 +25,9 @@
 class em_mgr_t;
 class em_metrics_t {
 
-    
+    uint64_t m_cpu_idle_prev  = 0;
+    uint64_t m_cpu_total_prev = 1;
+
 	/**!
 	 * @brief Retrieves the data model instance.
 	 *
@@ -236,6 +238,9 @@ class em_metrics_t {
 	 *
 	 * @param[in] buff Pointer to the buffer containing the TLV data.
 	 * @param[in] len Length of the data in the buffer.
+	 * @param[out] first_client_type_seen Optional; set to true when this TLV provides
+	 *             a client's type for the first time. The caller publishes the topology
+	 *             once after processing the whole response.
 	 *
 	 * @returns int Status code indicating success or failure.
 	 * @retval 0 on success.
@@ -243,7 +248,8 @@ class em_metrics_t {
 	 *
 	 * @note Ensure that the buffer is properly allocated and contains valid TLV data.
 	 */
-	int handle_assoc_sta_vendor_link_metrics_tlv(unsigned char *buff, unsigned int len);
+	int handle_assoc_sta_vendor_link_metrics_tlv(unsigned char *buff, unsigned int len,
+		bool *first_client_type_seen = NULL);
     
 	/**!
 	 * @brief Handles the beacon metrics query.
@@ -277,13 +283,17 @@ class em_metrics_t {
 	 */
 	int handle_beacon_metrics_response(unsigned char *buff, unsigned int len);
 
+
+	int handle_device_metrics_vendor_tlv(unsigned char *buf, unsigned int len);
+
+
   	/**!
 	 * @brief Handles the associated station traffic statistics.
 	 *
 	 * This function processes the traffic statistics for a given associated station.
 	 *
 	 * @param[in] buff Pointer to the buffer containing traffic data.
-	 * @param[in] bssid The BSSID of the associated station.
+	 * @param[in] bssid BSSID of the last AP Metrics TLV read, tried first.
 	 *
 	 * @returns int Status code indicating success or failure.
 	 *
@@ -298,6 +308,8 @@ class em_metrics_t {
 	 *
 	 * @param[in] buff Pointer to the buffer containing the response data.
 	 * @param[in] len Length of the data in the buffer.
+	 * @param[in] peer_profile Profile of the peer that sent the response; em_profile_type_reserved
+	 * (unknown) is validated as em_profile_type_1.
 	 *
 	 * @returns int Status code indicating success or failure of the operation.
 	 * @retval 0 on success.
@@ -305,7 +317,7 @@ class em_metrics_t {
 	 *
 	 * @note Ensure that the buffer is properly allocated and the length is correctly specified.
 	 */
-	int handle_ap_metrics_response(unsigned char *buff, unsigned int len);
+	virtual int handle_ap_metrics_response(unsigned char *buff, unsigned int len, em_profile_type_t peer_profile);
 	int handle_vendor_msg(unsigned char *buff, unsigned int len);
 
   	/**!
@@ -454,9 +466,11 @@ class em_metrics_t {
 	 * @retval 0 on success
 	 * @retval -1 on failure
 	 *
+	 * @param[in] cmd The AP metrics report to send.
+	 *
 	 * @note Ensure that the network connection is established before calling this function.
 	 */
-	int send_ap_metrics_response();
+	int send_ap_metrics_response(em_cmd_t *cmd);
 
 	int send_link_quality_report();
 
@@ -482,12 +496,13 @@ class em_metrics_t {
 	 *
 	 * @param[out] buff Pointer to the buffer where the TLV will be stored.
 	 * @param[in] buff Reference to dm_bss_t object whose data gets packed for the message.
+	 * @param[in] params Parameters of the AP metrics report.
 	 *
 	 * @returns short The length of the created TLV.
 	 *
 	 * @note Ensure the buffer is large enough to hold the TLV.
 	 */
-	short create_ap_metrics_tlv(unsigned char *buff, dm_bss_t &dm_bss);
+	short create_ap_metrics_tlv(unsigned char *buff, dm_bss_t &dm_bss, em_cmd_ap_metrics_rprt_params_t *params);
     
 	/**!
 	 * @brief Creates an AP extension metrics TLV.
@@ -496,6 +511,7 @@ class em_metrics_t {
 	 *
 	 * @param[out] buff Pointer to the buffer where the TLV will be stored.
 	 * @param[in] buff Reference to dm_bss_t object whose data gets packed for the message.
+	 * @param[in] params Parameters of the AP metrics report.
 	 *
 	 * @returns A short integer indicating the success or failure of the operation.
 	 * @retval 0 on success.
@@ -503,7 +519,7 @@ class em_metrics_t {
 	 *
 	 * @note Ensure the buffer is allocated with sufficient space before calling this function.
 	 */
-	short create_ap_ext_metrics_tlv(unsigned char *buff, dm_bss_t &dm_bss);
+	short create_ap_ext_metrics_tlv(unsigned char *buff, dm_bss_t &dm_bss, em_cmd_ap_metrics_rprt_params_t *params);
     
 	/**!
 	 * @brief Creates a radio metrics TLV.
@@ -511,12 +527,14 @@ class em_metrics_t {
 	 * This function generates a radio metrics TLV (Type-Length-Value) and stores it in the provided buffer.
 	 *
 	 * @param[out] buff Pointer to the buffer where the TLV will be stored.
+	 * @param[in] index Index of the radio in the report parameters.
+	 * @param[in] params Parameters of the AP metrics report.
 	 *
 	 * @returns short The size of the TLV created.
 	 *
 	 * @note Ensure that the buffer is large enough to hold the TLV.
 	 */
-	short create_radio_metrics_tlv(unsigned char *buff, int index);
+	short create_radio_metrics_tlv(unsigned char *buff, int index, em_cmd_ap_metrics_rprt_params_t *params);
 
 	/**!
 	 * @brief Creates an association report TLV for a WiFi 6 station.
@@ -536,7 +554,7 @@ class em_metrics_t {
 	 */
 	short create_assoc_wifi6_sta_sta_report_tlv(unsigned char *buff, const dm_sta_t *const sta);
 
-	short create_link_stats_alarm_tlv(unsigned char *buff);
+	int create_link_stats_alarm_tlv(unsigned char *buff);
 
         /*
          * @brief Tracks whether an Unassociated STA Link Metrics Query
@@ -579,17 +597,6 @@ class em_metrics_t {
         * @return 0 on success.
         */
         int handle_unassoc_sta_link_metrics_rsp(unsigned char *buff, unsigned int len);
-
-       /*
-        * @brief Parses and processes an Unassociated STA
-        *        Link Metrics TLV.
-        *
-        * @param buff TLV payload buffer.
-	* @param tlv_len TLV length
-        *
-        * @return 0 on success.
-        */
-        int handle_unassoc_sta_link_metrics_tlv(unsigned char *buff, unsigned int tlv_len);
 
        /* 
         * @brief Sends an Unassociated STA Link Metrics Query
@@ -680,7 +687,70 @@ class em_metrics_t {
         */
         void clear_unassoc_sta_query_msg_id() { m_unassoc_sta_query_msg_id = 0; }	
 
+	/**!
+	 * @brief Retrieves the system uptime using a monotonic clock.
+	 *
+	 * @param[out] ts Reference to a timespec structure to store the uptime.
+	 *
+	 * @returns true on success, false on failure.
+	 */
+	bool devicemetrics_get_uptime(struct timespec &ts);
+
+	/**!
+	 * @brief Retrieves the CPU temperature from the thermal sysfs interface.
+	 *
+	 * @param[out] cpu_temp Reference to store the CPU temperature in degrees Celsius.
+	 *
+	 * @returns true on success, false if the thermal zone file cannot be read.
+	 *
+	 * @note Not all platforms expose CPU temperature via sysfs. Returns 0 on unsupported platforms.
+	 */
+	bool devicemetrics_get_cpu_temp(uint8_t &cpu_temp);
+
+	/**!
+	 * @brief Retrieves the current CPU load percentage.
+	 *
+	 * Calculates CPU load as the delta between two consecutive reads of /proc/stat.
+	 *
+	 * @param[out] cpu_load Reference to store the CPU load as a percentage (0-100).
+	 *
+	 * @returns true on success, false if /proc/stat cannot be read or parsed.
+	 */
+	bool devicemetrics_get_cpu_load(uint8_t &cpu_load);
+
+	/**!
+	 * @brief Retrieves memory usage information from /proc/meminfo.
+	 *
+	 * @param[out] memtotal Reference to store total memory in kB.
+	 * @param[out] memfree  Reference to store free memory in kB.
+	 * @param[out] memcached Reference to store cached memory (Cached + Buffers) in kB.
+	 *
+	 * @returns true on success, false if /proc/meminfo cannot be read or required fields are missing.
+	 */
+	bool devicemetrics_get_meminfo(int32_t &memtotal, int32_t &memfree, int32_t &memcached);
+
+	/**!
+	 * @brief Creates a vendor-specific device metrics TLV.
+	 *
+	 * Populates a vendor TLV with device metrics including uptime, CPU load, CPU temperature,
+	 * memory usage, and per-radio information.
+	 *
+	 * @param[out] buff Pointer to the buffer where the TLV will be stored.
+	 * @param[in] params Parameters of the AP metrics report.
+	 *
+	 * @returns short The size of the TLV created, or 0 on failure.
+	 *
+	 * @note Ensure that the buffer is large enough to hold the TLV.
+	 */
+	short create_vendor_device_metrics_tlv(unsigned char *buff, em_cmd_ap_metrics_rprt_params_t *params);
+
 public:
+
+	/**!
+	 * @brief Forgets the outstanding Unassociated STA Link Metrics Query, so that the
+	 * next command sends a new one.
+	 */
+	void reset_unassoc_query_tx() { m_unassoc_query_sent = false; m_unassoc_sta_query_msg_id = 0; }
 
 	/**!
 	 * @brief Creates an associated station traffic statistics TLV.
@@ -697,7 +767,20 @@ public:
 	 */
 	virtual short create_assoc_sta_traffic_stats_tlv(unsigned char *buff, const dm_sta_t *const sta);
 
+	short send_single_beacon_metrics_query_msg();
+
 	short send_beacon_metrics_query(mac_address_t sta_mac, bssid_t bssid);
+
+	/**!
+	 * @brief Parses and processes an Unassociated STA
+	 *        Link Metrics TLV.
+	 *
+	 * @param buff TLV payload buffer.
+	 * @param tlv_len TLV length
+	 *
+	 * @return 0 on success.
+	 */
+	int handle_unassoc_sta_link_metrics_tlv(unsigned char *buff, unsigned int tlv_len);
 
 	/**!
 	 * @brief Retrieves the manager instance.
@@ -739,7 +822,13 @@ public:
 	 * @note This function does not take any parameters and does not return any value.
 	 */
 	void process_agent_state();
-	void process_agent_state(em_cmd_event_type_t type);
+	/**!
+	 * @brief Processes an agent event that is not the current command.
+	 *
+	 * @param[in] type Event type.
+	 * @param[in] cmd Command of the event.
+	 */
+	void process_agent_state(em_cmd_event_type_t type, em_cmd_t *cmd);
 
     
 	/**!

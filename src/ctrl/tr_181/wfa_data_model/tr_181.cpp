@@ -121,9 +121,18 @@ int tr_181_t::wfa_set_bus_callbackfunc_pointers(const char *full_namespace, bus_
         ELEMENT(DE_DEVICE_TIDLMAP,                CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_ASSOCSTAREP,            CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_BHMEDIATYPE,            CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_BOOTID,                 CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_CLIENTID,               CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_CLIENTSECRET,           CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_RADIONOE,               CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_CACSTATNOE,             CALLBACK_GETTER(device_get)),
         ELEMENT(DE_DEVICE_BHDOWNNOE,              CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_XAIRTIES_UPTIME,         CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_XAIRTIES_TOTAL,          CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_XAIRTIES_FREE,           CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_XAIRTIES_CACHED,         CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_XAIRTIES_CPUUSAGE,       CALLBACK_GETTER(device_get)),
+        ELEMENT(DE_DEVICE_XAIRTIES_CPUTEMPERATURE, CALLBACK_GETTER(device_get)),
         ELEMENT(DE_RADIO_TABLE,            CALLBACK_GETTER(radio_tget)),
         ELEMENT(DE_RADIO_ID,               CALLBACK_GETTER(radio_get)),
         ELEMENT(DE_RADIO_ENABLED,          CALLBACK_GETTER(radio_get)),
@@ -134,8 +143,10 @@ int tr_181_t::wfa_set_bus_callbackfunc_pointers(const char *full_namespace, bus_
         ELEMENT(DE_RADIO_RECEIVEOTHER,     CALLBACK_GETTER(radio_get)),
         ELEMENT(DE_RADIO_CHIPVENDOR,       CALLBACK_GETTER(radio_get)),
         ELEMENT(DE_RADIO_CURROPNOE,        CALLBACK_GETTER(radio_get)),
+        ELEMENT(DE_RADIO_NOUNASSCSTA,      CALLBACK_GETTER(radio_get)),
         ELEMENT(DE_RADIO_BSSNOE,           CALLBACK_GETTER(radio_get)),
-        ELEMENT(DE_RADIO_XAIRTIES_OPERSTANDARDS, CALLBACK_GETTER(rcaps_get)),
+        ELEMENT(DE_RADIO_XAIRTIES_OPERSTANDARDS,  CALLBACK_GETTER(rcaps_get)),
+        ELEMENT(DE_RADIO_XAIRTIES_TEMP,           CALLBACK_GETTER(radio_get)),
         ELEMENT(DE_RCAPS_HTCAPS,           CALLBACK_GETTER(rcaps_get)),
         ELEMENT(DE_RCAPS_VHTCAPS,          CALLBACK_GETTER(rcaps_get)),
         ELEMENT(DE_RCAPS_CAPOPNOE,         CALLBACK_GETTER(rcaps_get)),
@@ -179,6 +190,26 @@ int tr_181_t::wfa_set_bus_callbackfunc_pointers(const char *full_namespace, bus_
         ELEMENT(DE_CUROP_CLASS,            CALLBACK_GETTER(curops_get)),
         ELEMENT(DE_CUROP_CHANNEL,          CALLBACK_GETTER(curops_get)),
         ELEMENT(DE_CUROP_TXPOWER,          CALLBACK_GETTER(curops_get)),
+        ELEMENT(DE_SCANRES_TABLE        , CALLBACK_GETTER(scanres_tget)),
+        ELEMENT(DE_SCANRES_TIMESTAMP    , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_SCANRES_OPCLSNOE     , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_OPCLS_TABLE          , CALLBACK_GETTER(scanres_tget)),
+        ELEMENT(DE_OPCLS_CLASS          , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_OPCLS_CHSCANNOE      , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_CHSCAN_TABLE         , CALLBACK_GETTER(scanres_tget)),
+        ELEMENT(DE_CHSCAN_STATUS        , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_CHSCAN_CHANNEL       , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_CHSCAN_TIMESTAMP     , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_CHSCAN_UTIL          , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_CHSCAN_NOISE         , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_CHSCAN_NBRNOE        , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_NBR_TABLE            , CALLBACK_GETTER(scanres_tget)),
+        ELEMENT(DE_NBR_BSSID            , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_NBR_SSID             , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_NBR_BW               , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_NBR_STACNT           , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_NBR_SIGSTR           , CALLBACK_GETTER(scanres_get)),
+        ELEMENT(DE_NBR_CHUTIL           , CALLBACK_GETTER(scanres_get)),
         ELEMENT(DE_BSS_TABLE,              CALLBACK_GETTER(bss_tget)),
         ELEMENT(DE_BSS_BSSID,              CALLBACK_GETTER(bss_get)),
         ELEMENT(DE_BSS_SSID,               CALLBACK_GETTER(bss_get)),
@@ -262,14 +293,19 @@ int tr_181_t::wfa_set_bus_callbackfunc_pointers(const char *full_namespace, bus_
         ELEMENT(DE_STAWF6CAPS_TWTRSP,      CALLBACK_GETTER(sta_get)),
         ELEMENT(DE_STAWF6CAPS_SPATRE,      CALLBACK_GETTER(sta_get)),
         ELEMENT(DE_STAWF6CAPS_ACU,         CALLBACK_GETTER(sta_get)),
+        ELEMENT(DE_UNASSOCSTA_TABLE,       CALLBACK_GETTER(unassocsta_tget)),
+        ELEMENT(DE_UNASSOCSTA_MACADDR,     CALLBACK_GETTER(unassocsta_get)),
+        ELEMENT(DE_UNASSOCSTA_SGNLSTR,     CALLBACK_GETTER(unassocsta_get)),
+        ELEMENT(DE_UNASSOCSTA_OPCLASS,     CALLBACK_GETTER(unassocsta_get)),
+        ELEMENT(DE_UNASSOCSTA_CHANNEL,     CALLBACK_GETTER(unassocsta_get)),
         ELEMENT(DE_APMLD_TABLE,            CALLBACK_GETTER(apmld_tget)),
         ELEMENT(DE_APMLD_MACADDRESS,       CALLBACK_GETTER(apmld_get)),
         ELEMENT(DE_APMLD_AFFAPNOE,         CALLBACK_GETTER(apmld_get)),
         ELEMENT(DE_APMLD_STAMLDNOE,        CALLBACK_GETTER(apmld_get)),
-        ELEMENT(DE_APMLDCFG_EMLMR,         CALLBACK_GETTER(apmldcfg_get)),
-        ELEMENT(DE_APMLDCFG_EMLSR,         CALLBACK_GETTER(apmldcfg_get)),
-        ELEMENT(DE_APMLDCFG_STR,           CALLBACK_GETTER(apmldcfg_get)),
-        ELEMENT(DE_APMLDCFG_NSTR,          CALLBACK_GETTER(apmldcfg_get)),
+        ELEMENT(DE_APMLDCFG_EMLMR,         CB(.get_handler = apmldcfg_get, .set_handler = apmldcfg_set, NULL, NULL, NULL, NULL)),
+        ELEMENT(DE_APMLDCFG_EMLSR,         CB(.get_handler = apmldcfg_get, .set_handler = apmldcfg_set, NULL, NULL, NULL, NULL)),
+        ELEMENT(DE_APMLDCFG_STR,           CB(.get_handler = apmldcfg_get, .set_handler = apmldcfg_set, NULL, NULL, NULL, NULL)),
+        ELEMENT(DE_APMLDCFG_NSTR,          CB(.get_handler = apmldcfg_get, .set_handler = apmldcfg_set, NULL, NULL, NULL, NULL)),
         ELEMENT(DE_AFFAP_TABLE,            CALLBACK_GETTER(affap_tget)),
         ELEMENT(DE_AFFAP_BSSID,            CALLBACK_GETTER(affap_get)),
         ELEMENT(DE_AFFAP_LINKID,           CALLBACK_GETTER(affap_get)),
@@ -726,6 +762,28 @@ bus_error_t tr_181_t::curops_tget(char *event_name, raw_data_t *p_data, bus_user
     return bus_error_general;
 }
 
+bus_error_t tr_181_t::scanres_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->scanres_get(event_name, p_data);
+    }
+
+    return bus_error_general;
+}
+
+bus_error_t tr_181_t::scanres_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->scanres_tget(event_name, p_data);
+    }
+
+    return bus_error_general;
+}
+
 bus_error_t tr_181_t::capops_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
 {
     em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
@@ -792,6 +850,28 @@ bus_error_t tr_181_t::sta_tget(char *event_name, raw_data_t *p_data, bus_user_da
     return bus_error_general;
 }
 
+bus_error_t tr_181_t::unassocsta_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->unassocsta_get(event_name, p_data);
+    }
+
+    return bus_error_general;
+}
+
+bus_error_t tr_181_t::unassocsta_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->unassocsta_tget(event_name, p_data);
+    }
+
+    return bus_error_general;
+}
+
 bus_error_t tr_181_t::apmld_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
 {
     em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
@@ -820,6 +900,17 @@ bus_error_t tr_181_t::apmldcfg_get(char *event_name, raw_data_t *p_data, bus_use
 
     if (em_ctrl != NULL) {
         return em_ctrl->get_dm_ctrl()->apmldcfg_get(event_name, p_data);
+    }
+
+    return bus_error_general;
+}
+
+bus_error_t tr_181_t::apmldcfg_set(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+
+    if (em_ctrl != NULL) {
+        return em_ctrl->get_dm_ctrl()->apmldcfg_set(event_name, p_data);
     }
 
     return bus_error_general;
@@ -1240,6 +1331,23 @@ void tr_181_t::handle_property_node(cJSON* root, const std::string& fullPath, cJ
     // 2) If effective has properties -> expand (this handles $ref -> object with properties)
     cJSON* propsObj = cJSON_GetObjectItem(effective, "properties");
     if (propsObj && cJSON_IsObject(propsObj)) {
+        // The WFA schema models Radio.ScanResultList as oneOf[null, object], but in TR-181 it is
+        // a multi-instance table (ScanResult.{i}), so register it as a table like an array of objects.
+        static const char scan_result_suffix[] = ".ScanResultList";
+        const size_t suffix_len = sizeof(scan_result_suffix) - 1;
+        if (fullPath.size() >= suffix_len &&
+            fullPath.compare(fullPath.size() - suffix_len, suffix_len, scan_result_suffix) == 0) {
+            std::string tableName = fullPath + ".{i}";
+
+            parse_property_constraints(effective, data_model_value);
+            parse_readwrite(effective, data_model_value);
+            std::string tr181Path = yang_to_tr181_path(tableName);
+            wfa_set_bus_callbackfunc_pointers(tr181Path.c_str(), &cbTable);
+            wfa_bus_register_namespace(const_cast<char*>(tr181Path.c_str()), bus_element_type_table, cbTable, data_model_value, 1);
+
+            traverse_schema(root, effective, tableName);
+            return;
+        }
         traverse_schema(root, effective, fullPath);
         return;
     }

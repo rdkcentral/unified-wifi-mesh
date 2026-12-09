@@ -27,7 +27,6 @@
 class em_cmd_t;
 class em_mgr_t;
 class em_configuration_t {
-
     
 	/**!
 	 * @brief Creates an auto-configuration response message.
@@ -69,15 +68,15 @@ class em_configuration_t {
 	 * This function generates a WSC M1 message and stores it in the provided buffer.
 	 *
 	 * @param[out] buff Pointer to the buffer where the message will be stored.
+	 * @param[in] buff_sz Size of buff in bytes, used to bound the optional vendor TLVs.
 	 * @param[in] dst Pointer to the destination address.
 	 *
-	 * @returns int Status code indicating success or failure.
-	 * @retval 0 on success.
-	 * @retval -1 on failure.
+	 * @returns int
+	 * @retval The length of the message written to buff.
 	 *
 	 * @note Ensure the buffer is allocated with sufficient size to hold the message.
 	 */
-	int create_autoconfig_wsc_m1_msg(unsigned char *buff, unsigned char *dst);
+	int create_autoconfig_wsc_m1_msg(unsigned char *buff, size_t buff_sz, unsigned char *dst);
     
 	/**!
 	 * @brief Creates an auto-configuration WSC M2 message.
@@ -145,7 +144,8 @@ class em_configuration_t {
 	 *
 	 * @note Ensure the buffer is allocated with sufficient size before calling this function.
 	 */
-	int create_bss_config_res_msg(uint8_t *buff, uint8_t dest_al_mac[ETH_ALEN], unsigned short msg_id);
+	int create_bss_config_res_msg(uint8_t *buff, uint8_t dest_al_mac[ETH_ALEN], unsigned short msg_id,
+		const em_ap_mld_info_t *ap_mld_info_list = NULL, unsigned int num_ap_mld = 0);
 
 
 	/**!
@@ -225,6 +225,26 @@ class em_configuration_t {
 	int create_device_info_type_tlv(unsigned char *buff);
     
 	/**!
+	 * @brief Creates an Airties vendor specific device information TLV (Type-Length-Value) structure.
+	 *
+	 * Serializes the extended device information of the local data model, i.e. the boot id,
+	 * client id, client secret, product class and device role, prefixed by the Airties OUI
+	 * and the Airties TLV identifier.
+	 *
+	 * @param[out] buff Pointer to the value field of the vendor specific TLV the data is written to.
+	 * @param[in] buff_sz Number of bytes available at buff.
+	 *
+	 * @returns int
+	 * @retval The number of bytes written to buff.
+	 * @retval 0 if buff_sz is too small to hold the whole payload, nothing is written in that case.
+	 *
+	 * @note The client id and client secret are written without their NUL terminator, so the
+	 * length varies with their content, up to EMEX_MAX_EXT_DEV_INFO_SZ bytes including the
+	 * enclosing TLV header, i.e. three bytes fewer than that for the value written here.
+	 */
+	int create_airties_device_info_tlv(unsigned char *buff, size_t buff_sz);
+    
+	/**!
 	 * @brief Creates a client association event TLV.
 	 *
 	 * This function constructs a TLV (Type-Length-Value) for a client association event.
@@ -254,6 +274,10 @@ class em_configuration_t {
 	 * @note Ensure the buffer is allocated with sufficient size before calling this function.
 	 */
 	int create_ap_mld_config_tlv(unsigned char *buff);
+	unsigned int build_ap_mld_snapshot(const em_ap_mld_info_t *req_list, unsigned int num_req, em_ap_mld_info_t *out);
+	// Serializes the given AP MLDs into an AP MLD Configuration TLV payload.
+	int create_ap_mld_config_tlv(unsigned char *buff, const em_ap_mld_info_t *ap_mld_info_list,
+		unsigned int num_info);
     
 	/**!
 	 * @brief Creates a BSTA MLD configuration TLV.
@@ -478,21 +502,6 @@ class em_configuration_t {
 	int send_topology_notification_by_client(mac_address_t sta, bssid_t bssid, bool assoc);
 
 	/**!
-	 * @brief Sends a Client Disassociation Stats message as required by EasyMesh spec (17.1.41).
-	 *
-	 * When a client disassociates, this message shall be sent to the Multi-AP Controller
-	 * including STA MAC Address Type TLV, Reason Code TLV, Associated STA Traffic Stats TLV,
-	 * and zero or more Affiliated STA Metrics TLVs (for MLD clients).
-	 *
-	 * @param[in] dassoc_sta Pointer to the disassociated sta
-	 *
-	 * @returns int
-	 * @retval message length on success
-	 * @retval -1 on failure
-	 */
-	int send_client_disassoc_stats_msg(const dm_sta_t *dassoc_sta);
-
-	/**!
 	 * @brief Sends a Failed Connection message
 	 *
 	 * Message content:
@@ -572,7 +581,8 @@ class em_configuration_t {
 	 *
 	 * @note Ensure that the destination address is valid and properly initialized before calling this function.
 	 */
-	int send_ap_mld_config_resp_msg(unsigned char *dst, unsigned short msg_id);
+	int send_ap_mld_config_resp_msg(unsigned char *dst, unsigned short msg_id,
+		const em_ap_mld_info_t *ap_mld_info_list = NULL, unsigned int num_ap_mld = 0);
     
 	/**!
 	 * @brief Sends a 1905 acknowledgment message to a specified station.
@@ -952,7 +962,8 @@ class em_configuration_t {
 	 *
 	 * @note Ensure the buffer is properly allocated and the length is correct before calling this function.
 	 */
-	int handle_ap_mld_config_tlv(unsigned char *buff, unsigned int len);
+	int handle_ap_mld_config_tlv(unsigned char *buff, unsigned int len,
+		em_ap_mld_info_t *parsed_list = NULL, unsigned int *num_parsed = NULL);
     
 	/**!
 	 * @brief Handles EHT operations TLV.
@@ -983,7 +994,8 @@ class em_configuration_t {
 	 *
 	 * @note Ensure that the buffer is properly allocated and the length is correctly specified.
 	 */
-	int handle_ap_mld_config_req(unsigned char *buff, unsigned int len);
+	int handle_ap_mld_config_req(unsigned char *buff, unsigned int len,
+		em_ap_mld_info_t *parsed_list = NULL, unsigned int *num_parsed = NULL);
     
 	/**!
 	 * @brief Handles the Access Point MLD (Multi-Link Device) configuration response.
@@ -1013,7 +1025,40 @@ class em_configuration_t {
 	 */
 	void handle_ap_vendor_operational_bss(unsigned char *value, unsigned int len);
 
-    
+	/**!
+	 * @brief Handles the Airties device info TLV.
+	 *
+	 * Parses the boot id, client id, client secret, product class and device role out of the
+	 * payload and stores them in the extended device information of the data model, where the
+	 * data model exposes them over TR-181.
+	 *
+	 * @param[in] buff Pointer to the Airties TLV identifier, i.e. the vendor specific TLV value with the OUI stripped.
+	 * @param[in] len Length of the data pointed by buff, i.e. the TLV length minus the OUI size.
+	 *
+	 * @returns int
+	 * @retval 0 on success
+	 * @retval -1 if the payload is malformed or no data model is found
+	 *
+	 * @note The payload is rejected unless its size matches the client id and client secret
+	 * lengths declared inside it exactly, so a truncated or padded TLV is never stored.
+	 */
+	int handle_airties_device_info_tlv(unsigned char *buff, unsigned int len);
+
+	/**!
+	 * @brief Handles the vendor specific TLVs.
+	 *
+	 * Matches the vendor OUI of the payload and dispatches it to the handler of the vendor
+	 * TLV identifier that follows the OUI. TLVs of other vendors, unknown identifiers and
+	 * payloads too short to hold an OUI and an identifier are ignored.
+	 *
+	 * @param[in] buff Pointer to the value field of the vendor specific TLV, starting with the OUI.
+	 * @param[in] len Length of the data pointed by buff.
+	 *
+	 * @returns int
+	 * @retval 0 always, an unhandled or invalid TLV is not an error for the caller
+	 */
+	int handle_vendor_specific_tlv(unsigned char *buff, unsigned int len);
+
 	/**!
 	 * @brief Creates an M1 message.
 	 *
@@ -1191,7 +1236,6 @@ class em_configuration_t {
 	 * em_media_spec_data_t structure before calling this function.
 	 */
 	void fill_media_data(em_media_spec_data_t *spec, dm_bss_t *bss);
-
 	
 	/**!
 	 * @brief Retrieves the manager instance.
@@ -1205,29 +1249,21 @@ class em_configuration_t {
 	virtual em_mgr_t *get_mgr() = 0;
 
 	/**!
-	 * @brief Retrieves the peer profile from the AL-node EM instance.
+	 * @brief Retrieves the profile reported by the device with the given AL MAC.
 	 *
-	 * The AL-node EM instance is treated as the source of truth for
-	 * the peer profile during message handling when available.
+	 * Reads from the data model of that device, falling back to this EM's data model
+	 * when the device has none (e.g. an agent talking to the controller).
 	 *
-	 * @returns The AL-node cached peer profile if set; otherwise the local cached profile
-	 * (treating em_profile_type_reserved as em_profile_type_1).
+	 * @returns The cached profile, treating an unknown profile as em_profile_type_1.
 	 */
-	em_profile_type_t get_peer_profile_from_al_em();
+	em_profile_type_t get_peer_profile(const mac_address_t al_mac);
 
 	/**!
-	 * @brief Retrieves the cached peer profile for this EM instance.
-	 *
-	 * @returns The cached peer profile.
+	 * @brief Caches the profile reported by the device with the given AL MAC in its data model.
 	 */
-	em_profile_type_t get_peer_profile() const { return m_peer_profile; }
+	void set_peer_profile(const mac_address_t al_mac, em_profile_type_t profile);
 
-	/**!
-	 * @brief Updates the cached peer profile for this EM instance.
-	 *
-	 * @param[in] profile The peer profile to cache.
-	 */
-	void set_peer_profile(em_profile_type_t profile) { m_peer_profile = profile; }
+	dm_easy_mesh_t *get_peer_dm(const mac_address_t al_mac);
     
 	/**!
 	 * @brief Retrieves the EC Manager instance.
@@ -1611,7 +1647,6 @@ class em_configuration_t {
 	virtual em_network_ssid_info_t *get_network_ssid_info_by_haul_type(em_haul_type_t haul_type) = 0;
 
 private:
-    em_profile_type_t   m_peer_profile;
     unsigned char m_m1_msg[MAX_EM_BUFF_SZ*EM_MAX_BANDS];
     unsigned char m_m2_msg[MAX_EM_BUFF_SZ*EM_MAX_BANDS];
     size_t m_m1_length;
@@ -1624,16 +1659,32 @@ private:
 
 public:
 
-	/* Parse a received AKM Suite Capabilities TLV and store the
-	 * advertised fronthaul/backhaul AKMs into every BSS of the data model. Wire format:
+	/* Parse a received AKM Suite Capabilities TLV and store per-BSS AKMs derived
+	 * from the profile assigned to each BSS's haul type (resolved from dm, then from
+	 * mgr's other data model instances); the advertised agent wide union is only the
+	 * no-profile fallback. Wire format:
 	 * [bh_count][bh_suite*4][fh_count][fh_suite*4], each suite OUI[3] + type[1]. */
-	static void store_akm_suite_cap(dm_easy_mesh_t *dm, unsigned char *buff, unsigned int len);
+	static void store_akm_suite_cap(dm_easy_mesh_t *dm, unsigned char *buff, unsigned int len, em_mgr_t *mgr = NULL);
 
 	bool send_autoconf_search_ext_chirp(em_dpp_chirp_value_t *chirp, size_t hash_len);
 
 	bool send_autoconf_search_resp_ext_chirp(em_dpp_chirp_value_t *chirp, size_t len, uint8_t dest_mac[ETH_ALEN], unsigned short msg_id, bool peer_is_emplus);
 
 	bool send_bss_config_req_msg(uint8_t dest_al_mac[ETH_ALEN]);
+
+	/**!
+	 * @brief Sends a Client Disassociation Stats message as required by EasyMesh spec (17.1.41).
+	 *
+	 * STA MAC Address, Reason Code and Associated STA Traffic Stats TLVs come from the OneWifi
+	 * ClientDisassocStats event, Affiliated STA Metrics TLVs (MLD clients) from the data model.
+	 *
+	 * @param[in] evt Decoded ClientDisassocStats event
+	 *
+	 * @returns int
+	 * @retval message length on success
+	 * @retval -1 on failure
+	 */
+	int send_client_disassoc_stats_msg(const em_client_disassoc_stats_evt_data_t *evt);
 
 	/**!
 	 * @brief Evaluates Unsuccessful Association Policy and sends a Failed Connection message if permitted.
@@ -1735,7 +1786,7 @@ public:
 	 * @note Ensure that the encryption keys are properly initialized
 	 * before calling this function.
 	 */
-	int handle_encrypted_settings(unsigned int wsc_tlv_count);
+	int handle_encrypted_settings(unsigned int wsc_tlv_count, m2ctrl_radioconfig& radioconfig);
     
 	/**!
 	 * @brief Creates encrypted settings based on the provided buffer and haul type.
@@ -1855,9 +1906,11 @@ public:
 	 * @param[in] uuid Pointer to the UUID array.
 	 * @param[in] len Length of the UUID array.
 	 *
+	 * @returns false if the pointer is null or the length is invalid.
+	 *
 	 * @note Ensure that the UUID array is properly initialized before calling this function.
 	 */
-	void set_e_uuid(unsigned char *uuid, unsigned int len) { m_crypto.set_e_uuid(uuid, len); }
+	bool set_e_uuid(unsigned char *uuid, unsigned int len) { return m_crypto.set_e_uuid(uuid, len); }
     
 	/**!
 	 * @brief Sets the UUID for the cryptographic module.
@@ -1868,10 +1921,12 @@ public:
 	 * @param[in] uuid Pointer to the UUID data.
 	 * @param[in] len Length of the UUID data.
 	 *
+	 * @returns false if the pointer is null or the length is invalid.
+	 *
 	 * @note Ensure that the UUID is valid and the length is correct before calling
 	 * this function.
 	 */
-	void set_r_uuid(unsigned char *uuid, unsigned int len) { m_crypto.set_r_uuid(uuid, len); }
+	bool set_r_uuid(unsigned char *uuid, unsigned int len) { return m_crypto.set_r_uuid(uuid, len); }
     
 	/**!
 	 * @brief Sets the encryption nonce.
@@ -1881,9 +1936,11 @@ public:
 	 * @param[in] nonce Pointer to the nonce data.
 	 * @param[in] len Length of the nonce data.
 	 *
+	 * @returns false if the pointer is null or the length is invalid.
+	 *
 	 * @note This function directly interacts with the m_crypto object to set the nonce.
 	 */
-	void set_e_nonce(unsigned char *nonce, unsigned int len) { m_crypto.set_e_nonce(nonce, len); }
+	bool set_e_nonce(unsigned char *nonce, unsigned int len) { return m_crypto.set_e_nonce(nonce, len); }
     
 	/**!
 	 * @brief Sets the R nonce value for cryptographic operations.
@@ -1894,10 +1951,12 @@ public:
 	 * @param[in] nonce Pointer to the nonce value to be set.
 	 * @param[in] len Length of the nonce value.
 	 *
+	 * @returns false if the pointer is null or the length is invalid.
+	 *
 	 * @note Ensure that the nonce is unique for each operation to
 	 * maintain security.
 	 */
-	void set_r_nonce(unsigned char *nonce, unsigned int len) { m_crypto.set_r_nonce(nonce, len); }	
+	bool set_r_nonce(unsigned char *nonce, unsigned int len) { return m_crypto.set_r_nonce(nonce, len); }
 
     
 	/**!
@@ -1988,9 +2047,11 @@ public:
 	 * @param[in] pub Pointer to the public key data.
 	 * @param[in] len Length of the public key data.
 	 *
+	 * @returns false if the pointer is null or the length is invalid.
+	 *
 	 * @note Ensure that the public key data is valid and the length is correctly specified.
 	 */
-	void set_e_public(unsigned char *pub, unsigned int len) { m_crypto.set_e_public(pub, len); }
+	bool set_e_public(unsigned char *pub, unsigned int len) { return m_crypto.set_e_public(pub, len); }
     
 	/**!
 	 * @brief Sets the public key.
@@ -2000,9 +2061,11 @@ public:
 	 * @param[in] pub Pointer to the byte array containing the public key.
 	 * @param[in] len Length of the public key byte array.
 	 *
+	 * @returns false if the pointer is null or the length is invalid.
+	 *
 	 * @note Ensure that the byte array is properly initialized and the length is correct.
 	 */
-	void set_r_public(unsigned char *pub, unsigned int len) { m_crypto.set_r_public(pub, len); }
+	bool set_r_public(unsigned char *pub, unsigned int len) { return m_crypto.set_r_public(pub, len); }
 
     
 	/**!
