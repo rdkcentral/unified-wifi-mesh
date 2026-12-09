@@ -34,7 +34,8 @@
  *
  * The array m_bss[] is followed by other members of dm_easy_mesh_t. Reading m_bss[EM_MAX_BSSS] therefore stays inside the
  * object and AddressSanitizer cannot report it, so the over-limit test plants a valid-looking BSS in that position (the
- * bytes are saved first and restored after the call) and checks that it is not returned.
+ * bytes are saved first and restored after the call) and checks that it is not returned. The list returned by the
+ * handler is freed after every call.
  */
 
 class bss_tget_params_Test : public ::testing::Test {
@@ -91,6 +92,18 @@ protected:
         bi->enabled = true;
     }
 
+    /* releases the list built by bss_tget_params(): every node, and the string value allocated by raw_data_set() */
+    static void free_properties(bus_data_prop_t *prop) {
+        while (prop != NULL) {
+            bus_data_prop_t *next = prop->next_data;
+            if (prop->value.data_type == bus_data_type_string) {
+                free(prop->value.raw_data.bytes);
+            }
+            free(prop);
+            prop = next;
+        }
+    }
+
     /* the BSS instance numbers that bss_tget_params() reported (one "<root><n>.BSSID" property each) */
     static std::vector<unsigned int> reported() {
         std::vector<unsigned int> out;
@@ -105,6 +118,7 @@ protected:
                 out.push_back(static_cast<unsigned int>(atoi(n + root_len)));
             }
         }
+        free_properties(prop);
         return out;
     }
 };
@@ -146,23 +160,30 @@ TEST_F(bss_tget_params_Test, BssCountAboveTheTableSizeIsClamped) {
             expected.push_back(i + 1);
         }
 
-        /* plant a valid BSS where m_bss[EM_MAX_BSSS] would be, if it lies inside the object */
-        char *beyond = reinterpret_cast<char *>(dm->get_bss(EM_MAX_BSSS));
-        char *object_end = reinterpret_cast<char *>(dm) + sizeof(dm_easy_mesh_t);
+        /* Plant a valid BSS where m_bss[EM_MAX_BSSS] would be, if that position lies inside the object. The bytes of a real
+         * temporary BSS are copied there through the character representation of the data model, so no member of a
+         * non-existent array element is accessed. */
+        dm_bss_t planted;
+        em_bss_info_t *pi = planted.get_bss_info();
+        memset(pi, 0, sizeof(em_bss_info_t));
+        unsigned char bssid[6] = { 0x02, 0x00, 0x00, 0x00, 0x30, 0xff };
+        memcpy(pi->bssid.mac, bssid, sizeof(bssid));
+        memcpy(pi->ruid.mac, ruid, sizeof(ruid));
+
+        char *object = reinterpret_cast<char *>(dm);
+        const size_t beyond_off = static_cast<size_t>(reinterpret_cast<char *>(dm->get_bss(0)) - object) +
+                                  EM_MAX_BSSS * sizeof(dm_bss_t);
         std::vector<char> saved;
-        if (beyond + sizeof(dm_bss_t) <= object_end) {
-            saved.assign(beyond, beyond + sizeof(dm_bss_t));
-            em_bss_info_t *bi = dm->get_bss(EM_MAX_BSSS)->get_bss_info();
-            unsigned char bssid[6] = { 0x02, 0x00, 0x00, 0x00, 0x30, 0xff };
-            memcpy(bi->bssid.mac, bssid, sizeof(bssid));
-            memcpy(bi->ruid.mac, ruid, sizeof(ruid));
+        if (beyond_off + sizeof(dm_bss_t) <= sizeof(dm_easy_mesh_t)) {
+            saved.assign(object + beyond_off, object + beyond_off + sizeof(dm_bss_t));
+            memcpy(static_cast<void *>(object + beyond_off), static_cast<const void *>(&planted), sizeof(dm_bss_t));
         }
 
         dm->set_num_bss(count);
         std::vector<unsigned int> got = reported();
         dm->set_num_bss(0);
         if (!saved.empty()) {
-            memcpy(beyond, saved.data(), saved.size());
+            memcpy(static_cast<void *>(object + beyond_off), saved.data(), saved.size());
         }
         EXPECT_EQ(got, expected) << "BSS count " << count;
     }
