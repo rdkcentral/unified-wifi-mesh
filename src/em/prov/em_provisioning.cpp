@@ -512,6 +512,8 @@ int em_provisioning_t::handle_proxy_encap_dpp(uint8_t *buff, unsigned int len, u
 
     em_encap_dpp_t* encap = reinterpret_cast<em_encap_dpp_t*> (encap_tlv->value);
     uint16_t encap_tlv_len = ntohs(encap_tlv->len);
+    EM_ASSERT_MSG_TRUE(encap_tlv_len > 0, -1, "1905 Encap DPP TLV length is zero");
+    EM_ASSERT_MSG_TRUE(sizeof(em_tlv_t) + encap_tlv_len <= tlv_len, -1, "1905 Encap DPP TLV length exceeds available buffer");
 
     em_dpp_chirp_value_t* chirp = NULL;
     uint16_t chirp_tlv_len = 0;
@@ -519,6 +521,8 @@ int em_provisioning_t::handle_proxy_encap_dpp(uint8_t *buff, unsigned int len, u
     if (chirp_tlv != nullptr) {
         chirp = reinterpret_cast<em_dpp_chirp_value_t*> (chirp_tlv->value);
         chirp_tlv_len = ntohs(chirp_tlv->len);
+        EM_ASSERT_MSG_TRUE(chirp_tlv_len > 0, -1, "DPP TLV length is zero");
+        EM_ASSERT_MSG_TRUE(sizeof(em_tlv_t) + chirp_tlv_len <= tlv_len, -1, "DPP Chirp TLV length exceeds available buffer");
     }
 
     if (m_ec_manager->process_proxy_encap_dpp_msg(encap, encap_tlv_len, chirp, chirp_tlv_len, src_al_mac) != 0){
@@ -544,6 +548,7 @@ int em_provisioning_t::handle_direct_encap_dpp(uint8_t *buff, unsigned int len, 
 
     uint16_t direct_frame_len = ntohs(direct_tlv->len);
     EM_ASSERT_MSG_TRUE(direct_frame_len > 0, -1, "Direct Encap DPP TLV length is zero in Direct Encap DPP message");
+	EM_ASSERT_MSG_TRUE((sizeof(em_tlv_t) + direct_frame_len) <= tlv_len, -1, "Direct Encap DPP TLV length exceeds available buffer");
 
     if (m_ec_manager->process_direct_encap_dpp_msg(direct_tlv->value, direct_frame_len, src_al_mac) != 0){
         //TODO: Fail
