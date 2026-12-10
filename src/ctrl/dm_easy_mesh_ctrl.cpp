@@ -10380,6 +10380,10 @@ bus_error_t dm_easy_mesh_ctrl_t::apmld_tget_params(dm_easy_mesh_t *dm, const cha
     em_long_string_t key;
     dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
 
+    if (!dm || !property) {
+        return bus_error_invalid_input;
+    }
+
     /* Enumerate in the same canonical haul-type order as get_dm_ap_mld() so the
      * instance numbers listed here match single-instance gets. Only entries that
      * exist in the map consume an instance number. */
