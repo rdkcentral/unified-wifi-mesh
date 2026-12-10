@@ -30,6 +30,7 @@ package main
 import "C"
 
 import (
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -40,6 +41,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -53,8 +55,12 @@ import (
 )
 
 const remoteCtrl_Addr_path = "/nvram/remoteCtrl.json"
+const dppURIFileName = "DPPURI_sendable.json"
+
 var nonHex = regexp.MustCompile(`[^a-fA-F0-9]`)
+var dppChannelListRe = regexp.MustCompile(`^[0-9]+/[0-9]+(,[0-9]+/[0-9]+)*$`)
 var timerCount = 0
+var dppStartMu sync.Mutex
 
 // ===== SIMPLIFIED DATA MODELS =====
 
@@ -142,6 +148,29 @@ type clientAssocCtrlRequest struct {
     AssocControl   int      `json:"AssocControl"`
     ValidityPeriod int      `json:"ValidityPeriod"`
     StaMacList     []string `json:"StaMacList"`
+}
+
+// startDppRequest is the POST /start_dpp body.
+// The controller parses a single string field, URI, of the form
+// DPP:<tag>:<value>;...;;
+// Provide that string in URI, or the individual tags and this handler
+// assembles it. Tags the controller reads:
+//   V  DPP version, integer >= 2 (required)
+//   M  enrollee MAC, 12 hex digits, no separators (required, non-zero)
+//   C  channel list, opclass/channel pairs such as 81/1,115/36 (optional)
+//   K  enrollee bootstrap public key, base64 DER (required)
+//   I, H, B are accepted in the URI and ignored by the controller
+// Country code is not in this payload. The controller converts C using the
+// first device country code, or "US" when that is empty.
+type startDppRequest struct {
+    URI string `json:"URI"`
+    V   *int   `json:"V"`
+    M   string `json:"M"`
+    C   string `json:"C"`
+    K   string `json:"K"`
+    I   string `json:"I"`
+    H   string `json:"H"`
+    B   string `json:"B"`
 }
 
 type Device struct {
@@ -2917,6 +2946,9 @@ func main() {
 	//client assoc ctrl request
 	api.HandleFunc("/client_assoc", clientAssocCtrlRequestHandler).Methods("POST")
 
+	// Pass an enrollee DPP URI to the controller/configurator
+	api.HandleFunc("/start_dpp", startDppHandler).Methods("POST")
+
 	// Enable CORS
 	router.Use(corsMiddleware)
 
@@ -3699,6 +3731,226 @@ func clientAssocCtrlRequestHandler(w http.ResponseWriter, r *http.Request) {
     if err := json.NewEncoder(w).Encode(map[string]interface{}{
         "success": true,
         "message": "Client Assoc Ctrl Request sent",
+    }); err != nil {
+        log.Printf("[ERROR][HTTP] Failed to encode response: %v", err)
+    }
+}
+
+func dppPublicKeyOK(key string) bool {
+    if key == "" || strings.ContainsAny(key, " \t\r\n;:") {
+        return false
+    }
+    raw, err := base64.StdEncoding.DecodeString(key)
+    return err == nil && len(raw) > 0
+}
+
+func dppMacOK(mac string) bool {
+    if len(mac) != 12 || mac == "000000000000" {
+        return false
+    }
+    for _, c := range mac {
+        if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+            return false
+        }
+    }
+    return true
+}
+
+func normalizeDppMac(mac string) (string, bool) {
+    cleaned := strings.ToLower(nonHex.ReplaceAllString(strings.TrimSpace(mac), ""))
+    if !dppMacOK(cleaned) {
+        return "", false
+    }
+    return cleaned, true
+}
+
+func dppVersionOK(version string) bool {
+    n, err := strconv.Atoi(version)
+    return err == nil && strconv.Itoa(n) == version && n >= 2
+}
+
+func dppOptionalURIValueOK(value string) bool {
+    return value != "" && !strings.ContainsAny(value, ";:")
+}
+
+func formatDppURI(fields map[string]string) string {
+    var b strings.Builder
+    b.WriteString("DPP:")
+    for _, key := range []string{"V", "M", "C", "I", "H", "B", "K"} {
+        value := fields[key]
+        if value == "" {
+            continue
+        }
+        b.WriteString(key)
+        b.WriteByte(':')
+        b.WriteString(value)
+        b.WriteByte(';')
+    }
+    b.WriteByte(';')
+    return b.String()
+}
+
+func validateDppURIFields(fields map[string]string) error {
+    if !dppVersionOK(fields["V"]) {
+        return fmt.Errorf("V must be an integer >= 2")
+    }
+    if !dppMacOK(fields["M"]) {
+        return fmt.Errorf("M must be a non-zero MAC as 12 hex digits with no separators")
+    }
+    if fields["C"] != "" && !dppChannelListRe.MatchString(fields["C"]) {
+        return fmt.Errorf("C must be opclass/channel pairs such as 81/1,115/36")
+    }
+    if !dppPublicKeyOK(fields["K"]) {
+        return fmt.Errorf("K must be the enrollee bootstrap public key as padded base64 DER")
+    }
+    for _, key := range []string{"I", "H", "B"} {
+        if fields[key] != "" && !dppOptionalURIValueOK(fields[key]) {
+            return fmt.Errorf("%s must not contain ';' or ':'", key)
+        }
+    }
+    return nil
+}
+
+func parseProvidedDppURI(uri string) (map[string]string, error) {
+    uri = strings.TrimSpace(uri)
+    if !strings.HasPrefix(uri, "DPP:") || !strings.HasSuffix(uri, ";;") {
+        return nil, fmt.Errorf("URI must start with DPP: and end with ;;")
+    }
+    body := uri[len("DPP:") : len(uri)-len(";;")]
+    if body == "" {
+        return nil, fmt.Errorf("URI must include V, M and K")
+    }
+
+    fields := map[string]string{}
+    for _, part := range strings.Split(body, ";") {
+        pieces := strings.Split(part, ":")
+        if len(pieces) != 2 || len(pieces[0]) != 1 || pieces[1] == "" {
+            return nil, fmt.Errorf("invalid URI part %q", part)
+        }
+        key := strings.ToUpper(pieces[0])
+        switch key {
+        case "V", "M", "C", "I", "H", "B", "K":
+        default:
+            return nil, fmt.Errorf("unsupported URI field %s", key)
+        }
+        if _, exists := fields[key]; exists {
+            return nil, fmt.Errorf("duplicated URI field %s", key)
+        }
+        fields[key] = pieces[1]
+    }
+    if version, ok := fields["V"]; ok {
+        n, convErr := strconv.Atoi(version)
+        if convErr != nil || n < 2 {
+            return nil, fmt.Errorf("V must be an integer >= 2")
+        }
+        fields["V"] = strconv.Itoa(n)
+    }
+    if mac, ok := fields["M"]; ok {
+        fields["M"] = strings.ToLower(mac)
+    }
+    if err := validateDppURIFields(fields); err != nil {
+        return nil, err
+    }
+    return fields, nil
+}
+
+func dppURIFromRequest(req startDppRequest) (string, error) {
+    if strings.TrimSpace(req.URI) != "" {
+        fields, err := parseProvidedDppURI(req.URI)
+        if err != nil {
+            return "", err
+        }
+        return formatDppURI(fields), nil
+    }
+
+    fields := map[string]string{
+        "M": strings.TrimSpace(req.M),
+        "C": strings.TrimSpace(req.C),
+        "K": strings.TrimSpace(req.K),
+        "I": strings.TrimSpace(req.I),
+        "H": strings.TrimSpace(req.H),
+        "B": strings.TrimSpace(req.B),
+    }
+    if req.V != nil {
+        fields["V"] = strconv.Itoa(*req.V)
+    }
+    if mac, ok := normalizeDppMac(fields["M"]); ok {
+        fields["M"] = mac
+    }
+    if err := validateDppURIFields(fields); err != nil {
+        return "", err
+    }
+    return formatDppURI(fields), nil
+}
+
+/* func: startDppHandler()
+ * Description:
+ * Handles POST /start_dpp. Writes the enrollee DPP URI in the JSON shape
+ * dm_dpp_t::decode expects and triggers the existing start_dpp command.
+ * The URI is passed through DPPURI_sendable.json because a bootstrap URI
+ * does not fit in the 128-byte network-tree string used by client_assoc.
+ */
+func startDppHandler(w http.ResponseWriter, r *http.Request) {
+    if r.Method != http.MethodPost {
+        http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+        return
+    }
+
+    defer r.Body.Close()
+    const maxRequestSize = 64 * 1024
+    r.Body = http.MaxBytesReader(w, r.Body, maxRequestSize)
+
+    var req startDppRequest
+    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+        http.Error(w, "Invalid request payload", http.StatusBadRequest)
+        return
+    }
+
+    uri, err := dppURIFromRequest(req)
+    if err != nil {
+        http.Error(w, err.Error(), http.StatusBadRequest)
+        return
+    }
+
+    payload, err := json.Marshal(map[string]string{"URI": uri})
+    if err != nil {
+        http.Error(w, "Failed to serialize DPP URI", http.StatusInternalServerError)
+        return
+    }
+
+    wd, err := os.Getwd()
+    if err != nil {
+        http.Error(w, "Failed to resolve DPP URI file directory", http.StatusInternalServerError)
+        return
+    }
+    uriPath := filepath.Join(wd, dppURIFileName)
+
+    dppStartMu.Lock()
+    defer dppStartMu.Unlock()
+
+    if err := os.WriteFile(uriPath, payload, 0644); err != nil {
+        log.Printf("Failed to write %s: %v", uriPath, err)
+        http.Error(w, "Failed to write DPP URI file", http.StatusInternalServerError)
+        return
+    }
+
+    cmd := C.CString("start_dpp")
+    defer C.free(unsafe.Pointer(cmd))
+
+    result := C.exec(cmd, C.strlen(cmd), nil)
+    if result == nil {
+        http.Error(w, "Start DPP command failed", http.StatusInternalServerError)
+        return
+    }
+    defer C.free_network_tree(result)
+
+    log.Printf("Start DPP sent: uri=%s file=%s", uri, uriPath)
+
+    w.Header().Set("Content-Type", "application/json")
+    if err := json.NewEncoder(w).Encode(map[string]interface{}{
+        "success": true,
+        "message": "Start DPP sent",
+        "URI":     uri,
     }); err != nil {
         log.Printf("[ERROR][HTTP] Failed to encode response: %v", err)
     }
