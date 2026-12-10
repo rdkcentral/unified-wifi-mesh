@@ -35,12 +35,13 @@ public:
 	 * @param[in] frame The 802.11 frame to handle.
 	 * @param[in] len The length of the frame.
 	 * @param[in] src_mac The source MAC address of the frame.
+	 * @param[in] recv_freq Frequency (MHz) the Presence Announcement was received on.
 	 *
 	 * @return true if the frame was handled successfully, false otherwise.
 	 *
 	 * @note This function is optional to implement because the controller+configurator does not handle 802.11 frames, but the proxy agent + configurator does.
 	 */
-	bool handle_presence_announcement(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN]) override;
+	bool handle_presence_announcement(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN], unsigned int recv_freq = 0) override;
 
 	/**
 	 * @brief Handles a Reconfiguration Announcement frame

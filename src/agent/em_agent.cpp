@@ -1855,8 +1855,33 @@ bool em_agent_t::refresh_current_radio_data(const unsigned char *ruid)
 
 bool em_agent_t::send_backhaul_action_frame(uint8_t dest_mac[ETH_ALEN], uint8_t *action_frame, size_t action_frame_len, unsigned int frequency, unsigned int wait_time_ms) {
 
-
-    const em_bss_info_t *bss_info = m_data_model.get_backhaul_bss_info();
+    const em_bss_info_t *bss_info = nullptr;
+    // When a TX frequency is known (e.g. Presence Announcement RX channel), prefer
+    // a backhaul AP BSS on that band so the Auth Request is sent where the Enrollee is listening.
+    if (bss_info == nullptr && frequency != 0) {
+        auto [op_class, channel] = util::em_freq_to_chan(frequency);
+        (void)channel;
+        em_freq_band_t want_band = dm_easy_mesh_t::get_freq_band_by_op_class(op_class);
+        if (want_band != em_freq_band_unknown) {
+            for (unsigned int i = 0; i < m_data_model.m_num_bss; i++) {
+                em_bss_info_t *bss = m_data_model.get_bss_info(i);
+                if (!bss || bss->id.haul_type != em_haul_type_backhaul ||
+                    bss->vap_mode != em_vap_mode_ap || !bss->enabled) {
+                    continue;
+                }
+                dm_radio_t *radio = m_data_model.get_radio(bss->ruid.mac);
+                if (!radio || !radio->m_radio_info.enabled ||
+                    radio->m_radio_info.band != want_band) {
+                    continue;
+                }
+                bss_info = bss;
+                break;
+            }
+        }
+    }
+    if (bss_info == nullptr) {
+        bss_info = m_data_model.get_backhaul_bss_info();
+    }
     em_printfout("Sending backhaul station action frame on frequency %d", frequency);
     EM_ASSERT_NOT_NULL(bss_info, false, "No backhaul bsta info found");
 
