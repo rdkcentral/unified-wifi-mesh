@@ -4170,6 +4170,10 @@ int dm_easy_mesh_ctrl_t::analyze_command_disassoc(em_bus_event_t *evt, em_cmd_t 
                 }
 
                 for (l = 0; l < cJSON_GetArraySize(sta_list_obj); l++) {
+                    if (disassoc_param.num >= MAX_STA_TO_DISASSOC) {
+                        em_printfout("Maximum STA entries reached (%u)", MAX_STA_TO_DISASSOC);
+                        goto finish;
+                    }
                     sta_obj = cJSON_GetArrayItem(sta_list_obj, l);
 
                     if ((sta_mac_obj = cJSON_GetObjectItem(sta_obj, "MACAddress")) == NULL) {
@@ -4202,6 +4206,8 @@ int dm_easy_mesh_ctrl_t::analyze_command_disassoc(em_bus_event_t *evt, em_cmd_t 
             }
         }
     }
+
+finish:
     cJSON_free(obj);
 
     num = analyze_sta_disassoc(disassoc_param, cmd);
@@ -4910,7 +4916,7 @@ int dm_easy_mesh_ctrl_t::analyze_remove_device(em_bus_event_t *evt, em_cmd_t *pc
         return 0;
 	}
 
-	for (i = 0; i < cJSON_GetArraySize(dev_list_obj); i++) {
+	for (i = 0; i < cJSON_GetArraySize(dev_list_obj) && i < sizeof(dev_mac_to_keep); i++) {
 		id_obj = cJSON_GetObjectItem(cJSON_GetArrayItem(dev_list_obj, i), "ID");
 		tmp = cJSON_GetStringValue(id_obj);
 		dm_easy_mesh_t::string_to_macbytes(tmp, dev_mac_to_keep[i]);
