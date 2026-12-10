@@ -214,7 +214,10 @@ unsigned short em_configuration_t::create_client_assoc_event_tlv(unsigned char *
             break;
         }
     }
-    if (i < count) {
+    /* MLD encoding only when AP MLD MAC is usable; all-zero must not go on the wire. */
+    static const mac_address_t zero_mac = {};
+    if (i < count &&
+        memcmp(rows[i].ap_mld_mac_addr, zero_mac, sizeof(mac_address_t)) != 0) {
         const em_assoc_sta_mld_info_t &assoc_sta_mld_info = rows[i];
         memcpy(tmp, assoc_sta_mld_info.mac_addr, sizeof(mac_address_t));
         memcpy(tmp + sizeof(mac_address_t), assoc_sta_mld_info.ap_mld_mac_addr, sizeof(mac_address_t));
