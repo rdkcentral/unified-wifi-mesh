@@ -29,6 +29,7 @@
 #include "bus.h"
 
 #include <string>
+#include <vector>
 
 #ifdef AL_SAP
 #define DATA_SOCKET_PATH "/tmp/al_data_socket"
@@ -401,6 +402,17 @@ class em_agent_t : public em_mgr_t {
 	bool send_action_frame(uint8_t dest_mac[ETH_ALEN], uint8_t *action_frame, size_t action_frame_len, uint8_t vap_idx, unsigned int frequency=0, unsigned int wait_time_ms=0);
 
 	void send_beacon_query(em_bus_event_t *evt);
+	void send_beacon_query_req(const em_beacon_metrics_query_t *query_params);
+	void start_beacon_query(const em_beacon_metrics_query_t *query_params);
+	void end_beacon_query_seq();
+	void send_next_beacon_query();
+	void process_beacon_query_seq();
+	std::vector<std::pair<uint8_t, uint8_t>> m_bcn_chans;
+	em_beacon_metrics_query_t m_bcn_query = {};
+	size_t m_bcn_idx = 0;
+	size_t m_bcn_rx = 0;
+	uint64_t m_bcn_next_ms = 0;
+	uint64_t m_bcn_end_ms = 0;
 
 	static bool get_tx_power_snapshot(const raw_data_t &data, em_tx_power_response_t *snapshot);
 public:

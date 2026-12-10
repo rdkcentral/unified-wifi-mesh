@@ -1339,16 +1339,21 @@ void em_agent_t::handle_set_policy(em_bus_event_t *evt)
     }
 }
 
+// CORE_AIR_0036 defaults
+static const uint64_t BCN_BACKOFF_MS = 400;
+static const uint64_t BCN_OVERALL_TIMEOUT_MS = 1000;
+static const uint64_t BCN_DURATION_TU = 20;
+
+static uint64_t now_ms()
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000 + static_cast<uint64_t>(ts.tv_nsec) / 1000000;
+}
+
 void em_agent_t::send_beacon_query(em_bus_event_t *evt)
 {
-    raw_data_t l_bus_data;
-    beacon_query_params_t beacon_query = {0};
-    wifi_BeaconRequest_t *beacon_req = &beacon_query.data;
     em_beacon_metrics_query_t *query_params = reinterpret_cast<em_beacon_metrics_query_t *>(evt->u.raw_buff);
-    bus_error_t rc;
-    wifi_bus_desc_t *desc;
-    int total_ch = 0;
-    const int max_hal_ch = MAX_CHANNELS_REPORT;
 
     if (evt->data_len < sizeof(em_beacon_metrics_query_t)) {
          em_printfout("Beacon Query event payload too short (len=%u)", evt->data_len);
@@ -1361,6 +1366,89 @@ void em_agent_t::send_beacon_query(em_bus_event_t *evt)
             query_params = subdoc_query;
         }
     }
+
+    // a new query replaces the sequence in progress, its remaining channels and response are abandoned
+    if (!m_bcn_chans.empty()) {
+        em_printfout("Beacon Query sequence in progress, cancelled by a new query for sta: %s",
+            util::mac_to_string(query_params->sta_mac_addr).c_str());
+    }
+    start_beacon_query(query_params);
+}
+
+void em_agent_t::start_beacon_query(const em_beacon_metrics_query_t *query_params)
+{
+    // CORE_AIR_0036 - split a multi-channel query into sequential single-channel requests
+    m_bcn_chans.clear();
+    m_bcn_idx = m_bcn_rx = 0;
+    m_data_model.m_bcn_seq_active = false;
+    m_data_model.m_bcn_acc_len = m_data_model.m_bcn_acc_num = m_data_model.m_bcn_acc_dropped = 0;
+    if (query_params->channel_num == 255) {
+        for (unsigned int i = 0; i < query_params->num_ap_channel_rprt; i++) {
+            const em_beacon_ap_channel_rprt_t *r = &query_params->ap_channel_rprt[i];
+            for (unsigned int j = 0; j + 1 < r->ap_channel_rprt_len && j < EM_MAX_CHANNELS_IN_LIST; j++) {
+                m_bcn_chans.emplace_back(r->ap_channel_op_class, r->ap_channel_list[j]);
+            }
+        }
+    }
+    if (m_bcn_chans.size() > 1) {
+        m_bcn_query = *query_params;
+        // the response deadline starts once the last channel has been requested
+        m_bcn_end_ms = UINT64_MAX;
+        send_next_beacon_query();
+        return;
+    }
+    m_bcn_chans.clear();
+    send_beacon_query_req(query_params);
+}
+
+void em_agent_t::end_beacon_query_seq()
+{
+    m_bcn_chans.clear();
+    m_data_model.m_bcn_seq_active = false;
+}
+
+void em_agent_t::send_next_beacon_query()
+{
+    em_beacon_metrics_query_t q = m_bcn_query;
+
+    q.op_class = m_bcn_chans[m_bcn_idx].first;
+    q.channel_num = m_bcn_chans[m_bcn_idx].second;
+    q.num_ap_channel_rprt = 0;
+    m_bcn_idx++;
+    // a report brings its own backoff; without one the next request follows the measurement
+    m_bcn_next_ms = now_ms() + BCN_DURATION_TU + BCN_BACKOFF_MS;
+    if (m_bcn_idx >= m_bcn_chans.size()) {
+        m_bcn_end_ms = now_ms() + BCN_OVERALL_TIMEOUT_MS + BCN_DURATION_TU;
+    }
+    send_beacon_query_req(&q);
+}
+
+void em_agent_t::process_beacon_query_seq()
+{
+    uint64_t now = now_ms();
+
+    if (now >= m_bcn_end_ms) {
+        em_printfout("Beacon Query sequence timed out, received %zu of %zu reports", m_bcn_rx, m_bcn_chans.size());
+        em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
+        unsigned int num = static_cast<unsigned int>(m_data_model.flush_beacon_report(&m_bcn_query, pcmd));
+        if (num > 0 && m_orch->submit_commands(pcmd, num) > 0) {
+            em_printfout("submitted beacon report cmd for orchestration");
+        }
+        end_beacon_query_seq();
+    } else if (m_bcn_idx < m_bcn_chans.size() && now >= m_bcn_next_ms) {
+        send_next_beacon_query();
+    }
+}
+
+void em_agent_t::send_beacon_query_req(const em_beacon_metrics_query_t *query_params)
+{
+    raw_data_t l_bus_data;
+    beacon_query_params_t beacon_query = {0};
+    wifi_BeaconRequest_t *beacon_req = &beacon_query.data;
+    bus_error_t rc;
+    wifi_bus_desc_t *desc;
+    int total_ch = 0;
+    const int max_hal_ch = MAX_CHANNELS_REPORT;
 
     em_printfout("Beacon Query forwarding to OW for sta: %s", util::mac_to_string(query_params->sta_mac_addr).c_str());
     beacon_req->opClass = query_params->op_class;
@@ -1438,13 +1526,42 @@ void em_agent_t::handle_beacon_report(em_bus_event_t *evt)
 {
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     unsigned int num = 0;
+    const bool seq = !m_bcn_chans.empty();
+    const bool busy = m_orch->is_cmd_type_in_progress(evt);
 
-    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+    if (busy && !seq) {
         em_printfout("analyze_beacon_report in progress");
-    } else if ((num = static_cast<unsigned int>(m_data_model.analyze_beacon_report(evt, pcmd))) == 0) {
-        em_printfout("analyze_beacon_report failed");
+        return;
+    }
+
+    m_data_model.m_bcn_seq_active = seq;
+    m_data_model.m_bcn_seq_last = seq && m_bcn_idx >= m_bcn_chans.size() && (m_bcn_rx + 1 >= m_bcn_chans.size());
+    memcpy(m_data_model.m_bcn_seq_sta, m_bcn_query.sta_mac_addr, sizeof(mac_address_t));
+    num = static_cast<unsigned int>(m_data_model.analyze_beacon_report(evt, pcmd));
+    m_data_model.m_bcn_seq_active = false;
+
+    bool seq_done = false;
+    if (seq && m_data_model.m_bcn_seq_matched) {
+        m_bcn_rx++;
+        m_bcn_next_ms = now_ms() + BCN_BACKOFF_MS;
+        seq_done = (m_bcn_idx >= m_bcn_chans.size() && m_bcn_rx >= m_bcn_chans.size());
+    }
+
+    if (num == 0) {
+        if (!seq || !m_data_model.m_bcn_seq_matched) {
+            em_printfout("analyze_beacon_report failed");
+        }
+    } else if (busy && !seq_done) {
+        em_printfout("analyze_beacon_report in progress");
+        for (unsigned int i = 0; i < num; i++) {
+            delete pcmd[i];
+        }
     } else if (m_orch->submit_commands(pcmd, num) > 0) {
         em_printfout("submitted beacon report cmd for orchestration");
+    }
+
+    if (seq_done) {
+        end_beacon_query_seq();
     }
 }
 
@@ -1762,6 +1879,9 @@ void em_agent_t::handle_1s_tick()
 void em_agent_t::handle_250ms_tick()
 {
     m_orch->handle_timeout();
+    if (!m_bcn_chans.empty()) {
+        process_beacon_query_seq();
+    }
 }
 
 int em_agent_t::refresh_onewifi_subdoc(const char * log_name, const webconfig_subdoc_type_t type)

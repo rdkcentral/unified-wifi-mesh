@@ -2664,23 +2664,6 @@ invalid:
             }
             return bus_error_invalid_input;
         }
-        /* Root cause: OneWifi's wifi_BeaconRequest_t::channelReport carries a single
-         * opClass for the whole flattened channel list -- em_agent.cpp's
-         * send_beacon_query() assigns beacon_req->channelReport.opClass only from the
-         * first AP Channel Report and merges every report's channels under it. Multiple
-         * reports with different Operating Class values therefore can't be represented
-         * on the wire today, so reject rather than silently send channels under the
-         * wrong operating class. Remove this check once OneWifi's HAL struct supports a
-         * per-report operating class. */
-        if (c > 0 && ch_rep_item->op_class != ch_rep_items[0].op_class) {
-            em_printfout("APChannelReport[%d] op_class %d differs from APChannelReport[0] op_class %d; "
-                "multiple operating classes are not supported by the HAL channel report today",
-                c, ch_rep_item->op_class, ch_rep_items[0].op_class);
-            if (output_params) {
-                *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
-            }
-            return bus_error_invalid_input;
-        }
     }
     if (!bssid[0]) {
         /* If BSSID is not provided, use wildcard BBSID */
