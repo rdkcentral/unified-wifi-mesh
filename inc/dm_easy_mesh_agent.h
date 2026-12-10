@@ -189,6 +189,23 @@ public:
 	 */
 	int analyze_channel_sel_req(em_bus_event_t *evt, wifi_bus_desc_t *desc,bus_handle_t *bus_hdl);
 
+	/**!
+	 * @brief Writes the channels a radio must not use to OneWifi.
+	 *
+	 * The list holds the channels the Channel Preference TLV marks non-operable and
+	 * is set on Device.WiFi.X_RDKCENTRAL-COM_StartACS; the platform selects the channel.
+	 *
+	 * @param[in] desc Pointer to the WiFi bus descriptor.
+	 * @param[in] bus_hdl Handle to the bus.
+	 * @param[in] channel_sel Pointer to the parsed channel selection request data.
+	 * @param[in] radio_name Name OneWifi knows the radio by (e.g. "radio1").
+	 *
+	 * @retval 0 on success.
+	 * @retval Non-zero error code on failure.
+	 */
+	int send_acs_subdoc(wifi_bus_desc_t *desc, bus_handle_t *bus_hdl, op_class_channel_sel *channel_sel,
+	                    const char *radio_name);
+
     /**!
 	 * @brief Analyzes the csa beacon frame received.
 	 *
