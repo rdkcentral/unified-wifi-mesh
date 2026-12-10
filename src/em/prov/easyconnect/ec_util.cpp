@@ -39,6 +39,12 @@ std::optional<const ec_attribute_t> ec_util::get_attrib(uint8_t *buff, size_t le
         const uint16_t curr_data_len = SWAP_LITTLE_ENDIAN(attrib->length);
         const size_t attr_len = get_ec_attr_size(curr_data_len);
         if (curr_id == id) {
+             size_t remaining = len - total_len;
+             if (offsetof(ec_net_attribute_t, data) + curr_data_len > remaining) {
+                 fprintf(stderr, "Invalid attribute length %u (remaining=%zu)\n", curr_data_len, remaining);
+                 return std::nullopt;
+             }
+
             // Create a copy of the found attrib, but with host byte ordering
             ec_attribute_t host_attr = {
                 .attr_id = curr_id,
