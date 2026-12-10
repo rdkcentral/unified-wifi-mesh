@@ -7668,7 +7668,7 @@ char* dm_easy_mesh_ctrl_t::get_sta_vht_caps_str(char *vht_cap_hex, char *buf, si
 
 /* Locate the HE Capabilities element in the sta's stored (re)assoc frame body. */
 bool dm_easy_mesh_ctrl_t::find_sta_he_caps(em_sta_info_t *si, const unsigned char **mac_caps,
-    const unsigned char **phy_caps)
+    const unsigned char **phy_caps, unsigned int *he_len)
 {
     unsigned int offset;
 
@@ -7687,11 +7687,39 @@ bool dm_easy_mesh_ctrl_t::find_sta_he_caps(em_sta_info_t *si, const unsigned cha
             (si->frame_body[offset + EM_IE_HDR_LEN] == EM_EXT_EID_HE_CAPS)) {
             *mac_caps = &si->frame_body[offset + EM_IE_HDR_LEN + 1];
             *phy_caps = &si->frame_body[offset + EM_IE_HDR_LEN + 1 + EM_HE_MAC_CAPS_LEN];
+            if (he_len != NULL) {
+                *he_len = len;
+            }
             return true;
         }
         offset += EM_IE_HDR_LEN + static_cast<unsigned int>(len);
     }
     return false;
+}
+
+char* dm_easy_mesh_ctrl_t::get_sta_he_mcsnss_str(em_sta_info_t *si, char *buf, size_t buf_len)
+{
+    const unsigned char *m = NULL, *p = NULL;
+    unsigned int he_len = 0, mcs_len = EM_MIN_HE_MCS_LEN, avail;
+
+    buf[0] = '\0';
+    if (find_sta_he_caps(si, &m, &p, &he_len) == false) {
+        return buf;
+    }
+    if (p[0] & EM_HE_PHY0_CHWIDTH_160_5G) {
+        mcs_len += EM_MIN_HE_MCS_LEN;
+    }
+    if (p[0] & EM_HE_PHY0_CHWIDTH_8080_5G) {
+        mcs_len += EM_MIN_HE_MCS_LEN;
+    }
+    avail = he_len - 1 - EM_HE_MAC_CAPS_LEN - EM_HE_PHY_CAPS_LEN;
+    if (mcs_len > avail) {
+        return buf;
+    }
+
+    std::string encoded = em_crypto_t::base64_encode(p + EM_HE_PHY_CAPS_LEN, mcs_len);
+    snprintf(buf, buf_len, "%s", encoded.c_str());
+    return buf;
 }
 
 static const char *sta_wifi6_cap_members[] = {
@@ -7727,9 +7755,7 @@ bool dm_easy_mesh_ctrl_t::sta_wifi6_cap_value(em_sta_info_t *si, const char *par
     if (find_sta_he_caps(si, &m, &p) == false) {
         return true;
     }
-    if (strcmp(param, "MCSNSS") == 0) {
-        *out = true; /* supported HE-MCS and NSS set is always present */
-    } else if (strcmp(param, "HE160") == 0) {
+    if (strcmp(param, "HE160") == 0) {
         *out = (p[0] & EM_HE_PHY0_CHWIDTH_160_5G) != 0;
     } else if (strcmp(param, "HE8080") == 0) {
         *out = (p[0] & EM_HE_PHY0_CHWIDTH_8080_5G) != 0;
@@ -9947,6 +9973,10 @@ bus_error_t dm_easy_mesh_ctrl_t::sta_get_inner(char *event_name, raw_data_t *p_d
         rc = dm_ctrl->raw_data_set(p_data, 0U);
     } else if (strcmp(param, "MeasurementReport") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, get_sta_measurement_report_str(si).c_str());
+    } else if (strcmp(param, "MCSNSS") == 0) {
+        char mcsnss_str[64] = {0};
+        dm_ctrl->get_sta_he_mcsnss_str(si, mcsnss_str, sizeof(mcsnss_str));
+        rc = dm_ctrl->raw_data_set(p_data, mcsnss_str);
     } else {
         bool wifi6_val = false;
         if (dm_ctrl->sta_wifi6_cap_value(si, param, &wifi6_val)) {
@@ -10068,8 +10098,14 @@ bus_error_t dm_easy_mesh_ctrl_t::sta_tget_params(dm_easy_mesh_t *dm, const char 
         for (unsigned int wi = 0; wi < sizeof(sta_wifi6_cap_members) / sizeof(sta_wifi6_cap_members[0]); wi++) {
             bool wifi6_val = false;
             em_long_string_t wifi6_name;
-            (void)dm_ctrl->sta_wifi6_cap_value(si, sta_wifi6_cap_members[wi], &wifi6_val);
             snprintf(wifi6_name, sizeof(wifi6_name), "WiFi6Capabilities.%s", sta_wifi6_cap_members[wi]);
+            if (strcmp(sta_wifi6_cap_members[wi], "MCSNSS") == 0) {
+                char mcsnss_str[64] = {0};
+                dm_ctrl->get_sta_he_mcsnss_str(si, mcsnss_str, sizeof(mcsnss_str));
+                dm_ctrl->property_append_tail(property, root, idx, wifi6_name, mcsnss_str);
+                continue;
+            }
+            (void)dm_ctrl->sta_wifi6_cap_value(si, sta_wifi6_cap_members[wi], &wifi6_val);
             dm_ctrl->property_append_tail(property, root, idx, wifi6_name, wifi6_val);
         }
         dm_ctrl->property_append_tail(property, root, idx, "LastDataDownlinkRate", si->last_dl_rate);
