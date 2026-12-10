@@ -71,10 +71,16 @@ void em_orch_agent_t::orch_transient(em_cmd_t *pcmd, em_t *em)
         stats->time = 0;
     }
 
-    if (stats->time > EM_MAX_CMD_GEN_TTL) {
+    // The Backhaul Steering Response is due 10 seconds after the request
+    if ((stats->time > EM_MAX_CMD_GEN_TTL) ||
+        ((pcmd->get_type() == em_cmd_type_backhaul_steer) && (stats->time >= EM_MAX_CMD_GEN_TTL))) {
         em_printfout("Canceling cmd: %s because time limit exceeded\n", pcmd->get_cmd_name());
         cancel_command(pcmd->get_type());
-    	if (em->get_state() < em_state_agent_topo_synchronized) {
+        if (pcmd->get_type() == em_cmd_type_backhaul_steer) {
+            // pre_process_cancel has answered the steer. The elapsed time is kept per
+            // command type: the next steer starts from zero.
+            reset_cmd_time(m_cmd_map, em_cmd_type_backhaul_steer);
+        } else if (em->get_state() < em_state_agent_topo_synchronized) {
 	    	em->set_state(em_state_agent_unconfigured);
 		} else {
 	    	em->set_state(em_state_agent_topo_synchronized);
@@ -133,6 +139,12 @@ bool em_orch_agent_t::is_em_ready_for_orch_fini(em_cmd_t *pcmd, em_t *em)
 
         case em_cmd_type_btm_report:
             if (em->get_state() == em_state_agent_configured) {
+                return true;
+            }
+            break;
+
+        case em_cmd_type_backhaul_steer:
+            if (em->is_bh_steer_in_progress() == false) {
                 return true;
             }
             break;
@@ -231,6 +243,9 @@ bool em_orch_agent_t::is_em_ready_for_orch_exec(em_cmd_t *pcmd, em_t *em)
             (em->get_state() >= em_state_agent_topo_synchronized)){
             return true;
         }
+    } else if (pcmd->m_type == em_cmd_type_backhaul_steer) {
+        // The steer is tracked by the node itself, not by its state.
+        return true;
     }
 
     return false;
@@ -239,7 +254,9 @@ bool em_orch_agent_t::is_em_ready_for_orch_exec(em_cmd_t *pcmd, em_t *em)
 
 void em_orch_agent_t::pre_process_cancel(em_cmd_t *pcmd, em_t *em)
 {
-
+    if ((pcmd != NULL) && (em != NULL) && (pcmd->get_type() == em_cmd_type_backhaul_steer)) {
+        em->handle_bh_steer_timeout();
+    }
 }
 
 bool em_orch_agent_t::pre_process_orch_op(em_cmd_t *pcmd)
@@ -310,6 +327,7 @@ bool em_orch_agent_t::pre_process_orch_op(em_cmd_t *pcmd)
         case dm_orch_type_op_channel_report:
         case dm_orch_type_beacon_report:
         case dm_orch_type_vendor_data:
+        case dm_orch_type_backhaul_steer:
             break;
 
         case dm_orch_type_sta_link_metrics:
@@ -495,6 +513,13 @@ unsigned int em_orch_agent_t::build_candidates(em_cmd_t *pcmd)
             case em_cmd_type_vendor_data:
                 // Vendor data is sent once via the first non-AL EM.
                 if (!(em->is_al_interface_em()) && (count == 0)) {
+                    queue_push(pcmd->m_em_candidates, em);
+                    count++;
+                }
+                break;
+
+            case em_cmd_type_backhaul_steer:
+                if (em->is_al_interface_em()) {
                     queue_push(pcmd->m_em_candidates, em);
                     count++;
                 }

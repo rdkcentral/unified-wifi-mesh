@@ -153,6 +153,26 @@ void em_orch_ctrl_t::orch_transient(em_cmd_t *pcmd, em_t *em)
             break;
         }
 
+        case em_cmd_type_backhaul_steer: {
+            /* Honor the TimeOut argument of SteerWiFiBackhaul(). With 0
+             * the agent answers 10 seconds after the request at the latest,
+             * so the wait is the general TTL plus the time the response needs
+             * to arrive. The extended TTL is the upper bound so a bad input
+             * cannot pin the command forever. */
+            unsigned int timeout_ms = pcmd->m_param.u.backhaul_steer_params.timeout;
+            unsigned int ttl = (timeout_ms / 1000) + (((timeout_ms % 1000) != 0) ? 1 : 0);
+            if (ttl == 0) {
+                ttl = EM_MAX_CMD_GEN_TTL + 5;
+            } else if (ttl > (EM_MAX_CMD_GEN_TTL + EM_MAX_CMD_EXT_TTL)) {
+                ttl = EM_MAX_CMD_GEN_TTL + EM_MAX_CMD_EXT_TTL;
+            }
+            if (stats->time > ttl) {
+                em_printfout("Canceling cmd: %s because time limit exceeded", pcmd->get_cmd_name());
+                cancel_command(pcmd->get_type());
+            }
+            break;
+        }
+
         default:
         if (stats->time > EM_MAX_CMD_GEN_TTL)
         {
@@ -257,6 +277,13 @@ bool em_orch_ctrl_t::is_em_ready_for_orch_fini(em_cmd_t *pcmd, em_t *em)
             }
             break;
 
+        case em_cmd_type_backhaul_steer:
+            // Other messages change the state of the node while the response is awaited.
+            if (em->is_bh_steer_in_progress() == false) {
+                return true;
+            }
+            break;
+
         case em_cmd_type_sta_disassoc:
             if (em->get_client_assoc_ctrl_req_tx_count() >= EM_MAX_CLIENT_ASSOC_CTRL_REQ_TX_THRESH) {
                 em->set_client_assoc_ctrl_req_tx_count(0);
@@ -331,6 +358,7 @@ bool em_orch_ctrl_t::is_em_ready_for_orch_exec(em_cmd_t *pcmd, em_t *em)
         case em_cmd_type_set_radio:
         case em_cmd_type_mld_reconfig:
         case em_cmd_type_start_dpp:
+        case em_cmd_type_backhaul_steer:
             return true;
 
         case em_cmd_type_em_config:
@@ -449,6 +477,24 @@ void em_orch_ctrl_t::pre_process_cancel(em_cmd_t *pcmd, em_t *em)
             em->reset_unassoc_query_tx();
             em->set_state(em_state_ctrl_configured);
             break;
+
+        case em_cmd_type_backhaul_steer: {
+            // Timed out waiting for the agent's response; report the failure and reset so the EM is not stuck.
+            em_bh_steer_result_t result;
+            em_cmd_backhaul_steer_params_t *params = &pcmd->m_param.u.backhaul_steer_params;
+
+            em_printfout("Cancel received for Backhaul Steering command, transitioning to configured state");
+            memset(&result, 0, sizeof(em_bh_steer_result_t));
+            memcpy(result.al_mac, params->al_mac, sizeof(mac_address_t));
+            memcpy(result.sta_mac, params->sta_mac, sizeof(mac_address_t));
+            memcpy(result.target_bssid, params->target_bssid, sizeof(bssid_t));
+            result.result_code = 0x01;
+            m_mgr->io_process(em_bus_event_type_bh_steer_result, reinterpret_cast<unsigned char *>(&result),
+                sizeof(em_bh_steer_result_t));
+            em->end_bh_steer_wait(params->sta_mac, params->target_bssid);
+            em->set_state(em_state_ctrl_configured);
+            break;
+        }
 
         default:
             break;
@@ -738,6 +784,23 @@ unsigned int em_orch_ctrl_t::build_candidates(em_cmd_t *pcmd)
                         em_printfout("Skipping radio (BSSID not owned by this EM)\n");
                         break;
                     }
+                    queue_push(pcmd->m_em_candidates, em);
+                    count++;
+                }
+                break;
+
+            case em_cmd_type_backhaul_steer:
+                /**
+                 * Send to the first radio level em_t that belongs to the target agent.
+                 * AL interface em_t instances are skipped because remote agents are only
+                 * represented in the em_map via their radio em_t instances.
+                 * count == 0 ensures we enqueue exactly one candidate (all radios share
+                 * the same AL MAC and in AL-SAP mode routing is by AL MAC anyway).
+                 */
+                if (count == 0 &&
+                    em->is_al_interface_em() == false &&
+                    memcmp(em->get_data_model()->get_agent_al_interface_mac(),
+                           pcmd->m_param.u.backhaul_steer_params.al_mac, sizeof(mac_address_t)) == 0) {
                     queue_push(pcmd->m_em_candidates, em);
                     count++;
                 }
