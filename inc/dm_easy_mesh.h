@@ -55,6 +55,9 @@ class dm_easy_mesh_t {
     bool m_is_ctlr = false;
     // Guards station maps and associated-STA-MLD rows shared between manager and radio threads.
     std::mutex m_sta_map_mutex;
+    // Serializes channel-preference query MID correlation across an agent's radio threads.
+    std::mutex m_channel_pref_query_mutex;
+    friend class em_channel_t;
 
 public:
     webconfig_subdoc_data_t *m_wifi_data;
