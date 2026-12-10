@@ -2335,6 +2335,46 @@ public:
     bool is_sta_mld(mac_address_t sta_mac);
 
 	/**!
+	 * @brief Finds the associated Client MLD whose MLD MAC address matches sta_mld_mac.
+	 *
+	 * @param[in] sta_mld_mac Client MLD MAC address.
+	 *
+	 * @returns em_assoc_sta_mld_info_t* Client MLD, or NULL if sta_mld_mac is not a Client MLD.
+	 */
+	em_assoc_sta_mld_info_t *find_assoc_sta_mld_info(const mac_address_t sta_mld_mac);
+
+	/**!
+	 * @brief Finds the STA row of one Affiliated STA of a Client MLD.
+	 *
+	 * OneWifi normalizes an MLD client's MACAddress to its Client MLD MAC, and the
+	 * data model stores one STA row per link BSSID using that MLD MAC as the row ID.
+	 * The affiliated link MAC is used when reporting metrics, not for row lookup.
+	 *
+	 * @param[in] assoc_sta_mld_info Client MLD the Affiliated STA belongs to.
+	 * @param[in] affiliated_sta Affiliated STA metadata; its BSSID selects the row.
+	 * @param[in] target STA map to search (consolidated, associated or disassociated).
+	 *
+	 * @returns dm_sta_t* STA row, or NULL if the link has no row.
+	 */
+	dm_sta_t *find_affiliated_sta(em_assoc_sta_mld_info_t *assoc_sta_mld_info, em_affiliated_sta_info_t *affiliated_sta,
+		em_target_sta_map_t target = em_target_sta_map_consolidated);
+
+	/**!
+	 * @brief Finds the STA row associated with an affiliated link MAC address.
+	 *
+	 * Resolves the link MAC through Client MLD affiliation metadata, then finds
+	 * the STA row using its Client MLD MAC and link BSSID.
+	 *
+	 * @param[in] link_addr Affiliated STA link MAC address.
+	 * @param[in] bssid Optional BSSID filter; NULL matches any affiliated BSSID.
+	 * @param[in] target STA map to search (consolidated, associated or disassociated).
+	 *
+	 * @returns dm_sta_t* STA row, or NULL if no matching affiliated link exists.
+	 */
+	dm_sta_t *find_affiliated_sta_by_link_addr(mac_address_t link_addr, const bssid_t *bssid,
+		em_target_sta_map_t target = em_target_sta_map_consolidated);
+
+	/**!
 	 * @brief Converts a byte array to a hexadecimal string representation.
 	 *
 	 * This function takes a byte array and converts it into a hexadecimal string.

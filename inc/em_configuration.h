@@ -295,22 +295,6 @@ class em_configuration_t {
 	int create_bsta_mld_config_tlv(unsigned char *buff);
     
 	/**!
-	 * @brief Creates an association station MLD configuration report TLV.
-	 *
-	 * This function generates a TLV (Type-Length-Value) report for the association
-	 * station MLD (Multi-Link Device) configuration and stores it in the provided buffer.
-	 *
-	 * @param[out] buff Pointer to the buffer where the TLV report will be stored.
-	 *
-	 * @returns int
-	 * @retval 0 on success.
-	 * @retval -1 on failure.
-	 *
-	 * @note Ensure that the buffer is allocated with sufficient size before calling this function.
-	 */
-	int create_assoc_sta_mld_config_report_tlv(unsigned char *buff);
-    
-	/**!
 	 * @brief Creates a TID to link map policy TLV.
 	 *
 	 * This function is responsible for creating a TID to link map policy TLV using the provided buffer.
@@ -852,7 +836,6 @@ class em_configuration_t {
 	 */
 	int handle_topology_notification(unsigned char *buff, unsigned int len);
 	int handle_bsta_radio_cap(unsigned char *buff, unsigned int len);
-	int handle_assoc_sta_mld_conf_rep_tlv(unsigned char *buff, unsigned int len);
 
 	/**!
 	 * @brief Handles the operational BSS for the access point.
@@ -1685,6 +1668,34 @@ public:
 	 * @retval -1 on failure
 	 */
 	int send_client_disassoc_stats_msg(const em_client_disassoc_stats_evt_data_t *evt);
+
+	/**!
+	 * @brief Creates the value of one Associated STA MLD Configuration Report TLV (17.2.98).
+	 *
+	 * Used by the Topology Response (one TLV per Client MLD) and, being public, by the
+	 * Associated STA Link Metrics Response in em_metrics_t.
+	 *
+	 * @param[out] buff Pointer to the buffer where the TLV value will be stored.
+	 * @param[in] assoc_sta_mld_info Client MLD to be reported.
+	 *
+	 * @returns short Length of the TLV value.
+	 */
+	short create_assoc_sta_mld_config_report_tlv(unsigned char *buff, em_assoc_sta_mld_info_t &assoc_sta_mld_info);
+
+	/**!
+	 * @brief Handles an Associated STA MLD Configuration Report TLV (17.2.98).
+	 *
+	 * Used by Topology Response and Associated STA Link Metrics Response handling.
+	 * Stages the Client MLD affiliation metadata in the data model and queues
+	 * the association update for the controller thread.
+	 *
+	 * @param[in] buff TLV value buffer, excluding the TLV header.
+	 * @param[in] len Length of the TLV value in bytes.
+	 *
+	 * @retval 0 Metadata staged and controller update queued.
+	 * @retval -1 Buffer is NULL, value is too short, or data model is unavailable.
+	 */
+	int handle_assoc_sta_mld_conf_rep_tlv(unsigned char *buff, unsigned int len);
 
 	/**!
 	 * @brief Evaluates Unsuccessful Association Policy and sends a Failed Connection message if permitted.
