@@ -107,6 +107,10 @@ public:
 	 */
 	void orch_transient(em_cmd_t *pcmd, em_t *em);
 
+	void on_no_candidates(em_cmd_t *pcmd);
+	void on_em_cmd_fini(em_cmd_t *pcmd, em_t *em);
+	void on_cmd_destroyed(em_cmd_type_t type);
+
 public:
     
 	/**!
