@@ -47,37 +47,25 @@ void dm_assoc_sta_mld_t::encode(cJSON *obj)
     //TODO: needs to be implemnented
 }
 
-void dm_assoc_sta_mld_t::encode_metrics(cJSON *obj, hash_map_t *sta_map)
+void dm_assoc_sta_mld_t::encode_metrics(cJSON *obj)
 {
     mac_addr_str_t mac_str;
-    em_sta_info_t *si = NULL;
-    dm_sta_t *sta;
-
-    /* The station rows of an MLD client carry the MLD MAC address as their ID */
-    sta = static_cast<dm_sta_t *> (hash_map_get_first(sta_map));
-    while (sta != NULL) {
-        si = sta->get_sta_info();
-        if (si->associated && memcmp(m_assoc_sta_mld_info.mac_addr, si->id, sizeof(mac_addr_t)) == 0) {
-            break;
-        }
-        sta = static_cast<dm_sta_t *> (hash_map_get_next(sta_map, sta));
-        si = NULL;
-    }
 
     dm_easy_mesh_t::macbytes_to_string(m_assoc_sta_mld_info.mac_addr, mac_str);
     cJSON_AddStringToObject(obj, "MLDMACAddress", mac_str);
-    cJSON_AddNumberToObject(obj, "BytesSent", si ? si->bytes_tx : 0);
-    cJSON_AddNumberToObject(obj, "BytesReceived", si ? si->bytes_rx : 0);
-    cJSON_AddNumberToObject(obj, "PacketsSent", si ? si->pkts_tx : 0);
-    cJSON_AddNumberToObject(obj, "PacketsReceived", si ? si->pkts_rx : 0);
-    cJSON_AddNumberToObject(obj, "ErrorsSent", si ? si->errors_tx : 0);
-    cJSON_AddNumberToObject(obj, "ErrorsReceived", si ? si->errors_rx : 0);
-    cJSON_AddNumberToObject(obj, "RetransCount", si ? si->retrans_count : 0);
+    cJSON_AddNumberToObject(obj, "BytesSent", m_client_traffic_stats.tx_bytes);
+    cJSON_AddNumberToObject(obj, "BytesReceived", m_client_traffic_stats.rx_bytes);
+    cJSON_AddNumberToObject(obj, "PacketsSent", m_client_traffic_stats.tx_pkts);
+    cJSON_AddNumberToObject(obj, "PacketsReceived", m_client_traffic_stats.rx_pkts);
+    cJSON_AddNumberToObject(obj, "ErrorsSent", m_client_traffic_stats.tx_pkt_errors);
+    cJSON_AddNumberToObject(obj, "ErrorsReceived", m_client_traffic_stats.rx_pkt_errors);
+    cJSON_AddNumberToObject(obj, "RetransCount", m_client_traffic_stats.retx_cnt);
 }
 
 void dm_assoc_sta_mld_t::operator = (const dm_assoc_sta_mld_t& obj)
 {
     if (this == &obj) { return; }
+    m_client_traffic_stats = obj.m_client_traffic_stats;
     memcpy(&this->m_assoc_sta_mld_info.mac_addr ,&obj.m_assoc_sta_mld_info.mac_addr,sizeof(mac_address_t));
     memcpy(&this->m_assoc_sta_mld_info.ap_mld_mac_addr ,&obj.m_assoc_sta_mld_info.ap_mld_mac_addr,sizeof(mac_address_t));
     this->m_assoc_sta_mld_info.str = obj.m_assoc_sta_mld_info.str;
@@ -104,6 +92,7 @@ bool dm_assoc_sta_mld_t::operator == (const dm_assoc_sta_mld_t& obj)
     ret += !(this->m_assoc_sta_mld_info.nstr == obj.m_assoc_sta_mld_info.nstr);
     ret += !(this->m_assoc_sta_mld_info.emlsr == obj.m_assoc_sta_mld_info.emlsr);
     ret += !(this->m_assoc_sta_mld_info.emlmr == obj.m_assoc_sta_mld_info.emlmr);
+    ret += (memcmp(&m_client_traffic_stats, &obj.m_client_traffic_stats, sizeof(m_client_traffic_stats)) != 0);
     ret += !(this->m_assoc_sta_mld_info.num_affiliated_sta == obj.m_assoc_sta_mld_info.num_affiliated_sta);
     unsigned int num_sta = (this->m_assoc_sta_mld_info.num_affiliated_sta > EM_MAX_AP_MLD)
                            ? EM_MAX_AP_MLD : this->m_assoc_sta_mld_info.num_affiliated_sta;
@@ -131,6 +120,7 @@ dm_assoc_sta_mld_t::dm_assoc_sta_mld_t(em_assoc_sta_mld_info_t *assoc_sta_mld_in
 }
 
 dm_assoc_sta_mld_t::dm_assoc_sta_mld_t(const dm_assoc_sta_mld_t& assoc_sta_mld)
+    : m_client_traffic_stats(assoc_sta_mld.m_client_traffic_stats)
 {
     memcpy(&m_assoc_sta_mld_info, &assoc_sta_mld.m_assoc_sta_mld_info, sizeof(em_assoc_sta_mld_info_t));
 }

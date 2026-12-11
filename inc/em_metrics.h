@@ -168,23 +168,34 @@ class em_metrics_t {
 	 * @note Ensure that the buffer is properly allocated and the length is correctly specified.
 	 */
 	int handle_associated_sta_link_metrics_query(unsigned char *buff, unsigned int len);
-    
 	/**!
-	 * @brief Handles the response for associated station link metrics.
+	 * @brief Queues an Associated STA Link Metrics Response for ordered controller processing.
 	 *
-	 * This function processes the response data for associated station link metrics
-	 * received in the buffer.
+	 * Validates the complete message and event-size limit, then queues each
+	 * Associated STA MLD Configuration Report update before queuing an owned
+	 * copy of the response. This orders metadata updates before link metrics.
 	 *
-	 * @param[in] buff Pointer to the buffer containing the response data.
-	 * @param[in] len Length of the data in the buffer.
+	 * @param[in] buff Complete received 1905 frame, including Ethernet and CMDU headers.
+	 * @param[in] len Frame length in bytes.
 	 *
-	 * @returns int Status code indicating success or failure of the operation.
+	 * @retval 0 Metadata updates and the response were submitted to the controller queue.
+	 * @retval -1 Context, message length, validation, or MLD TLV handling failed.
 	 *
-	 * @note Ensure that the buffer is properly allocated and the length is correctly
-	 * specified to avoid buffer overflows.
+	 * @note A failure does not roll back metadata updates already queued.
 	 */
-	int handle_associated_sta_link_metrics_resp(unsigned char *buff, unsigned int len);
-    
+	int handle_associated_sta_link_metrics_resp_msg(unsigned char *buff, unsigned int len);
+
+	/**!
+	 * @brief Queues an owned AP Metrics Response frame for controller-thread processing.
+	 *
+	 * @param[in] buff Complete received 1905 frame, including Ethernet and CMDU headers.
+	 * @param[in] len Frame length in bytes, bounded by EM_MAX_EVENT_DATA_LEN.
+	 *
+	 * @retval 0 Response submitted to the controller queue.
+	 * @retval -1 Invalid frame buffer, length, or manager.
+	 */
+	int handle_ap_metrics_response_msg(unsigned char *buff, unsigned int len);
+
 	/**!
 	 * @brief Handles the association station link metrics TLV.
 	 *
@@ -290,34 +301,18 @@ class em_metrics_t {
   	/**!
 	 * @brief Handles the associated station traffic statistics.
 	 *
-	 * This function processes the traffic statistics for a given associated station.
+	 * Updates whole-client totals, or BSSID-scoped counters for legacy reports.
+	 * Reports without a matching row are logged and rejected.
 	 *
 	 * @param[in] buff Pointer to the buffer containing traffic data.
-	 * @param[in] bssid BSSID of the last AP Metrics TLV read, tried first.
+	 * @param[in] tlv_len Length of the traffic statistics payload.
+	 * @param[in] bssid Optional BSSID for legacy per-link reports; NULL for whole-client totals.
 	 *
 	 * @returns int Status code indicating success or failure.
 	 *
-	 * @note Ensure that the buffer is properly allocated and the BSSID is valid before calling this function.
 	 */
-	int handle_assoc_sta_traffic_stats(unsigned char *buff, bssid_t bssid);
+	int handle_assoc_sta_traffic_stats(unsigned char *buff, unsigned int tlv_len, const bssid_t *bssid = NULL);
     
-	/**!
-	 * @brief Handles the access point metrics response.
-	 *
-	 * This function processes the metrics response received from the access point.
-	 *
-	 * @param[in] buff Pointer to the buffer containing the response data.
-	 * @param[in] len Length of the data in the buffer.
-	 * @param[in] peer_profile Profile of the peer that sent the response; em_profile_type_reserved
-	 * (unknown) is validated as em_profile_type_1.
-	 *
-	 * @returns int Status code indicating success or failure of the operation.
-	 * @retval 0 on success.
-	 * @retval -1 on failure.
-	 *
-	 * @note Ensure that the buffer is properly allocated and the length is correctly specified.
-	 */
-	virtual int handle_ap_metrics_response(unsigned char *buff, unsigned int len, em_profile_type_t peer_profile);
 	int handle_vendor_msg(unsigned char *buff, unsigned int len);
 
   	/**!
@@ -347,6 +342,27 @@ class em_metrics_t {
 	int handle_ap_ext_metrics_tlv(unsigned char *buff, unsigned int tlv_len);
 
 	/**!
+	 * @brief Stores Affiliated AP Metrics separately from BSS-wide counters,
+	 * keyed by the TLV's BSSID.
+	 *
+	 * @param[in] buff TLV value.
+	 * @param[in] tlv_len Length of the TLV value.
+	 *
+	 * @returns 0 on success, -1 if invalid or no matching affiliated AP exists.
+	 */
+	int handle_affiliated_ap_metrics_tlv(unsigned char *buff, unsigned int tlv_len);
+
+	/**!
+	 * @brief Updates the per-link STA counters from an Affiliated STA Metrics TLV.
+	 *
+	 * @param[in] buff TLV value.
+	 * @param[in] tlv_len Length of the TLV value.
+	 *
+	 * @returns 0 on success, -1 if invalid or no matching affiliated STA row exists.
+	 */
+	int handle_affiliated_sta_metrics_tlv(unsigned char *buff, unsigned int tlv_len);
+
+	/**!
 	 * @brief Handles the Radio Metrics tlv.
 	 *
 	 * This function stores the radio noise and transmit/receive metrics into the radio.
@@ -367,7 +383,7 @@ class em_metrics_t {
 	 * station link metrics and stores it in the provided buffer.
 	 *
 	 * @param[out] buff Pointer to the buffer where the TLV will be stored.
-	 * @param[in] sta_mac MAC address of the station for which the metrics are being created.
+	 * @param[in] sta_mac MAC address to encode in the TLV.
 	 * @param[in] sta Pointer to the station data structure containing metrics information.
 	 *
 	 * @returns short The length of the TLV created.
@@ -385,7 +401,7 @@ class em_metrics_t {
 	 * for the station link metrics associated with a given station MAC address.
 	 *
 	 * @param[out] buff Buffer where the TLV will be stored.
-	 * @param[in] sta_mac MAC address of the station for which the metrics are being created.
+	 * @param[in] sta_mac MAC address to encode in the TLV.
 	 * @param[in] sta Pointer to the station data structure containing metrics information.
 	 *
 	 * @returns A short integer indicating the success or failure of the operation.
@@ -553,6 +569,28 @@ class em_metrics_t {
 	 * @note Ensure that the buffer is adequately sized to hold the TLV report.
 	 */
 	short create_assoc_wifi6_sta_sta_report_tlv(unsigned char *buff, const dm_sta_t *const sta);
+
+	/**!
+	 * @brief Creates an Associated STA Traffic Stats TLV value (17.2.35) for a Client MLD,
+	 * aggregated over all of its Affiliated STAs, falling back to retained disassociation rows.
+	 *
+	 * @param[out] buff Pointer to the buffer where the TLV value will be stored.
+	 * @param[in] assoc_sta_mld_info Client MLD to be reported.
+	 *
+	 * @returns short Length of the TLV value.
+	 */
+	short create_assoc_sta_mld_traffic_stats_tlv(unsigned char *buff, em_assoc_sta_mld_info_t *assoc_sta_mld_info);
+
+	/**!
+	 * @brief Creates an Affiliated AP Metrics TLV value (17.2.101), counting only
+	 * Client MLD traffic through the Affiliated AP's BSSID.
+	 *
+	 * @param[out] buff Pointer to the buffer where the TLV value will be stored.
+	 * @param[in] affiliated_ap Affiliated AP to be reported.
+	 *
+	 * @returns short Length of the TLV value.
+	 */
+	short create_affiliated_ap_metrics_tlv(unsigned char *buff, em_affiliated_ap_info_t *affiliated_ap);
 
 	int create_link_stats_alarm_tlv(unsigned char *buff);
 
@@ -747,6 +785,38 @@ class em_metrics_t {
 public:
 
 	/**!
+	 * @brief Processes an AP Metrics Response on the controller thread.
+	 *
+	 * Validates the frame and processes its TLVs in wire order, preserving BSSID context.
+	 *
+	 * @param[in] buff Complete received 1905 frame, including Ethernet and CMDU headers.
+	 * @param[in] len Frame length in bytes.
+	 * @param[in] peer_profile Source agent's profile; reserved falls back to Profile 1.
+	 *
+	 * @retval 0 Response processing completed.
+	 * @retval -1 Invalid context, length, or message.
+	 */
+	virtual int handle_ap_metrics_response(unsigned char *buff, unsigned int len, em_profile_type_t peer_profile);
+
+	/**!
+	 * @brief Processes an Associated STA Link Metrics Response on the controller thread.
+	 *
+	 * Validates the response, processes link metrics, error-code and vendor TLVs,
+	 * marks STA metrics for database update, and returns the EM to configured state.
+	 * Publishes topology when a client type is learned for the first time.
+	 *
+	 * @param[in] buff Complete received 1905 frame, including Ethernet and CMDU headers.
+	 * @param[in] len Frame length in bytes.
+	 *
+	 * @retval 0 Response processing completed.
+	 * @retval -1 Context, frame length, or message validation failed.
+	 *
+	 * @note MLD metadata updates must be applied before this call; this handler
+	 * does not process or requeue Associated STA MLD Configuration Report TLVs.
+	 */
+	int handle_associated_sta_link_metrics_resp(unsigned char *buff, unsigned int len);
+
+	/**!
 	 * @brief Forgets the outstanding Unassociated STA Link Metrics Query, so that the
 	 * next command sends a new one.
 	 */
@@ -766,6 +836,22 @@ public:
 	 * @note Ensure that the buffer is large enough to hold the TLV data.
 	 */
 	virtual short create_assoc_sta_traffic_stats_tlv(unsigned char *buff, const dm_sta_t *const sta);
+
+	/**!
+	 * @brief Creates an Affiliated STA Metrics TLV value (17.2.100).
+	 *
+	 * Resolves the STA row by MLD/link identity and BSSID, then encodes its
+	 * counters, falling back to retained disassociation rows. If neither row exists,
+	 * the TLV contains zero counters.
+	 *
+	 * @param[out] buff Pointer to the buffer where the TLV value will be stored.
+	 * @param[in] assoc_sta_mld_info Client MLD and affiliated link information.
+	 * @param[in] affiliated_sta Affiliated STA to be reported.
+	 *
+	 * @returns short Length of the TLV value, or zero for invalid arguments.
+	 */
+	short create_affiliated_sta_metrics_tlv(unsigned char *buff,
+		em_assoc_sta_mld_info_t *assoc_sta_mld_info, em_affiliated_sta_info_t *affiliated_sta);
 
 	short send_single_beacon_metrics_query_msg();
 
