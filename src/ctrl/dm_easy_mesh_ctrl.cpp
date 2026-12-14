@@ -951,6 +951,13 @@ bus_error_t em_ctrl_t::cmd_channelscan(const char *method_name, const bus_data_p
     size_t json_len = 0;
     bus_error_t rc;
 
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+
     param = strrchr(name, '.');
     if (param == NULL) {
         em_printfout("Invalid method name");
@@ -980,8 +987,20 @@ bus_error_t em_ctrl_t::cmd_channelscan(const char *method_name, const bus_data_p
 
     /* Extract device instance (numeric or alias) and find the dm object for
      * that device instance */
+    if (strlen(name) < sizeof(DATAELEMS_NETWORK)) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     name += sizeof(DATAELEMS_NETWORK);
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
     if (dm == NULL) {
         em_printfout("Device not found");
@@ -995,7 +1014,15 @@ bus_error_t em_ctrl_t::cmd_channelscan(const char *method_name, const bus_data_p
     /* Extract radio instance (numeric or alias), find the radio dm object
      * for that instance, and finally get info struct for radio dm object */
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+    
     dm_radio_t *radio = dm_ctrl->get_dm_radio(dm, instance, is_num);
+
     if (radio == NULL) {
         em_printfout("Radio not found");
         if (output_params) {
@@ -2095,6 +2122,13 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     size_t json_len = 0;
     bus_error_t rc;
 
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+
     param = strrchr(name, '.');
     if (param == NULL) {
         em_printfout("Invalid method name");
@@ -2124,8 +2158,20 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
 
     /* Extract device instance (numeric or alias) and find the dm object for
      * that device instance */
+    if (strlen(name) < sizeof(DATAELEMS_NETWORK)) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     name += sizeof(DATAELEMS_NETWORK);
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
     if (dm == NULL) {
         em_printfout("Device not found");
@@ -2139,6 +2185,12 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     /* Extract radio instance (numeric or alias), find the radio dm object
      * for that instance, and finally get info struct for radio dm object */
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_radio_t *radio = dm_ctrl->get_dm_radio(dm, instance, is_num);
     if (radio == NULL) {
         em_printfout("Radio not found");
@@ -2152,6 +2204,12 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     /* Extract bss instance (numeric or alias), find the bss dm object
      * for that instance, and finally get info struct for bss dm object */
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_bss_t *bss = dm_ctrl->get_dm_bss(dm, ri, instance, is_num);
     if (bss == NULL) {
         em_printfout("BSS not found");
@@ -2165,6 +2223,12 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     /* Extract sta instance (numeric or alias), find the sta dm object
      * for that instance, and finally get info struct for sta dm object */
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_sta_t *sta = dm_ctrl->get_dm_sta(dm, bi, instance, is_num);
     if (sta == NULL) {
         em_printfout("STA not found");
@@ -2995,6 +3059,13 @@ bus_error_t em_ctrl_t::cmd_disassociate(const char *method_name, const bus_data_
     bool silent = false, silent_set = false;
     bus_error_t rc;
 
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
+
     param = strrchr(name, '.');
     if (param == NULL) {
         em_printfout("Invalid method name");
@@ -3024,8 +3095,20 @@ bus_error_t em_ctrl_t::cmd_disassociate(const char *method_name, const bus_data_
 
     /* Extract device instance (numeric or alias) and find the dm object for
      * that device instance */
+    if (strlen(name) < sizeof(DATAELEMS_NETWORK)) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     name += sizeof(DATAELEMS_NETWORK);
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
     if (dm == NULL) {
         em_printfout("Device not found");
@@ -3039,6 +3122,12 @@ bus_error_t em_ctrl_t::cmd_disassociate(const char *method_name, const bus_data_
     /* Extract radio instance (numeric or alias), find the radio dm object
      * for that instance, and finally get info struct for radio dm object */
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_radio_t *radio = dm_ctrl->get_dm_radio(dm, instance, is_num);
     if (radio == NULL) {
         em_printfout("Radio not found");
@@ -3052,6 +3141,12 @@ bus_error_t em_ctrl_t::cmd_disassociate(const char *method_name, const bus_data_
     /* Extract bss instance (numeric or alias), find the bss dm object
      * for that instance, and finally get info struct for bss dm object */
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_bss_t *bss = dm_ctrl->get_dm_bss(dm, ri, instance, is_num);
     if (bss == NULL) {
         em_printfout("BSS not found");
@@ -3065,6 +3160,12 @@ bus_error_t em_ctrl_t::cmd_disassociate(const char *method_name, const bus_data_
     /* Extract sta instance (numeric or alias), find the sta dm object
      * for that instance, and finally get info struct for sta dm object */
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        }
+        return bus_error_invalid_input;
+    }
     dm_sta_t *sta = dm_ctrl->get_dm_sta(dm, bi, instance, is_num);
     if (sta == NULL) {
         em_printfout("STA not found");
@@ -4881,6 +4982,7 @@ int dm_easy_mesh_ctrl_t::analyze_remove_device(em_bus_event_t *evt, em_cmd_t *pc
 	mac_addr_str_t	mac_str;
 	dm_easy_mesh_t *dm = NULL;
 	em_cmd_t *tmp_cmd;
+	em_cmd_t *next_cmd;
 	em_long_string_t wfa;	
 
     subdoc = &evt->u.subdoc;
@@ -4910,9 +5012,21 @@ int dm_easy_mesh_ctrl_t::analyze_remove_device(em_bus_event_t *evt, em_cmd_t *pc
         return 0;
 	}
 
+	if (cJSON_GetArraySize(dev_list_obj) > 32) {
+        printf("%s:%d: DeviceList has more than 32 devices\n", __func__, __LINE__);
+        cJSON_Delete(obj);
+        return EM_PARSE_ERR_CONFIG;
+        }
+
 	for (i = 0; i < cJSON_GetArraySize(dev_list_obj); i++) {
 		id_obj = cJSON_GetObjectItem(cJSON_GetArrayItem(dev_list_obj, i), "ID");
 		tmp = cJSON_GetStringValue(id_obj);
+		if (tmp == NULL) {
+                printf("%s:%d: DeviceList entry %d has no ID string\n", __func__, __LINE__, i);
+                cJSON_Delete(obj);
+                return EM_PARSE_ERR_CONFIG;
+                }
+
 		dm_easy_mesh_t::string_to_macbytes(tmp, dev_mac_to_keep[i]);
 	}
 
@@ -4932,6 +5046,11 @@ int dm_easy_mesh_ctrl_t::analyze_remove_device(em_bus_event_t *evt, em_cmd_t *pc
 		if (keep == true) {
 			keep = false;
 		} else {
+			if (num_devs_to_delete >= 32) {
+                        printf("%s:%d: more than 32 devices to delete\n", __func__, __LINE__);
+                        return EM_PARSE_ERR_CONFIG;
+                        }
+
 			devices_to_delete[num_devs_to_delete] = device;
 			num_devs_to_delete++;
 		}
@@ -4944,18 +5063,35 @@ int dm_easy_mesh_ctrl_t::analyze_remove_device(em_bus_event_t *evt, em_cmd_t *pc
 		printf("%s:%d: Device: %s should be deleted\n", __func__, __LINE__, mac_str);	
 		dm = m_data_model_list.get_data_model(device->m_device_info.id.net_id, device->m_device_info.intf.mac);
 		if (dm != NULL) {
+			if (num >= EM_MAX_CMD) {
+                            goto over_capacity;
+                        }
     		pcmd[num] = new em_cmd_remove_device_t(evt->params, *dm);
     		tmp_cmd = pcmd[num];
     		num++;
 
-    		while ((pcmd[num] = tmp_cmd->clone_for_next()) != NULL) {
-        		tmp_cmd = pcmd[num];
+		while ((next_cmd = tmp_cmd->clone_for_next()) != NULL) {
+                        if (num >= EM_MAX_CMD) {
+                        delete next_cmd;
+                        goto over_capacity;
+                        }
+                        pcmd[num] = next_cmd;
+                        tmp_cmd = pcmd[num];
         		num++;
     		}
 		}	
 	}
 
     return num;
+
+over_capacity:
+    printf("%s:%d: removal needs more than %d commands\n", __func__, __LINE__, EM_MAX_CMD);
+    for (i = 0; i < num; i++) {
+        delete pcmd[i];
+        pcmd[i] = NULL;
+    }
+    return EM_PARSE_ERR_CONFIG;
+
 }
 
 int dm_easy_mesh_ctrl_t::analyze_mld_reconfig(em_cmd_t *pcmd[])
@@ -7810,8 +7946,14 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_get_inner(char *event_name, raw_data_t *p
 
     /* Extract device instance (numeric or alias) and find the dm object for
      * that device instance */
+    if (strlen(name) < sizeof(DATAELEMS_NETWORK)) {
+        return bus_error_invalid_input;
+    }
     name += sizeof(DATAELEMS_NETWORK);
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        return bus_error_invalid_input;
+    }
     dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
     if (dm == NULL) {
         printf("device not found\n");
@@ -7819,7 +7961,23 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_get_inner(char *event_name, raw_data_t *p
     }
 
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
-    radio_instance = is_num ? atoi(instance) : 0;
+    if (name == NULL) {
+        return bus_error_invalid_input;
+    }
+    /* get_table_instance() copies at most MAX_INSTANCE_LEN - 1 characters, so a longer token leaves path text between the
+     * instance and the parameter: the parameter must follow the radio instance directly */
+    if (name != param) {
+        return bus_error_invalid_input;
+    }
+    char *end = NULL;
+    errno = 0;
+    long parsed_instance = is_num ? strtol(instance, &end, 10) : 0;
+    if (!is_num || end == instance || *end != '\0' || errno == ERANGE ||
+        parsed_instance < 1 || parsed_instance > EM_MAX_BANDS) {
+        em_printfout("invalid radio instance '%s'", instance);
+        return bus_error_invalid_input;
+    }
+    radio_instance = static_cast<int>(parsed_instance);
     dm_radio_t *radio = &dm->m_radio[radio_instance - 1];
     if (radio == NULL) {
         em_printfout("radio is NULL\n");
@@ -7846,10 +8004,16 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_get_inner(char *event_name, raw_data_t *p
     } else if (strcmp(param, "ReceiveOther") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, static_cast<unsigned int> (ri->receive_other));
     } else if (strcmp(param, "ChipsetVendor") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, ri->chip_vendor);
+        char vendor[sizeof(ri->chip_vendor)];
+        snprintf(vendor, sizeof(vendor), "%.*s", static_cast<int>(sizeof(ri->chip_vendor) - 1), ri->chip_vendor);
+        rc = dm_ctrl->raw_data_set(p_data, vendor);
     } else if (strcmp(param, "CurrentOperatingClassProfileNumberOfEntries") == 0) {
         unsigned int curop_count = 0;
-        for (unsigned int i = 0; i < dm->get_num_op_class(); i++) {
+	unsigned int num_oc = dm->get_num_op_class();
+        if (num_oc > EM_MAX_OPCLASS) {
+            num_oc = EM_MAX_OPCLASS;
+        }
+        for (unsigned int i = 0; i < num_oc; i++) {
             dm_op_class_t *op_class = dm->get_op_class(i);
             if (op_class == NULL) {
                 continue;
@@ -11338,8 +11502,17 @@ bus_error_t dm_easy_mesh_ctrl_t::bstamld_get_inner(char *event_name, raw_data_t 
 
     /* Extract device instance (numeric or alias) and find the dm object for
      * that device instance */
+    if (strlen(name) < sizeof(DATAELEMS_NETWORK)) {
+        return bus_error_invalid_input;
+    }
     name += sizeof(DATAELEMS_NETWORK);
+    if (strchr(name, '.') == NULL) {
+        return bus_error_invalid_input;
+    }
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    if (name == NULL) {
+        return bus_error_invalid_input;
+    }
     dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
     if (dm == NULL) {
         em_printfout("Device not found");
