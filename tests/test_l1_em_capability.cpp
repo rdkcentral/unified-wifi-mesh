@@ -8,6 +8,7 @@
 #include <thread>
 #include "dm_easy_mesh.h"
 #include "em.h"
+#include "em_mgr.h"
 #include "em_msg.h"
 
 class CapabilityReportTest : public em_capability_t {
@@ -38,11 +39,14 @@ public:
         return static_cast<int>(len);
     }
 
-    em_mgr_t *get_mgr() override { return nullptr; }
+    em_mgr_t *mgr = nullptr;
+    em_service_type_t service = em_service_type_agent;
+
+    em_mgr_t *get_mgr() override { return mgr; }
     dm_easy_mesh_t *get_data_model() override { return dm; }
     em_state_t get_state() override { return state; }
     void set_state(em_state_t value) override { state = value; }
-    em_service_type_t get_service_type() override { return em_service_type_agent; }
+    em_service_type_t get_service_type() override { return service; }
     em_profile_type_t get_profile_type() override { return em_profile_type_3; }
     void set_profile_type(em_profile_type_t) override {}
     unsigned char *get_radio_interface_mac() override { return nullptr; }
@@ -243,4 +247,225 @@ TEST(AgentCapabilityReport, UsesCurrentStationAfterReplacement)
     capability.query(info.id, info.bssid);
     EXPECT_TRUE(capability.report.empty());
     delete static_cast<dm_sta_t *>(hash_map_remove(src.m_sta_dassoc_map, "removed"));
+}
+
+/*
+ * Controller side: em_capability_t::handle_client_cap_report() reached through the public process_msg(). A real
+ * (controller) radio em_t is registered in a manager that owns a real event queue, so an accepted report can be
+ * seen as exactly one queued station capability update and a rejected one as none, with the radio's state
+ * left untouched. Every frame is built in an exactly sized heap vector, so AddressSanitizer reports any read
+ * past the end of the frame.
+ */
+class CapReportMgr : public em_mgr_t {
+public:
+    CapReportMgr() { init(""); }                    /* creates the event queue and the radio map */
+    ~CapReportMgr() override {
+        if (m_em_map != nullptr) {
+            hash_map_remove(m_em_map, "radio");
+            hash_map_destroy(m_em_map);
+        }
+    }
+
+    int add_em(const char *key, em_t *em) { return hash_map_put(m_em_map, strdup(key), em); }
+
+    unsigned short get_next_msg_id() { return 0; }
+    void publish_network_topology() override {}
+    bool is_data_model_initialized() override { return true; }
+    em_t *find_em_for_msg_type(unsigned char *, unsigned int, em_t *) override { return nullptr; }
+    int data_model_init(const char *) override { return 0; }
+    int orch_init() override { return 0; }
+    void input_listener() override {}
+    void start_complete() override {}
+    void handle_event(em_event_t *) override {}
+    void handle_5s_tick() override {}
+    void handle_2s_tick() override {}
+    void handle_1s_tick() override {}
+    void handle_250ms_tick() override {}
+    void update_network_topology() override {}
+    dm_easy_mesh_t *get_first_dm() override { return nullptr; }
+    dm_easy_mesh_t *get_next_dm(dm_easy_mesh_t *) override { return nullptr; }
+    dm_easy_mesh_t *get_data_model(const char *, const unsigned char *) override { return nullptr; }
+    dm_easy_mesh_t *create_data_model(const char *, const em_interface_t *, em_profile_type_t) override { return nullptr; }
+    void delete_data_model(const char *, const unsigned char *) override {}
+    void delete_all_data_models() override {}
+    int update_tables(dm_easy_mesh_t *) override { return 0; }
+    int load_net_ssid_table() override { return 0; }
+    void debug_probe() override {}
+    void io(void *, bool) override {}
+    em_service_type_t get_service_type() override { return em_service_type_ctrl; }
+};
+
+class ClientCapReportTest : public ::testing::Test {
+protected:
+    CapReportMgr mgr;
+    dm_easy_mesh_t dm;
+    em_interface_t ruid {};
+    std::unique_ptr<em_t> radio;
+    CapabilityReportTest dispatcher;
+    mac_address_t al_mac = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    mac_address_t sta = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x21 };
+    mac_address_t bssid = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x11 };
+
+    void SetUp() override {
+        dm.get_device()->set_dev_interface_mac(al_mac);
+        ruid.mac[5] = 1;
+        radio.reset(new em_t(&ruid, em_freq_band_5, &dm, &mgr, em_profile_type_3, em_service_type_ctrl));
+        ASSERT_EQ(0, mgr.add_em("radio", radio.get()));
+        radio->set_state(em_state_ctrl_sta_cap_pending);
+        dispatcher.mgr = &mgr;
+        dispatcher.service = em_service_type_ctrl;
+        dispatcher.dm = &dm;
+    }
+
+    void TearDown() override {
+        while (em_event_t *evt = mgr.pop_from_queue()) {
+            free(evt);
+        }
+    }
+
+    /* Client Info TLV, then Client Capability Report TLV (result code + frame body), then EOM.
+     * declared_len is written to the report TLV's length field; present_body is how many body bytes are really there. */
+    std::vector<unsigned char> frame(unsigned int present_body, unsigned int declared_len, unsigned char result = 0,
+                                     bool with_eom = true)
+    {
+        const size_t total = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) + sizeof(em_tlv_t) + 2 * sizeof(mac_address_t) +
+            sizeof(em_tlv_t) + 1 + present_body + (with_eom ? sizeof(em_tlv_t) : 0);
+        std::vector<unsigned char> f(total, 0);
+        auto *hdr = reinterpret_cast<em_raw_hdr_t *>(f.data());
+        memcpy(hdr->src, al_mac, sizeof(mac_address_t));
+        auto *cmdu = reinterpret_cast<em_cmdu_t *>(f.data() + sizeof(em_raw_hdr_t));
+        cmdu->type = htons(static_cast<unsigned short>(em_msg_type_client_cap_rprt));
+        auto *info = reinterpret_cast<em_tlv_t *>(f.data() + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
+        info->type = em_tlv_type_client_info;
+        info->len = htons(2 * sizeof(mac_address_t));
+        memcpy(info->value, bssid, sizeof(mac_address_t));
+        memcpy(info->value + sizeof(mac_address_t), sta, sizeof(mac_address_t));
+        auto *cap = reinterpret_cast<em_tlv_t *>(info->value + 2 * sizeof(mac_address_t));
+        cap->type = em_tlv_type_client_cap_report;
+        cap->len = htons(static_cast<unsigned short>(declared_len));
+        cap->value[0] = result;
+        memset(cap->value + 1, 0xa5, present_body);
+        if (with_eom) {
+            auto *eom = reinterpret_cast<em_tlv_t *>(cap->value + 1 + present_body);
+            eom->type = em_tlv_type_eom;
+        }
+        return f;
+    }
+
+    void deliver(std::vector<unsigned char> &f) {
+        dispatcher.process_msg(f.data(), static_cast<unsigned int>(f.size()));
+    }
+    void deliver(const std::vector<unsigned char> &f, size_t cut) {
+        std::vector<unsigned char> part(f.begin(), f.begin() + cut);       /* exactly sized copy */
+        dispatcher.process_msg(part.data(), static_cast<unsigned int>(part.size()));
+    }
+
+    void expect_rejected() {
+        EXPECT_EQ(radio->get_state(), em_state_ctrl_sta_cap_pending);
+        em_event_t *evt = mgr.pop_from_queue();
+        EXPECT_EQ(evt, nullptr);
+        free(evt);
+    }
+
+    void expect_accepted(unsigned int body_len) {
+        EXPECT_EQ(radio->get_state(), em_state_ctrl_sta_cap_confirmed);
+        em_event_t *evt = mgr.pop_from_queue();
+        ASSERT_NE(evt, nullptr);
+        EXPECT_EQ(evt->type, em_event_type_bus);
+        EXPECT_EQ(evt->u.bevt.type, em_bus_event_type_sta_cap_update);
+        ASSERT_EQ(evt->u.bevt.data_len, sizeof(em_bus_event_type_sta_cap_update_params_t) + body_len);
+        const auto *update = reinterpret_cast<const em_bus_event_type_sta_cap_update_params_t *>(evt->u.bevt.u.raw_buff);
+        EXPECT_EQ(update->frame_body_len, body_len);
+        EXPECT_EQ(memcmp(update->sta, sta, sizeof(mac_address_t)), 0);
+        EXPECT_EQ(memcmp(update->bssid, bssid, sizeof(mac_address_t)), 0);
+        EXPECT_EQ(memcmp(update->dev, al_mac, sizeof(mac_address_t)), 0);
+        const unsigned char *body = evt->u.bevt.u.raw_buff + sizeof(em_bus_event_type_sta_cap_update_params_t);
+        for (unsigned int i = 0; i < body_len; i++) {
+            ASSERT_EQ(body[i], 0xa5) << i;
+        }
+        free(evt);
+        EXPECT_EQ(mgr.pop_from_queue(), nullptr);                           /* exactly one update */
+    }
+};
+
+TEST_F(ClientCapReportTest, BodyAtTheMaximumIsAccepted) {
+    auto f = frame(EM_MAX_FRAME_BODY_LEN, EM_MAX_FRAME_BODY_LEN + 1);
+    deliver(f);
+    expect_accepted(EM_MAX_FRAME_BODY_LEN);
+}
+
+TEST_F(ClientCapReportTest, BodyOneByteAboveTheMaximumIsRejected) {
+    auto f = frame(EM_MAX_FRAME_BODY_LEN + 1, EM_MAX_FRAME_BODY_LEN + 2);
+    deliver(f);
+    expect_rejected();
+}
+
+TEST_F(ClientCapReportTest, BodyFarAboveTheMaximumIsRejected) {
+    auto f = frame(EM_MAX_FRAME_BODY_LEN + 500, EM_MAX_FRAME_BODY_LEN + 501);
+    deliver(f);
+    expect_rejected();
+}
+
+TEST_F(ClientCapReportTest, ResultCodeOnlyReportHasAnEmptyBody) {
+    auto f = frame(0, 1);
+    deliver(f);
+    expect_accepted(0);
+}
+
+TEST_F(ClientCapReportTest, TypicalBodyIsAccepted) {
+    auto f = frame(120, 121);
+    deliver(f);
+    expect_accepted(120);
+}
+
+TEST_F(ClientCapReportTest, ZeroLengthReportTlvIsRejected) {
+    auto f = frame(0, 0);
+    deliver(f);
+    expect_rejected();
+}
+
+TEST_F(ClientCapReportTest, FailureResultCodeIsRejected) {
+    auto f = frame(20, 21, 1);
+    deliver(f);
+    expect_rejected();
+}
+
+TEST_F(ClientCapReportTest, LengthBeyondTheReceivedPayloadIsRejected) {
+    auto f = frame(10, 11 + 100);                                           /* claims 100 bytes that are not there */
+    deliver(f);
+    expect_rejected();
+    f = frame(10, 0xffff);
+    deliver(f);
+    expect_rejected();
+}
+
+TEST_F(ClientCapReportTest, FrameCutInsideTheBodyIsRejected) {
+    auto f = frame(200, 201);
+    const size_t body_start = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) + sizeof(em_tlv_t) + 2 * sizeof(mac_address_t) +
+        sizeof(em_tlv_t) + 1;
+    deliver(f, body_start + 50);
+    expect_rejected();
+}
+
+TEST_F(ClientCapReportTest, FrameCutInsideTheTlvHeaderIsRejected) {
+    auto f = frame(20, 21);
+    const size_t cap_header = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) + sizeof(em_tlv_t) + 2 * sizeof(mac_address_t);
+    deliver(f, cap_header + 2);                                            /* type and one length byte only */
+    expect_rejected();
+    deliver(f, cap_header + sizeof(em_tlv_t));                             /* header, no result code */
+    expect_rejected();
+}
+
+TEST_F(ClientCapReportTest, FrameWithoutEomIsRejected) {
+    auto f = frame(20, 21, 0, false);
+    deliver(f);
+    expect_rejected();
+}
+
+TEST_F(ClientCapReportTest, FrameCutInsideTheClientInfoIsRejected) {
+    auto f = frame(20, 21);
+    deliver(f, sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) + sizeof(em_tlv_t) + 5);
+    expect_rejected();
+    deliver(f, sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));                  /* header only */
+    expect_rejected();
 }
