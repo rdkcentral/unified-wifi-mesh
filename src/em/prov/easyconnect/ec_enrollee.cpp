@@ -414,6 +414,11 @@ bool ec_enrollee_t::handle_recfg_auth_request(ec_frame_t *frame, size_t len, uin
     util::print_hex_dump(m_c_ctx.nonce_len, m_eph_ctx().e_nonce);
 
     // Store new C-Nonce
+    if (c_nonce_attr->length > m_c_ctx.nonce_len) {
+        em_printfout("C-Nonce length mismatch, expected %d, got %d", m_c_ctx.nonce_len, c_nonce_attr->length);
+        return false;
+    }
+    
     ec_crypto::rand_zero(m_eph_ctx().c_nonce, m_c_ctx.nonce_len);
     memcpy(m_eph_ctx().c_nonce, c_nonce_attr->data, c_nonce_attr->length);
 
