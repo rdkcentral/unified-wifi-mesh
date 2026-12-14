@@ -55,9 +55,10 @@ class dm_easy_mesh_t {
     bool m_is_ctlr = false;
     // Guards station maps and associated-STA-MLD rows shared between manager and radio threads.
     std::mutex m_sta_map_mutex;
+    // Decoded webconfig data (radios); owned by this object, freed in deinit()
+    webconfig_subdoc_data_t *m_wifi_data;
 
 public:
-    webconfig_subdoc_data_t *m_wifi_data;
 	unsigned int m_num_preferences;
 	em_interface_preference_t	m_preference[EM_MAX_PLATFORMS];
 	unsigned int	m_num_interfaces;
@@ -1829,17 +1830,37 @@ public:
 	static em_radio_info_t *get_radio_info(void *dm, unsigned int index) { return (static_cast<dm_easy_mesh_t *>(dm))->get_radio_info(index); }
     
 	/**!
+	 * @brief Allocates the webconfig data used by get_radio_data().
+	 *
+	 * If the data is already allocated, the existing buffer is returned unchanged.
+	 * The buffer is owned by this object and freed in deinit().
+	 *
+	 * @returns Pointer to the webconfig data.
+	 * @retval NULL if the allocation failed.
+	 */
+	webconfig_subdoc_data_t *alloc_wifi_data();
+
+	/**!
+	 * @brief Returns the webconfig data without allocating it.
+	 *
+	 * @returns Pointer to the webconfig data.
+	 * @retval NULL if alloc_wifi_data() has not been called.
+	 */
+	webconfig_subdoc_data_t *get_wifi_data() { return m_wifi_data; }
+
+	/**!
 	 * @brief Retrieves the radio data for a given interface.
 	 *
-	 * This function fetches the radio data associated with the specified
-	 * interface and returns a pointer to the radio data structure.
+	 * This function looks up the radio entry in the webconfig data whose name matches
+	 * the specified interface. It does not load data: call alloc_wifi_data() and fill
+	 * u.decoded.num_radios and u.decoded.radios[] first.
 	 *
 	 * @param[in] radio Pointer to the interface for which radio data is required.
 	 *
 	 * @returns Pointer to the radio data structure.
-	 * @retval NULL if the radio data could not be retrieved.
+	 * @retval NULL if the webconfig data is not allocated, no radio matches, or radio is NULL.
 	 *
-	 * @note Ensure that the radio interface is valid before calling this function.
+	 * @note The returned pointer refers to internal data; do not free it.
 	 */
 	rdk_wifi_radio_t    *get_radio_data(em_interface_t *radio);
     
