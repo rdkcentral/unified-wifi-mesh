@@ -6621,22 +6621,6 @@ void dm_easy_mesh_ctrl_t::fill_comma_sep(em_short_string_t str[], size_t max, ch
     }
 }
 
-void dm_easy_mesh_ctrl_t::fill_backhaul_down_macs(const em_device_info_t *di, char *buf, size_t buf_sz)
-{
-    em_short_string_t tmp[EM_BACKHAUL_DOWNMAC_ADDR];
-    size_t n = std::min(static_cast<size_t>(di->num_backhaul_down_mac), static_cast<size_t>(EM_BACKHAUL_DOWNMAC_ADDR));
-
-    memset(tmp, 0, sizeof(tmp));
-    for (size_t i = 0; i < n; i++) {
-        strncpy(tmp[i], di->backhaul_down_mac[i], sizeof(tmp[i]) - 1);
-    }
-    if (buf == NULL || buf_sz == 0) {
-        return;
-    }
-    buf[0] = '\0';
-    fill_comma_sep(tmp, n, buf, buf_sz);
-}
-
 void dm_easy_mesh_ctrl_t::fill_akms_allowed(em_short_string_t akms[], unsigned char num_akms, char *buf, size_t buf_len)
 {
     bool psk = false, sae = false, dpp = false;
@@ -7406,7 +7390,18 @@ bus_error_t dm_easy_mesh_ctrl_t::device_tget_inner(char *event_name, raw_data_t 
             dm_ctrl->property_append_tail(&property, root, idx, "BackhaulMACAddress", di->backhaul_mac.mac);
         }
 
-	dm_ctrl->fill_backhaul_down_macs(di, val_str, sizeof(val_str));
+        /* val_str is shared by every device of this call: start each device from an empty list */
+        val_str[0] = '\0';
+        size_t down_cnt = static_cast<size_t>(di->num_backhaul_down_mac);
+        if (down_cnt > EM_BACKHAUL_DOWNMAC_ADDR) {
+            down_cnt = EM_BACKHAUL_DOWNMAC_ADDR;
+        }
+        std::vector<em_short_string_t> down_macs(down_cnt);
+        for (size_t i = 0; i < down_cnt; i++) {
+            std::strncpy(down_macs[i], di->backhaul_down_mac[i], sizeof(down_macs[i]) - 1);
+            down_macs[i][sizeof(down_macs[i]) - 1] = '\0';
+        }
+        dm_ctrl->fill_comma_sep(down_macs.data(), down_cnt, val_str, sizeof(val_str));
         dm_ctrl->property_append_tail(&property, root, idx, "BackhaulDownMACAddress", val_str);
         if (memcmp(di->backhaul_mac.mac, ZERO_MAC_ADDR, sizeof(ZERO_MAC_ADDR)) == 0) {
             dm_ctrl->property_append_tail(&property, root, idx, "BackhaulALID", "");
