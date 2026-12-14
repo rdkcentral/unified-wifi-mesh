@@ -313,6 +313,7 @@ bool em_orch_ctrl_t::is_em_ready_for_orch_fini(em_cmd_t *pcmd, em_t *em)
 
         case em_cmd_type_beacon_query:
             if (em->get_state() == em_state_beacon_report_complete) {
+                em->set_state(em_state_ctrl_configured);
                 return true;
             }
             break;
