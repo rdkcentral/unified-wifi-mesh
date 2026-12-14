@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+#include <sanitizer/lsan_interface.h>
 #include <gtest/gtest.h>
 #include <atomic>
 #include <cstring>
@@ -258,7 +259,14 @@ TEST(AgentCapabilityReport, UsesCurrentStationAfterReplacement)
  */
 class CapReportMgr : public em_mgr_t {
 public:
-    CapReportMgr() { init(""); }                    /* creates the event queue and the radio map */
+    CapReportMgr() {
+        /* init() creates the event queue and its lock/condition. em_mgr_t has no teardown for them (its
+         * destructor is empty and m_queue is private), so that one-time allocation is ignored by the leak
+         * check; everything the tests themselves queue is popped and freed in TearDown(). */
+        __lsan_disable();
+        init("");
+        __lsan_enable();
+    }
     ~CapReportMgr() override {
         if (m_em_map != nullptr) {
             hash_map_remove(m_em_map, "radio");
