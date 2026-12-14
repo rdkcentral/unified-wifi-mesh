@@ -39,6 +39,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <set>
 #include <cjson/cJSON.h>
 #include "em.h"
 #include "em_msg.h"
@@ -406,6 +407,89 @@ void em_ctrl_t::handle_sta_mld_update(em_bus_event_t *evt)
     }
     dm->replace_assoc_sta_mld_info(update.info);
     dm->apply_sta_mld_association(update.info);
+}
+
+void em_ctrl_t::handle_assoc_sta_link_metrics_response_event(em_bus_event_t *evt)
+{
+    em_raw_hdr_t *hdr = NULL;
+    em_cmdu_t *cmdu = NULL;
+    em_t *target = NULL;
+    std::vector<em_t *> radios;
+
+    if (evt == NULL || evt->data_len < sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) ||
+            evt->data_len > EM_MAX_EVENT_DATA_LEN) {
+        em_printfout("Invalid Associated STA Link Metrics Response event length");
+        return;
+    }
+
+    hdr = reinterpret_cast<em_raw_hdr_t *>(evt->u.raw_buff);
+    cmdu = reinterpret_cast<em_cmdu_t *>(evt->u.raw_buff + sizeof(em_raw_hdr_t));
+    if (ntohs(cmdu->type) != em_msg_type_assoc_sta_link_metrics_rsp) {
+        em_printfout("Unexpected message in Associated STA Link Metrics Response event");
+        return;
+    }
+
+    get_all_em_for_al_mac(hdr->src, radios);
+    for (auto *radio : radios) {
+        if (radio->is_al_interface_em()) {
+            continue;
+        }
+        if (target == NULL) {
+            target = radio;
+        }
+        if (radio->get_state() == em_state_ctrl_sta_link_metrics_pending) {
+            target = radio;
+            break;
+        }
+    }
+    if (target == NULL) {
+        em_printfout("Associated STA Link Metrics Response: no EM for agent %s",
+            util::mac_to_string(hdr->src).c_str());
+        return;
+    }
+
+    if (target->handle_associated_sta_link_metrics_resp(evt->u.raw_buff, evt->data_len) != 0) {
+        em_printfout("Associated STA Link Metrics Response processing failed for agent %s",
+            util::mac_to_string(hdr->src).c_str());
+    }
+}
+
+void em_ctrl_t::handle_ap_metrics_response_event(em_bus_event_t *evt)
+{
+    em_raw_hdr_t *hdr = NULL;
+    em_cmdu_t *cmdu = NULL;
+    std::vector<em_t *> em_radios;
+
+    if (evt == NULL || evt->data_len < sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) ||
+            evt->data_len > EM_MAX_EVENT_DATA_LEN) {
+        em_printfout("Invalid AP Metrics Response event length");
+        return;
+    }
+
+    hdr = reinterpret_cast<em_raw_hdr_t *>(evt->u.raw_buff);
+    cmdu = reinterpret_cast<em_cmdu_t *>(evt->u.raw_buff + sizeof(em_raw_hdr_t));
+    if (ntohs(cmdu->type) != em_msg_type_ap_metrics_rsp) {
+        em_printfout("Unexpected message in AP Metrics Response event");
+        return;
+    }
+
+    get_all_em_for_al_mac(hdr->src, em_radios);
+    if (em_radios.empty()) {
+        em_printfout("AP Metrics Response: no EM for agent %s",
+            util::mac_to_string(hdr->src).c_str());
+        return;
+    }
+
+    em_profile_type_t peer_profile = em_radios.front()->get_data_model()->get_device()->get_peer_profile();
+    std::set<dm_easy_mesh_t *> handled_dms;
+    for (auto &em : em_radios) {
+        if (handled_dms.insert(em->get_data_model()).second) {
+            if (em->handle_ap_metrics_response(evt->u.raw_buff, evt->data_len, peer_profile) != 0) {
+                em_printfout("AP Metrics Response processing failed for agent %s",
+                    util::mac_to_string(hdr->src).c_str());
+            }
+        }
+    }
 }
 
 void em_ctrl_t::handle_ap_mld_update(em_bus_event_t *evt)
@@ -873,6 +957,12 @@ bool em_ctrl_t::resolve_client_disassoc(dm_easy_mesh_t *dm, mac_address_t sta_ma
 void em_ctrl_t::handle_client_disassoc_stats_msg(unsigned char *data, unsigned int len)
 {
     char *errors[EM_MAX_TLV_MEMBERS] = {0};
+    em_bus_event_type_affiliated_sta_metrics_params_t affiliated_params = {};
+
+    if (data == NULL || len <= sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t) || len > EM_MAX_EVENT_DATA_LEN) {
+        em_printfout("Invalid Client Disassociation Stats message length");
+        return;
+    }
 
     if (em_msg_t(em_msg_type_client_disassoc_stats, em_profile_type_3, data, len).validate(errors) == 0) {
         em_printfout("Client Disassociation Stats message validation failed");
@@ -890,6 +980,9 @@ void em_ctrl_t::handle_client_disassoc_stats_msg(unsigned char *data, unsigned i
     mac_address_t sta_mac = {0};
     unsigned short reason_code = 0;
     em_assoc_sta_traffic_sts_t stats;
+    em_affiliated_sta_metrics_t affiliated_metrics[EM_MAX_AP_MLD] = {};
+    em_affiliated_sta_metrics_t *affiliated_metric = NULL;
+    unsigned char num_affiliated_metrics = 0;
     bool has_sta = false, has_reason = false, has_stats = false;
 
     memset(&stats, 0, sizeof(stats));
@@ -902,7 +995,8 @@ void em_ctrl_t::handle_client_disassoc_stats_msg(unsigned char *data, unsigned i
             break;
         }
         if (remaining < sizeof(em_tlv_t) + tlv_len) {
-            break;
+            em_printfout("Client Disassociation Stats message contains a truncated TLV");
+            return;
         }
 
         switch (tlv->type) {
@@ -927,6 +1021,27 @@ void em_ctrl_t::handle_client_disassoc_stats_msg(unsigned char *data, unsigned i
                     memcpy(&stats, tlv->value, sizeof(stats));
                     has_stats = true;
                 }
+                break;
+            // Affiliated STA Metrics TLV (17.2.100), one per Affiliated STA of a Client MLD
+            case em_tlv_type_affiliated_sta_metrics:
+                if (tlv_len != sizeof(em_affiliated_sta_metrics_t)) {
+                    em_printfout("Client Disassociation Stats malformed Affiliated STA Metrics TLV (len=%u)",
+                        static_cast<unsigned int>(tlv_len));
+                    return;
+                }
+                if (num_affiliated_metrics >= EM_MAX_AP_MLD) {
+                    em_printfout("Client Disassociation Stats has too many Affiliated STA Metrics TLVs");
+                    return;
+                }
+
+                affiliated_metric = &affiliated_metrics[num_affiliated_metrics];
+                memcpy(affiliated_metric, tlv->value, sizeof(em_affiliated_sta_metrics_t));
+                affiliated_metric->bytes_sent = ntohl(affiliated_metric->bytes_sent);
+                affiliated_metric->bytes_recv = ntohl(affiliated_metric->bytes_recv);
+                affiliated_metric->packets_sent = ntohl(affiliated_metric->packets_sent);
+                affiliated_metric->packets_recv = ntohl(affiliated_metric->packets_recv);
+                affiliated_metric->tx_packets_errors = ntohl(affiliated_metric->tx_packets_errors);
+                num_affiliated_metrics++;
                 break;
             default:
                 break;
@@ -959,15 +1074,62 @@ void em_ctrl_t::handle_client_disassoc_stats_msg(unsigned char *data, unsigned i
     params.stats.rx_packets_errors = ntohl(stats.rx_packets_errors);
     params.stats.retrans_count = ntohl(stats.retrans_count);
     io_process(em_bus_event_type_client_disassoc_stats, reinterpret_cast<unsigned char *> (&params), sizeof(params));
+
+    if (num_affiliated_metrics > 0) {
+        memcpy(affiliated_params.dev, hdr->src, sizeof(mac_address_t));
+        affiliated_params.num_metrics = num_affiliated_metrics;
+        memcpy(affiliated_params.metrics, affiliated_metrics,
+            num_affiliated_metrics * sizeof(em_affiliated_sta_metrics_t));
+        io_process(em_bus_event_type_affiliated_sta_metrics_update,
+            reinterpret_cast<unsigned char *>(&affiliated_params), sizeof(affiliated_params));
+    }
+}
+
+void em_ctrl_t::handle_affiliated_sta_metrics_event(em_bus_event_t *evt)
+{
+    em_bus_event_type_affiliated_sta_metrics_params_t params;
+    dm_easy_mesh_t *dm = NULL;
+    unsigned int i;
+    bool updated = false;
+
+    if (evt == NULL || evt->data_len != sizeof(params)) {
+        em_printfout("Invalid Affiliated STA Metrics event length");
+        return;
+    }
+    memcpy(&params, evt->u.raw_buff, sizeof(params));
+    if (params.num_metrics > EM_MAX_AP_MLD) {
+        em_printfout("Invalid Affiliated STA Metrics event count: %u", params.num_metrics);
+        return;
+    }
+    dm = get_data_model(GLOBAL_NET_ID, params.dev);
+    if (dm == NULL) {
+        em_printfout("Affiliated STA Metrics: no data model for agent %s",
+            util::mac_to_string(params.dev).c_str());
+        return;
+    }
+    for (i = 0; i < params.num_metrics; i++) {
+        if (dm->update_affiliated_sta_metrics(params.metrics[i]) == 0) {
+            updated = true;
+        }
+    }
+    if (updated) {
+        dm->set_db_cfg_param(db_cfg_type_sta_metrics_update, "");
+    }
 }
 
 void em_ctrl_t::handle_client_disassoc_stats_event(em_bus_event_t *evt)
 {
+    if (evt == NULL || evt->data_len != sizeof(em_bus_event_type_client_disassoc_stats_params_t)) {
+        em_printfout("Invalid Client Disassociation Stats event length");
+        return;
+    }
     em_bus_event_type_client_disassoc_stats_params_t *params =
-        reinterpret_cast<em_bus_event_type_client_disassoc_stats_params_t *> (evt->u.raw_buff);
+        reinterpret_cast<em_bus_event_type_client_disassoc_stats_params_t *>(evt->u.raw_buff);
     em_client_disassoc_stats_evt_data_t *stats = &params->stats;
     unsigned short reason_code = stats->reason_code;
     mac_addr_str_t sta_str;
+    em_assoc_sta_traffic_stats_t client_traffic_stats{};
+
     dm_easy_mesh_t::macbytes_to_string(stats->sta_mac, sta_str);
 
     dm_easy_mesh_t *dm = get_data_model(GLOBAL_NET_ID, params->dev);
@@ -975,6 +1137,20 @@ void em_ctrl_t::handle_client_disassoc_stats_event(em_bus_event_t *evt)
         em_printfout("Client Disassociation Stats: no data model for agent %s", util::mac_to_string(params->dev).c_str());
         return;
     }
+
+    // Final whole-client totals (ordinary STA or Client MLD)
+    memcpy(client_traffic_stats.sta_mac, stats->sta_mac, sizeof(mac_address_t));
+    client_traffic_stats.tx_bytes = stats->bytes_sent;
+    client_traffic_stats.rx_bytes = stats->bytes_recv;
+    client_traffic_stats.tx_pkts = stats->packets_sent;
+    client_traffic_stats.rx_pkts = stats->packets_recv;
+    client_traffic_stats.tx_pkt_errors = stats->tx_packets_errors;
+    client_traffic_stats.rx_pkt_errors = stats->rx_packets_errors;
+    client_traffic_stats.retx_cnt = stats->retrans_count;
+    dm->update_sta_traffic_stats(client_traffic_stats);
+
+    dm->set_db_cfg_param(db_cfg_type_sta_metrics_update, "");
+
     bssid_t bssid;
     mac_address_t radiomac;
     if (!resolve_client_disassoc(dm, stats->sta_mac, bssid, radiomac)) {
@@ -1262,6 +1438,15 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
         case em_bus_event_type_client_disassoc_stats:
             handle_client_disassoc_stats_event(evt);
             break;
+        case em_bus_event_type_affiliated_sta_metrics_update:
+            handle_affiliated_sta_metrics_event(evt);
+            break;
+        case em_bus_event_type_assoc_sta_link_metrics_response:
+            handle_assoc_sta_link_metrics_response_event(evt);
+            break;
+        case em_bus_event_type_ap_metrics_response:
+            handle_ap_metrics_response_event(evt);
+            break;
 
         case em_bus_event_type_mld_reconfig:
 			handle_mld_reconfig(evt);
@@ -1498,9 +1683,13 @@ void em_ctrl_t::handle_metrics_updated(em_bus_event_t *evt)
 
     /* Same MLDs the STAMLD.{i}. table reports: the ones an AP MLD of this device owns. */
     for (i = 0; i < dm->get_num_assoc_sta_mld(); i++) {
-        if (dm->is_ap_mld_mac(dm->m_assoc_sta_mld[i].m_assoc_sta_mld_info.ap_mld_mac_addr) &&
+        dm_assoc_sta_mld_t snapshot;
+        if (!dm->copy_assoc_sta_mld(dm->m_assoc_sta_mld[i].m_assoc_sta_mld_info.mac_addr, snapshot)) {
+            continue;
+        }
+        if (dm->is_ap_mld_mac(snapshot.m_assoc_sta_mld_info.ap_mld_mac_addr) &&
                 (o = cJSON_CreateObject()) != NULL) {
-            dm->m_assoc_sta_mld[i].encode_metrics(o, dm->m_sta_map);
+            snapshot.encode_metrics(o);
             cJSON_AddItemToArray(sta_mlds, o);
         }
     }
@@ -1792,6 +1981,7 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
             break;
 
         case em_msg_type_topo_resp:
+        case em_msg_type_assoc_sta_link_metrics_rsp:
         case em_msg_type_ap_cap_rprt:
         case em_msg_type_channel_pref_rprt:
             if ((dm = get_data_model(GLOBAL_NET_ID, const_cast<const unsigned char *>(hdr->src))) == NULL) {
@@ -1863,17 +2053,6 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
             if ((em = static_cast<em_t *> (hash_map_get(m_em_map, mac_str1))) != NULL) {        
                 //printf("%s:%d: Found existing radio:%s\n", __func__, __LINE__, mac_str1);
 			}
-            break;
-
-        case em_msg_type_assoc_sta_link_metrics_rsp:
-            em = static_cast<em_t *> (hash_map_get_first(m_em_map));
-            while(em != NULL) {
-                if ((em->is_al_interface_em() == false) && (em->has_at_least_one_associated_sta() == true)) {
-                    break;
-                }
-                em = static_cast<em_t *> (hash_map_get_next(m_em_map, em));
-            }
-
             break;
 
         case em_msg_type_client_steering_btm_rprt:

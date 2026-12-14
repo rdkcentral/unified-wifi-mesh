@@ -3142,17 +3142,19 @@ bool dm_easy_mesh_t::is_sta_associated(bssid_t bssid, mac_address_t sta_mac)
     return (sta != NULL) && sta->m_sta_info.associated;
 }
 
-dm_sta_t *dm_easy_mesh_t::find_sta(mac_address_t sta_mac, bssid_t bssid)
+dm_sta_t *dm_easy_mesh_t::find_sta(const mac_address_t sta_mac, const bssid_t bssid, em_target_sta_map_t target)
 {
     dm_sta_t *sta;
+    hash_map_t *map = target == em_target_sta_map_assoc ? m_sta_assoc_map :
+        (target == em_target_sta_map_disassoc ? m_sta_dassoc_map : m_sta_map);
 
-    sta = static_cast<dm_sta_t *> (hash_map_get_first(m_sta_map));
+    sta = static_cast<dm_sta_t *> (hash_map_get_first(map));
     while (sta != NULL) {
         if ((memcmp(sta->m_sta_info.id, sta_mac, sizeof(mac_address_t)) == 0) &&
                         (memcmp(sta->m_sta_info.bssid, bssid, sizeof(mac_address_t)) == 0)) {
             return sta;
         }
-        sta = static_cast<dm_sta_t *> (hash_map_get_next(m_sta_map, sta));
+        sta = static_cast<dm_sta_t *> (hash_map_get_next(map, sta));
     }
 
     return NULL;
@@ -3172,6 +3174,142 @@ dm_sta_t *dm_easy_mesh_t::find_sta(mac_address_t sta_mac)
         }
     }
     return NULL;
+}
+
+dm_sta_t *dm_easy_mesh_t::find_affiliated_sta(em_assoc_sta_mld_info_t *assoc_sta_mld_info, em_affiliated_sta_info_t *affiliated_sta)
+{
+    if (assoc_sta_mld_info == NULL || affiliated_sta == NULL) {
+        return NULL;
+    }
+
+    // OneWifi keys per-link STA rows by the Client MLD MAC and the link BSSID.
+    return find_sta(assoc_sta_mld_info->mac_addr, affiliated_sta->bssid);
+}
+
+bool dm_easy_mesh_t::copy_affiliated_sta(em_assoc_sta_mld_info_t *assoc_sta_mld_info, em_affiliated_sta_info_t *affiliated_sta, dm_sta_t *snapshot)
+{
+    dm_sta_t *sta = NULL;
+    std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+
+    if (snapshot == NULL) {
+        return false;
+    }
+
+    sta = find_affiliated_sta(assoc_sta_mld_info, affiliated_sta);
+    if (sta == NULL) {
+        return false;
+    }
+
+    dm_sta_t::copy_sta_info(&snapshot->m_sta_info, &sta->m_sta_info);
+
+    return true;
+}
+
+bool dm_easy_mesh_t::copy_disassoc_sta(const mac_address_t sta_mac, const bssid_t bssid, dm_sta_t *snapshot)
+{
+    dm_sta_t *sta = NULL;
+    std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+
+    if (snapshot == NULL || sta_mac == NULL || bssid == NULL) {
+        em_printfout("Invalid disassociation STA snapshot arguments");
+        return false;
+    }
+
+    sta = find_sta(sta_mac, bssid, em_target_sta_map_disassoc);
+    if (sta == NULL) {
+        return false;
+    }
+
+    dm_sta_t::copy_sta_info(&snapshot->m_sta_info, &sta->m_sta_info);
+    return true;
+}
+
+dm_sta_t *dm_easy_mesh_t::find_affiliated_sta_by_link_addr(const mac_address_t link_addr, const bssid_t *bssid,
+    em_target_sta_map_t target)
+{
+    dm_sta_t *sta = NULL;
+    em_assoc_sta_mld_info_t *assoc_sta_mld = NULL;
+    em_affiliated_sta_info_t *affiliated_sta = NULL;
+    unsigned int i, j;
+
+    // A Client MLD reports its Affiliated STAs by link MAC; the row is keyed by the Client MLD MAC
+    for (i = 0; sta == NULL && i < m_num_assoc_sta_mld; i++) {
+        assoc_sta_mld = &m_assoc_sta_mld[i].m_assoc_sta_mld_info;
+        for (j = 0; j < assoc_sta_mld->num_affiliated_sta; j++) {
+            affiliated_sta = &assoc_sta_mld->affiliated_sta[j];
+            if (memcmp(affiliated_sta->link_addr, link_addr, sizeof(mac_address_t)) != 0 ||
+                    (bssid != NULL && memcmp(affiliated_sta->bssid, *bssid, sizeof(bssid_t)) != 0)) {
+                continue;
+            }
+
+            sta = find_sta(assoc_sta_mld->mac_addr, affiliated_sta->bssid, target);
+            if (sta != NULL) {
+                break;
+            }
+        }
+    }
+
+    return sta;
+}
+
+bool dm_easy_mesh_t::apply_sta_link_metrics(mac_address_t link_addr,
+    const em_assoc_link_metrics_t &metrics, dm_sta_t *snapshot)
+{
+    bssid_t bssid;
+    dm_sta_t *sta = NULL;
+    bool updated = false;
+    em_target_sta_map_t targets[] = {em_target_sta_map_consolidated, em_target_sta_map_assoc};
+    std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+
+    memcpy(bssid, metrics.bssid, sizeof(bssid));
+    for (auto target : targets) {
+        sta = find_sta(link_addr, bssid, target);
+        if (sta == NULL) {
+            sta = find_affiliated_sta_by_link_addr(link_addr, &bssid, target);
+        }
+        if (sta == NULL) {
+            continue;
+        }
+
+        sta->m_sta_info.est_dl_rate = ntohl(metrics.est_mac_data_rate_dl);
+        sta->m_sta_info.est_ul_rate = ntohl(metrics.est_mac_data_rate_ul);
+        sta->m_sta_info.rcpi = metrics.rcpi;
+        if (!updated && snapshot != NULL) {
+            dm_sta_t::copy_sta_info(&snapshot->m_sta_info, &sta->m_sta_info);
+        }
+        updated = true;
+    }
+
+    return updated;
+}
+
+bool dm_easy_mesh_t::apply_sta_link_metrics(mac_address_t link_addr,
+    const em_assoc_ext_link_metrics_t &metrics)
+{
+    bssid_t bssid;
+    dm_sta_t *sta = NULL;
+    bool updated = false;
+    em_target_sta_map_t targets[] = {em_target_sta_map_consolidated, em_target_sta_map_assoc};
+    std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+
+    memcpy(bssid, metrics.bssid, sizeof(bssid));
+    for (auto target : targets) {
+        sta = find_sta(link_addr, bssid, target);
+        if (sta == NULL) {
+            sta = find_affiliated_sta_by_link_addr(link_addr, &bssid, target);
+        }
+        if (sta == NULL) {
+            continue;
+        }
+
+        sta->m_sta_info.last_dl_rate = ntohl(metrics.last_data_dl_rate);
+        sta->m_sta_info.last_ul_rate = ntohl(metrics.last_data_ul_rate);
+        sta->m_sta_info.util_rx = ntohl(metrics.util_receive);
+        sta->m_sta_info.util_tx = ntohl(metrics.util_transmit);
+        updated = true;
+    }
+
+    return updated;
 }
 
 dm_sta_t *dm_easy_mesh_t::get_first_sta(mac_address_t sta_mac)
@@ -3320,13 +3458,18 @@ int dm_easy_mesh_t::get_num_bss_for_associated_sta(mac_address_t sta_mac)
 
 bool dm_easy_mesh_t::is_sta_mld(mac_address_t sta_mac)
 {
+    return (find_assoc_sta_mld_info(sta_mac) != NULL);
+}
+
+em_assoc_sta_mld_info_t *dm_easy_mesh_t::find_assoc_sta_mld_info(const mac_address_t sta_mld_mac)
+{
     for (unsigned int i = 0; i < m_num_assoc_sta_mld; i++) {
-        if (memcmp(sta_mac, m_assoc_sta_mld[i].m_assoc_sta_mld_info.mac_addr, sizeof(mac_address_t)) == 0) {
-            return true;
+        if (memcmp(sta_mld_mac, m_assoc_sta_mld[i].m_assoc_sta_mld_info.mac_addr, sizeof(mac_address_t)) == 0) {
+            return &m_assoc_sta_mld[i].m_assoc_sta_mld_info;
         }
     }
 
-    return false;
+    return NULL;
 }
 
 void dm_easy_mesh_t::clone_hash_maps(dm_easy_mesh_t& obj)
@@ -4031,6 +4174,17 @@ bool dm_easy_mesh_t::resolve_ap_mld_to_fallback_ruid(const mac_address_t ap_mld_
     return false;
 }
 
+void dm_easy_mesh_t::copy_ap_mld_info(std::vector<em_ap_mld_info_t> &info)
+{
+    dm_ap_mld_t *ap_mld = NULL;
+    std::lock_guard<std::mutex> lock(m_ap_mld_mutex);
+
+    info.clear();
+    for (ap_mld = get_first_ap_mld(); ap_mld != NULL; ap_mld = get_next_ap_mld(ap_mld)) {
+        info.push_back(ap_mld->m_ap_mld_info);
+    }
+}
+
 void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
 {
     dm_ap_mld_t *dm_ap_mld;
@@ -4055,6 +4209,8 @@ void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
         em_printfout("AP-mld map is null");
         return;
     }
+
+    std::lock_guard<std::mutex> lock(m_ap_mld_mutex);
 
     // AP MLD entries are identified by haul type, keyed per owning agent (AL MAC + haul type).
     dm_easy_mesh_t::get_ap_mld_key(get_agent_al_interface_mac(), ap_mld_info->haul_type, key, sizeof(key));
@@ -4167,22 +4323,135 @@ void dm_easy_mesh_t::update_bsta_mld_info(em_bsta_mld_info_t *bsta_mld_info)
     em_printfout("Enter");
 }
 
+int dm_easy_mesh_t::update_sta_traffic_stats(const em_assoc_sta_traffic_stats_t &stats, const bssid_t *bssid)
+{
+    dm_sta_t *sta = NULL;
+    dm_sta_t *associated_sta = NULL;
+    dm_sta_t *row = NULL;
+    hash_map_t *maps[] = {m_sta_map, m_sta_assoc_map};
+    bool is_mld = false;
+    bool updated = false;
+    std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+
+    for (unsigned int i = 0; i < m_num_assoc_sta_mld; i++) {
+        if (memcmp(m_assoc_sta_mld[i].m_assoc_sta_mld_info.mac_addr, stats.sta_mac, sizeof(mac_address_t)) == 0) {
+            if (bssid == NULL) {
+                m_assoc_sta_mld[i].m_client_traffic_stats = stats;
+                return 0;
+            }
+            is_mld = true;
+            break;
+        }
+    }
+
+    // Update the consolidated and pending rows independently so a later flush keeps the reported values
+    for (hash_map_t *map : maps) {
+        sta = NULL;
+        associated_sta = NULL;
+        if (map == NULL) {
+            continue;
+        }
+
+        row = static_cast<dm_sta_t *> (hash_map_get_first(map));
+        while (row != NULL) {
+            if (memcmp(row->m_sta_info.id, stats.sta_mac, sizeof(mac_address_t)) == 0) {
+                if (sta == NULL && (bssid == NULL || memcmp(row->m_sta_info.bssid, *bssid, sizeof(bssid_t)) == 0)) {
+                    sta = row;
+                }
+                if (associated_sta == NULL && row->m_sta_info.associated) {
+                    associated_sta = row;
+                }
+            }
+            row = static_cast<dm_sta_t *> (hash_map_get_next(map, row));
+        }
+
+        // Do not fall back across links for a known MLD; ordinary STAs may use their active row.
+        if (!is_mld && associated_sta != NULL &&
+                (bssid == NULL || sta == NULL || !sta->m_sta_info.associated)) {
+            sta = associated_sta;
+        }
+        if (sta == NULL) {
+            continue;
+        }
+
+        sta->m_sta_info.bytes_tx = stats.tx_bytes;
+        sta->m_sta_info.bytes_rx = stats.rx_bytes;
+        sta->m_sta_info.pkts_tx = stats.tx_pkts;
+        sta->m_sta_info.pkts_rx = stats.rx_pkts;
+        sta->m_sta_info.errors_tx = stats.tx_pkt_errors;
+        sta->m_sta_info.errors_rx = stats.rx_pkt_errors;
+        sta->m_sta_info.retrans_count = stats.retx_cnt;
+        updated = true;
+    }
+
+    if (!updated) {
+        em_printfout("Associated STA Traffic Stats: no row for client %s BSSID %s",
+            util::mac_to_string(stats.sta_mac).c_str(),
+            bssid == NULL ? "any" : util::mac_to_string(*bssid).c_str());
+        return -1;
+    }
+
+    return 0;
+}
+
+int dm_easy_mesh_t::update_affiliated_sta_metrics(const em_affiliated_sta_metrics_t &metrics)
+{
+    em_assoc_sta_mld_info_t *assoc_sta_mld = NULL;
+    em_affiliated_sta_info_t *affiliated_sta = NULL;
+    dm_sta_t *sta = NULL;
+    unsigned int i, j;
+
+    {
+        std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+        for (i = 0; i < m_num_assoc_sta_mld; i++) {
+            assoc_sta_mld = &m_assoc_sta_mld[i].m_assoc_sta_mld_info;
+            for (j = 0; j < assoc_sta_mld->num_affiliated_sta; j++) {
+                affiliated_sta = &assoc_sta_mld->affiliated_sta[j];
+                if (memcmp(affiliated_sta->link_addr, metrics.sta_mac_addr, sizeof(mac_address_t)) != 0) {
+                    continue;
+                }
+
+                sta = find_affiliated_sta(assoc_sta_mld, affiliated_sta);
+                dm_sta_t *pending = find_sta(assoc_sta_mld->mac_addr, affiliated_sta->bssid,
+                    em_target_sta_map_assoc);
+                if (sta == NULL && pending == NULL) {
+                    continue;
+                }
+
+                em_sta_info_t *rows[] = {
+                    sta != NULL ? &sta->m_sta_info : NULL,
+                    pending != NULL ? &pending->m_sta_info : NULL
+                };
+                for (em_sta_info_t *row : rows) {
+                    if (row == NULL) {
+                        continue;
+                    }
+                    row->bytes_tx = metrics.bytes_sent;
+                    row->bytes_rx = metrics.bytes_recv;
+                    row->pkts_tx = metrics.packets_sent;
+                    row->pkts_rx = metrics.packets_recv;
+                    row->errors_tx = metrics.tx_packets_errors;
+                }
+                return 0;
+            }
+        }
+    }
+
+    em_printfout("Affiliated STA Metrics link address not found: %s",
+        util::mac_to_string(metrics.sta_mac_addr).c_str());
+    return -1;
+}
+
 void dm_easy_mesh_t::update_assoc_sta_mld_info(em_assoc_sta_mld_info_t *assoc_sta_mld_info)
 {
     std::lock_guard<std::mutex> lock(m_sta_map_mutex);
     em_assoc_sta_mld_info_t *target_mld = NULL;
     em_affiliated_sta_info_t *input_sta = NULL;                             
     em_affiliated_sta_info_t *target_aff_sta = NULL;                        
-    unsigned int i, j, k;
+    unsigned int j, k;
 
     // Find existing assoc STA MLD entry by STA MLD MAC address
-    for (i = 0; i < m_num_assoc_sta_mld; i++) {
-        if (memcmp(m_assoc_sta_mld[i].m_assoc_sta_mld_info.mac_addr, assoc_sta_mld_info->mac_addr,
-                sizeof(mac_address_t)) == 0) {
-            target_mld = &m_assoc_sta_mld[i].m_assoc_sta_mld_info;
-            break;
-        }
-    }
+    target_mld = find_assoc_sta_mld_info(assoc_sta_mld_info->mac_addr);
 
     // If not found, create a new entry
     if (!target_mld) {
@@ -4191,8 +4460,8 @@ void dm_easy_mesh_t::update_assoc_sta_mld_info(em_assoc_sta_mld_info_t *assoc_st
             return;
         }
 
+        m_assoc_sta_mld[m_num_assoc_sta_mld].init();
         target_mld = &m_assoc_sta_mld[m_num_assoc_sta_mld].m_assoc_sta_mld_info;
-        memset(target_mld, 0, sizeof(em_assoc_sta_mld_info_t));
         m_num_assoc_sta_mld++;
     }
 
@@ -4290,6 +4559,7 @@ void dm_easy_mesh_t::replace_assoc_sta_mld_info(const em_assoc_sta_mld_info_t &a
         return;
     }
 
+    m_assoc_sta_mld[m_num_assoc_sta_mld].init();
     m_assoc_sta_mld[m_num_assoc_sta_mld].m_assoc_sta_mld_info = updated_info;
     m_num_assoc_sta_mld++;
 }
@@ -4303,6 +4573,20 @@ unsigned int dm_easy_mesh_t::copy_assoc_sta_mld_info(
         info[i] = m_assoc_sta_mld[i].m_assoc_sta_mld_info;
     }
     return m_num_assoc_sta_mld;
+}
+
+bool dm_easy_mesh_t::copy_assoc_sta_mld(const mac_address_t mac, dm_assoc_sta_mld_t &snapshot)
+{
+    unsigned int i;
+    std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+    for (i = 0; i < m_num_assoc_sta_mld; i++) {
+        if (memcmp(m_assoc_sta_mld[i].m_assoc_sta_mld_info.mac_addr, mac, sizeof(mac_address_t)) == 0) {
+            snapshot = m_assoc_sta_mld[i];
+            return true;
+        }
+    }
+    em_printfout("Associated STA MLD not found: %s", util::mac_to_string(mac).c_str());
+    return false;
 }
 
 static void apply_sta_association_row(dm_easy_mesh_t *dm, em_sta_info_t info)
@@ -4514,6 +4798,7 @@ char *dm_easy_mesh_t::db_cfg_type_get_criteria(db_cfg_type_t cfg_type)
 void dm_easy_mesh_t::merge_assoc_sta_updates(dm_easy_mesh_t &src)
 {
     dm_sta_t *sta;
+    dm_sta_t *removed_sta = NULL;
     em_long_string_t key;
     mac_addr_str_t sta_mac_str, bss_mac_str, radio_mac_str;
 
@@ -4534,6 +4819,11 @@ void dm_easy_mesh_t::merge_assoc_sta_updates(dm_easy_mesh_t &src)
             em_printfout("Consolidated map new addition with key: %s", key);
             hash_map_put(m_sta_map, strdup(key), new dm_sta_t(*sta));
         }
+        removed_sta = static_cast<dm_sta_t *>(hash_map_remove(m_sta_dassoc_map, key));
+        if (removed_sta != NULL) {
+            em_printfout("STA %s present in disassociation map; removing on reconnect with key: %s", sta_mac_str, key);
+            delete removed_sta;
+        }
         sta = static_cast<dm_sta_t *> (hash_map_get_next(src.m_sta_assoc_map, sta));
     }
 
@@ -4545,9 +4835,12 @@ void dm_easy_mesh_t::merge_assoc_sta_updates(dm_easy_mesh_t &src)
         dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.radiomac, radio_mac_str);
         snprintf(key, sizeof(em_long_string_t), "%s@%s@%s", sta_mac_str, bss_mac_str, radio_mac_str);
 
-        if (get_sta_info(sta->m_sta_info.id, sta->m_sta_info.bssid, sta->m_sta_info.radiomac, em_target_sta_map_consolidated) != NULL) {
-            em_printfout("Consolidated Map removed with key: %s, updating em_target_sta_map_disassoc entry", key);
-            delete static_cast<dm_sta_t *> (hash_map_remove(m_sta_map, key));
+        removed_sta = static_cast<dm_sta_t *>(hash_map_remove(m_sta_map, key));
+        if (removed_sta != NULL) {
+            em_printfout("Retaining final consolidated STA counters in disassociation map with key: %s", key);
+            removed_sta->m_sta_info.associated = false;
+            delete static_cast<dm_sta_t *>(hash_map_remove(m_sta_dassoc_map, key));
+            hash_map_put(m_sta_dassoc_map, strdup(key), removed_sta);
         }
         sta = next_sta;
     }

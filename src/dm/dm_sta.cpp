@@ -352,6 +352,10 @@ bool dm_sta_t::operator == (const dm_sta_t& obj)
     ret += !(this->m_sta_info.pkts_rx == obj.m_sta_info.pkts_rx);
     ret += !(this->m_sta_info.bytes_tx == obj.m_sta_info.bytes_tx);
     ret += !(this->m_sta_info.bytes_rx == obj.m_sta_info.bytes_rx);
+    ret += !(this->m_sta_info.multicast_bytes_tx == obj.m_sta_info.multicast_bytes_tx);
+    ret += !(this->m_sta_info.multicast_bytes_rx == obj.m_sta_info.multicast_bytes_rx);
+    ret += !(this->m_sta_info.broadcast_bytes_tx == obj.m_sta_info.broadcast_bytes_tx);
+    ret += !(this->m_sta_info.broadcast_bytes_rx == obj.m_sta_info.broadcast_bytes_rx);
     ret += !(this->m_sta_info.errors_tx == obj.m_sta_info.errors_tx);
     ret += !(this->m_sta_info.errors_rx == obj.m_sta_info.errors_rx);
     //em_util_info_print(EM_MGR, "%s:%d: MUH ret=%d\n", __func__, __LINE__,ret);
@@ -383,6 +387,10 @@ void dm_sta_t::operator = (const dm_sta_t& obj)
     this->m_sta_info.pkts_rx = obj.m_sta_info.pkts_rx;
     this->m_sta_info.bytes_tx = obj.m_sta_info.bytes_tx;
     this->m_sta_info.bytes_rx = obj.m_sta_info.bytes_rx;
+    this->m_sta_info.multicast_bytes_tx = obj.m_sta_info.multicast_bytes_tx;
+    this->m_sta_info.multicast_bytes_rx = obj.m_sta_info.multicast_bytes_rx;
+    this->m_sta_info.broadcast_bytes_tx = obj.m_sta_info.broadcast_bytes_tx;
+    this->m_sta_info.broadcast_bytes_rx = obj.m_sta_info.broadcast_bytes_rx;
     this->m_sta_info.errors_tx = obj.m_sta_info.errors_tx;
     this->m_sta_info.errors_rx = obj.m_sta_info.errors_rx;
 
