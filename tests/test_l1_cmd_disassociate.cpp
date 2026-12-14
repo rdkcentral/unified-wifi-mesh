@@ -179,12 +179,18 @@ TEST_F(cmd_disassociate_Test, UnknownRadioIsRejected) {
 TEST_F(cmd_disassociate_Test, PathWithoutBssIsRejected) {
     EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.Disassociate()"), bus_error_invalid_input);
     expect_failure_status();
+    // The closing bracket must be followed by a dot, not 'x'.
+    EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.BSS.[00:00:00:00:00:00]x.Disassociate()"), bus_error_invalid_input);
+    expect_failure_status();
 }
 
 TEST_F(cmd_disassociate_Test, PathWithoutStaIsRejected) {
     EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.BSS.1.Disassociate()"), bus_error_invalid_input);
     expect_failure_status();
     EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.BSS.1.Disassociate()", false), bus_error_invalid_input);
+    // The closing bracket must be followed by a dot, not 'x'.
+    EXPECT_EQ(call(net() + "Device." + dev + ".Radio.1.BSS.1.STA.[00:00:00:00:00:00]x.Disassociate()"), bus_error_invalid_input);
+    expect_failure_status();
 }
 
 TEST_F(cmd_disassociate_Test, UnknownBssIsRejected) {
