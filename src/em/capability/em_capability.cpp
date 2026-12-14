@@ -1302,11 +1302,46 @@ int em_capability_t::handle_ap_radio_basic_cap(unsigned char *buff, unsigned int
 	bool radio_exists = false;
 	bool op_class_exists = false;
 	mac_addr_str_t mac_str;
-	em_ap_radio_basic_cap_t *radio_basic_cap = reinterpret_cast<em_ap_radio_basic_cap_t *> (buff);
+	em_ap_radio_basic_cap_t *radio_basic_cap;
 	em_op_class_t *basic_cap_op_class;
 	em_op_class_info_t	op_class_info;
 	dm_op_class_t *op_class_obj;
+    if (buff == NULL) {
+        em_printfout("AP Radio Basic Capability: null buffer");
+        return -1;
+    }
 
+    if (len < offsetof(em_ap_radio_basic_cap_t, op_classes)) {
+        em_printfout("AP Radio Basic Capability: TLV too short: %u", len);
+        return -1;
+    }
+
+    radio_basic_cap = reinterpret_cast<em_ap_radio_basic_cap_t *> (buff);
+    unsigned int remaining = len - static_cast<unsigned int>(offsetof(em_ap_radio_basic_cap_t, op_classes));
+    unsigned char *entry = reinterpret_cast<unsigned char *>(radio_basic_cap->op_classes);
+
+    for (i = 0; i < radio_basic_cap->op_class_num; i++) {
+        if (remaining < sizeof(em_op_class_t)) {
+            em_printfout("AP Radio Basic Capability: truncated operating-class header");
+            return -1;
+        }
+
+        basic_cap_op_class = reinterpret_cast<em_op_class_t *>(entry);
+        if (basic_cap_op_class->num > EM_MAX_CHANNELS_IN_LIST) {
+            em_printfout("AP Radio Basic Capability: invalid channel count %u", basic_cap_op_class->num);
+            return -1;
+        }
+
+        unsigned int entry_size = static_cast<unsigned int>(sizeof(em_op_class_t)) + static_cast<unsigned int>(basic_cap_op_class->num);
+
+        if (entry_size > remaining) {
+            em_printfout("AP Radio Basic Capability: truncated operating-class entry");
+            return -1;
+        }
+
+        entry += entry_size;
+        remaining -= entry_size;
+    }
 	dm_easy_mesh_t *dm = get_data_model();
 
 	memcpy(ruid, radio_basic_cap->ruid, sizeof(mac_address_t));
