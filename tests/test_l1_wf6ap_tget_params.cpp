@@ -135,7 +135,7 @@ TEST_F(wf6ap_tget_params_Test, NoRolesReportNothing) {
 
 TEST_F(wf6ap_tget_params_Test, OneRoleIsReportedWithItsValues) {
     std::vector<prop_t> props = report(1);
-    ASSERT_EQ(props.size(), kBlock);
+    ASSERT_EQ(props.size(), static_cast<unsigned int>(kBlock));
     ASSERT_NE(find(props, 0, "HE160"), nullptr);
     EXPECT_TRUE(find(props, 0, "HE160")->b);
     EXPECT_FALSE(find(props, 0, "HE8080")->b);
