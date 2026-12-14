@@ -8005,7 +8005,7 @@ bus_error_t dm_easy_mesh_ctrl_t::radio_get_inner(char *event_name, raw_data_t *p
         rc = dm_ctrl->raw_data_set(p_data, static_cast<unsigned int> (ri->receive_other));
     } else if (strcmp(param, "ChipsetVendor") == 0) {
         char vendor[sizeof(ri->chip_vendor)];
-        snprintf(vendor, sizeof(vendor), "%.*s", (int)(sizeof(ri->chip_vendor) - 1), ri->chip_vendor);
+        snprintf(vendor, sizeof(vendor), "%.*s", static_cast<int>(sizeof(ri->chip_vendor) - 1), ri->chip_vendor);
         rc = dm_ctrl->raw_data_set(p_data, vendor);
     } else if (strcmp(param, "CurrentOperatingClassProfileNumberOfEntries") == 0) {
         unsigned int curop_count = 0;
