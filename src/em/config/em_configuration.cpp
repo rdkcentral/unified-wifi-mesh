@@ -6434,6 +6434,13 @@ int em_configuration_t::handle_autoconfig_search(unsigned char *buff, unsigned i
         return -1;
     }
 
+    // stop sending autoconfig response until the agent DM is available
+    if (get_service_type() == em_service_type_ctrl && get_mgr()->get_data_model(GLOBAL_NET_ID, al_mac) == NULL) {
+        em_printfout("AutoConfig Response suppressed: agent DM unavailable for "
+                     MACSTRFMT, MAC2STR(al_mac));
+        return -1;
+    }
+
     bool peer_is_emplus = false;
     {
         em_supported_service_t svc = {};
