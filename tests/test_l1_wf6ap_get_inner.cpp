@@ -117,3 +117,45 @@ TEST(wf6ap_role_count_Test, CountIsCappedAtMapApRoleMax) {
     EXPECT_EQ(dm_easy_mesh_ctrl_t::wifi6_role_count(255), static_cast<unsigned int>(MAP_AP_ROLE_MAX));
     EXPECT_EQ(dm_easy_mesh_ctrl_t::wifi6_role_count(UINT_MAX), static_cast<unsigned int>(MAP_AP_ROLE_MAX));
 }
+
+/* get_table_instance() keeps at most MAX_INSTANCE_LEN - 1 characters of a numeric token. table_token_complete() tells
+ * whether the extracted instance is the whole path component, so an overlong token cannot pass as its truncated copy. */
+class wf6ap_token_complete_Test : public ::testing::Test {
+protected:
+    /* exact-size heap copy of the path, so AddressSanitizer reports any read past its NUL */
+    bool complete(const std::string &path, const std::string &instance, bool is_num = true) {
+        char *p = static_cast<char *>(malloc(path.size() + 1));
+        memcpy(p, path.c_str(), path.size() + 1);
+        bool rc = dm_easy_mesh_ctrl_t::table_token_complete(p, instance.c_str(), is_num);
+        free(p);
+        return rc;
+    }
+};
+
+TEST_F(wf6ap_token_complete_Test, WholeTokenIsComplete) {
+    EXPECT_TRUE(complete("Radio.1.HE160", "1"));
+    EXPECT_TRUE(complete("Radio.12.HE160", "12"));
+    EXPECT_TRUE(complete("Radio.1", "1"));                                  /* token runs to the end of the path */
+}
+
+TEST_F(wf6ap_token_complete_Test, TruncatedTokenIsIncomplete) {
+    EXPECT_FALSE(complete("Radio.10.HE160", "1"));
+    EXPECT_FALSE(complete("Radio.10", "1"));
+    EXPECT_FALSE(complete("Radio.1junk.HE160", "1"));
+}
+
+TEST_F(wf6ap_token_complete_Test, TokenOfTheMaximumKeptLengthIsComplete) {
+    const std::string kept(MAX_INSTANCE_LEN - 2, '0');                      /* zeros, then the instance digit */
+    EXPECT_TRUE(complete("Radio." + kept + "1.HE160", kept + "1"));
+}
+
+TEST_F(wf6ap_token_complete_Test, TokenLongerThanTheKeptLengthIsIncomplete) {
+    const std::string kept(MAX_INSTANCE_LEN - 2, '0');
+    EXPECT_FALSE(complete("Radio." + kept + "10.HE160", kept + "1"));      /* instance 10 would be read as 1 */
+    EXPECT_FALSE(complete("Radio." + std::string(38, '0') + "2.HE160", std::string(MAX_INSTANCE_LEN - 1, '0')));
+}
+
+TEST_F(wf6ap_token_complete_Test, AliasAndMissingSeparatorAreHandled) {
+    EXPECT_TRUE(complete("Radio.[x].HE160", "x", false));                  /* aliases are checked by get_table_instance() itself */
+    EXPECT_FALSE(complete("NoSeparator", "1"));
+}

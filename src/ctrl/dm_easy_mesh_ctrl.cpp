@@ -8307,6 +8307,21 @@ bus_error_t dm_easy_mesh_ctrl_t::rcaps_get_inner(char *event_name, raw_data_t *p
     return rc;
 }
 
+bool dm_easy_mesh_ctrl_t::table_token_complete(const char *path, const char *instance, bool is_num)
+{
+    /* get_table_instance() copies at most MAX_INSTANCE_LEN - 1 characters of a numeric token and drops the rest, so
+     * the extracted instance must end where the path component ends */
+    if (!is_num) {
+        return true;
+    }
+    const char *token = strchr(path, '.');
+    if (token == NULL) {
+        return false;
+    }
+    char after = token[1 + strlen(instance)];
+    return (after == '.') || (after == '\0');
+}
+
 bool dm_easy_mesh_ctrl_t::parse_radio_instance(const char *instance, bool is_num, int *radio_instance)
 {
     char *end = NULL;
@@ -8352,8 +8367,12 @@ bus_error_t dm_easy_mesh_ctrl_t::wf6ap_get_inner(char *event_name, raw_data_t *p
         return bus_error_invalid_input;
     }
     name += sizeof(DATAELEMS_NETWORK);
+    const char *token_path = name;
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
     if (name == NULL) {
+        return bus_error_invalid_input;
+    }
+    if (!table_token_complete(token_path, instance, is_num)) {
         return bus_error_invalid_input;
     }
     device_instance = is_num ? atoi(instance) : 0;
@@ -8368,8 +8387,12 @@ bus_error_t dm_easy_mesh_ctrl_t::wf6ap_get_inner(char *event_name, raw_data_t *p
         return bus_error_invalid_input;
     }
 
+    token_path = name;
     name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
     if (name == NULL) {
+        return bus_error_invalid_input;
+    }
+    if (!table_token_complete(token_path, instance, is_num)) {
         return bus_error_invalid_input;
     }
     if (!parse_radio_instance(instance, is_num, &radio_instance)) {
