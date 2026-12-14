@@ -4490,14 +4490,39 @@ int em_configuration_t::handle_wsc_m2(unsigned char *buff, unsigned int len, uns
 
     em_printfout("Parsing m2 message, index: %d, len: %d", index, len);
 
+    if (index >= em_haul_type_max) {
+        em_printfout("Invalid haul index %u", index);
+        return -1;
+    }
+    if (len < 12 || len - 12 > sizeof(m_m2_msg)) {
+        em_printfout("Invalid M2 message length %u", len);
+        return -1;
+    }
     m_m2_length = len - 12;
     memcpy(m_m2_msg, buff, m_m2_length);
     
     attr = reinterpret_cast<data_elem_attr_t *> (buff); tmp_len = len;
 
     while (tmp_len > 0) {
+        if (tmp_len < sizeof(data_elem_attr_t)) {
+            em_printfout("Incomplete WSC attribute header");
+            return -1;
+        }
+        unsigned int attr_len = static_cast<unsigned int>(htons(attr->len));
+        if (attr_len > tmp_len - sizeof(data_elem_attr_t)) {
+            em_printfout("Attribute length %u exceeds remaining payload %u",
+                        attr_len, tmp_len - static_cast<unsigned int>(sizeof(data_elem_attr_t)));
+            return -1;
+        }
 
         id = htons(attr->id);
+        if ((id == attr_id_msg_type && attr_len != 1) ||
+             (id == attr_id_registrar_nonce && attr_len != sizeof(em_nonce_t)) ||
+             (id == attr_id_public_key && attr_len != DH_KEY_SZ) ||
+             (id == attr_id_authenticator && attr_len != AUTHENTICATOR_LEN)) {
+             em_printfout("Invalid length %u for WSC attribute %u", attr_len, id);
+             return -1;
+        }
 
         if (id == attr_id_version) {
         } else if (id == attr_id_msg_type) {
@@ -4515,6 +4540,12 @@ int em_configuration_t::handle_wsc_m2(unsigned char *buff, unsigned int len, uns
                 return -1;
             }
         } else if (id == attr_id_encrypted_settings) {
+            if (attr_len < 2 * AES_BLOCK_SIZE ||
+                attr_len > sizeof(m_m2_encrypted_settings[index]) ||
+                (attr_len - AES_BLOCK_SIZE) % AES_BLOCK_SIZE != 0) {
+                em_printfout("Invalid encrypted settings length %u", attr_len);
+                return -1;
+            }
             memcpy(&m_m2_encrypted_settings[index][0], attr->val, htons(attr->len));
             m_m2_encrypted_settings_len[index] = htons(attr->len);
             //em_printfout("Copied encrypted setting[%d] len:%d", index, htons(attr->len));
@@ -4560,6 +4591,10 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
 		printf("%s:%d Failed to find the radio\n", __func__, __LINE__);
 		return -1;
 	}
+    if (len > sizeof(m_m1_msg)) {
+        em_printfout("Invalid M1 message length %u", len);
+        return -1;
+    }
     m_m1_length = len;
     memcpy(m_m1_msg, buff, m_m1_length);
     
@@ -4727,7 +4762,9 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
             em_printfout("Handle wsc TLV, count: %d", wsc_tlv_count);
             //Storing m2 address and length in static variable;
             set_e_mac(get_radio_interface_mac());
-            handle_wsc_m2(tlv->value, val_len, wsc_tlv_count);
+            if (handle_wsc_m2(tlv->value, val_len, wsc_tlv_count) < 0) {
+                return -1;
+            }
 
             // first compute keys
             if (compute_keys(get_r_public(), static_cast<short unsigned int> (get_r_public_len()), get_e_private(), static_cast<short unsigned int> (get_e_private_len())) != 1) {
@@ -5083,6 +5120,11 @@ int em_configuration_t::handle_bss_config_req_msg(uint8_t *buff, unsigned int le
     em_printfout("Received BSS Configuration Request message from '" MACSTRFMT "'", MAC2STR(src_al_mac));
 
     //TODO:  Update DM
+    if (buff == nullptr || len < sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)) {
+        em_printfout("Invalid BSS Configuration Request length %u", len);
+        return -1;
+    }
+
     em_tlv_t *tlv_buff = reinterpret_cast<em_tlv_t *>(buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     unsigned int tlv_buff_len = static_cast<unsigned int>(len - (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)));
 
@@ -5121,7 +5163,11 @@ int em_configuration_t::handle_bss_config_req_msg(uint8_t *buff, unsigned int le
         switch (tlv->type) {
             case em_tlv_type_profile:
                 em_printfout("Processing Multi-AP Profile TLV");
-                memcpy(&profile, tlv->value, ntohs(tlv->len));
+                if (!em_msg_t::parse_profile_tlv(tlv->value, ntohs(tlv->len), &profile) ||
+                    profile == em_profile_type_reserved) {
+                    em_printfout("Invalid Profile TLV");
+                    return -1;
+                }
                 break;
             case em_tlv_type_supported_service:
                 em_printfout("Processing Supported Service TLV");
@@ -6881,20 +6927,6 @@ void em_configuration_t::process_ctrl_state()
                 em_printfout("Topology has changed for device: %s", util::mac_to_string(dm->get_agent_al_interface_mac()).c_str());
                 dm->set_topo_state(false);
                 get_mgr()->publish_network_topology();
-                //Send beacon metrics query for the sta assoc case to get the beacon metrics from the STA
-                if (get_current_cmd() != NULL && get_current_cmd()->m_type == em_cmd_type_sta_assoc) {
-                    em_cmd_params_t *evt_param = &get_current_cmd()->m_param;
-                    // args[3] is "Assoc" or "Disassoc" - skip beacon query on disassociation
-                    if (strncmp(evt_param->u.args.args[3], "Assoc", 5) == 0) {
-                        mac_address_t sta_mac, bssid;
-                        dm_easy_mesh_t::string_to_macbytes(evt_param->u.args.args[2], sta_mac);
-                        dm_easy_mesh_t::string_to_macbytes(evt_param->u.args.args[1], bssid);
-                        em_printfout("Sending beacon metrics query for sta:%s bssid:%s",
-                            evt_param->u.args.args[2], evt_param->u.args.args[1]);
-                        static_cast<em_t*>(this)->send_beacon_metrics_query(sta_mac, bssid);
-                        break;
-                    }
-                }
             }
 
             set_state(em_state_ctrl_configured);
