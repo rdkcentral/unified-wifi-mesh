@@ -262,11 +262,10 @@ onewifi_em_ctrl_test_SOURCES = $(onewifi_em_ctrl_SOURCES) \
 	$(top_srcdir)/tests/test_l1_curops_get_inner.cpp \
 	$(top_srcdir)/tests/test_l1_get_table_instance.cpp \
 	$(top_srcdir)/tests/test_l1_cmd_channelselect.cpp \
+	$(top_srcdir)/tests/test_l1_wf6ap_tget_params.cpp \
 	$(top_srcdir)/tests/test_l1_radio_get_inner.cpp \
 	$(top_srcdir)/tests/test_l1_bstamld_get_inner.cpp \
 	$(top_srcdir)/tests/test_l1_cmd_disassociate.cpp
-	$(top_srcdir)/tests/test_l1_cmd_disassociate.cpp \
-	$(top_srcdir)/tests/test_l1_wf6ap_tget_params.cpp
 
 onewifi_em_ctrl_test_CPPFLAGS = $(onewifi_em_ctrl_CPPFLAGS) \
                                 -I$(PKG_CONFIG_SYSROOT_DIR)$(includedir)/gtest \
