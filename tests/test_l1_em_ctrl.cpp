@@ -4265,6 +4265,8 @@ TEST_F(em_ctrl_t_Test, handle_failed_conn_msg_valid_duplicates)
     unsigned int len = 0;
     auto buf = build_failed_conn_msg({kBssid, kSta, kStatus, kBssid, kSta, kStatus}, len);
     ctrl.handle_failed_conn_msg(buf.get(), len);
+}
+
 /* NULL method name is rejected with invalid_input and must not reach strrchr() */
 TEST(em_ctrl_t, cmd_channelscan_null_method_name)
 {
