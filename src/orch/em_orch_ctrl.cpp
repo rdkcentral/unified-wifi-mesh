@@ -228,6 +228,7 @@ bool em_orch_ctrl_t::is_em_ready_for_orch_fini(em_cmd_t *pcmd, em_t *em)
                 em->set_state(em_state_ctrl_configured);
                 return true;
             } else if (em->get_state() == em_state_ctrl_topo_synchronized) {
+                em->set_state(em_state_ctrl_configured);
                 return true;
             } else if (em->get_state() == em_state_ctrl_configured) {
                 return true;
