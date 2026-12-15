@@ -21,6 +21,8 @@
 #include <gmock/gmock.h>
 #include <stdio.h>
 #include <memory>
+#include <string>
+#include <vector>
 #include "db_client_local.h"
 #include "db_client_none.h"
 #include "db_easy_mesh.h"
@@ -147,6 +149,45 @@ TEST(db_client_backend_Test, LocalBackendPreservesSqliteTransactions)
     result = client->execute("SELECT name FROM sqlite_master WHERE type = 'table'");
     EXPECT_EQ(result, nullptr);
     client->free_result(result);
+}
+
+TEST(db_client_backend_Test, SqliteLengthBasedStringRetrieval)
+{
+    db_client_local_t client;
+    ASSERT_EQ(client.init(":memory:"), 0);
+    client.execute("CREATE TABLE string_length_test (body TEXT, empty_value TEXT, null_value TEXT)");
+
+    std::string hex;
+    for (unsigned int i = 0; i < 2048; i++) {
+        hex += "0123456789abcdef";
+    }
+    const std::string insert = "INSERT INTO string_length_test VALUES ('" + hex + "', '', NULL)";
+    client.execute(insert.c_str());
+
+    auto free_result = [&client](void *ctx) { client.free_result(ctx); };
+    std::unique_ptr<void, decltype(free_result)> result(
+        client.execute("SELECT body, empty_value, null_value FROM string_length_test"), free_result);
+    ASSERT_NE(result.get(), nullptr);
+    ASSERT_TRUE(client.next_result(result.get()));
+
+    const unsigned int length = client.get_string_length(result.get(), 1);
+    ASSERT_EQ(length, hex.size());
+    std::vector<char> buffer(static_cast<size_t>(length) + 1, 'X');
+    ASSERT_EQ(client.get_string(result.get(), buffer.data(), 1), buffer.data());
+    EXPECT_EQ(std::string(buffer.data(), length), hex);
+    EXPECT_EQ(buffer[length], '\0');
+
+    const unsigned int empty_length = client.get_string_length(result.get(), 2);
+    ASSERT_EQ(empty_length, 0u);
+    std::vector<char> empty_buffer(static_cast<size_t>(empty_length) + 1, 'X');
+    EXPECT_EQ(client.get_string(result.get(), empty_buffer.data(), 2), empty_buffer.data());
+    EXPECT_EQ(empty_buffer[0], '\0');
+
+    const unsigned int null_length = client.get_string_length(result.get(), 3);
+    ASSERT_EQ(null_length, 0u);
+    std::vector<char> null_buffer(static_cast<size_t>(null_length) + 1, 'X');
+    EXPECT_EQ(client.get_string(result.get(), null_buffer.data(), 3), nullptr);
+    EXPECT_EQ(null_buffer[0], 'X');
 }
 
 TEST(db_client_backend_Test, NoDatabaseBackendRemainsInMemoryOnly)
@@ -905,7 +946,7 @@ TEST_F(db_client_t_Test, RecreateDatabaseWithValidConnection) {
 /**
  * @brief Test the recreation of the database with an invalid connection path.
  *
- * This test verifies that the database client correctly handles the scenario where the database is attempted to be recreated with an invalid connection path. It ensures that the initialization fails and the recreation of the database also fails.
+ * This test verifies that initialization fails when the database path's parent is not a directory, and that recreation fails without an active connection.
  *
  * **Test Group ID:** Basic: 01
  * **Test Case ID:** 020
@@ -918,18 +959,16 @@ TEST_F(db_client_t_Test, RecreateDatabaseWithValidConnection) {
  * **Test Procedure:**@n
  * | Variation / Step | Description | Test Data | Expected Result | Notes |
  * | :----: | --------- | ---------- |-------------- | ----- |
- * | 01 | Set up the db_client_local_t instance | None | None | Done by Pre-requisite SetUp function |
- * | 02 | Initialize the database client with an invalid path | invalid_path!@# | Non-zero return value | Should Fail |
- * | 03 | Attempt to recreate the database | None | return value: -1 | Should Fail |
- * | 04 | Tear down the db_client_local_t instance | None | None | Done by Pre-requisite TearDown function |
+ * | 01 | Construct a db_client_local_t instance | None | Client has no active connection | Should Pass |
+ * | 02 | Initialize with a database path under the device file /dev/null | /dev/null/unified-wifi-mesh.db | Non-zero return value | Should Fail |
+ * | 03 | Attempt to recreate the database without a connection | None | Return value: -1 | Should Fail |
+ * | 04 | Leave scope and destroy the client | None | Client resources are released | Should Pass |
  */
 TEST(db_client_tTest, RecreateDatabaseWithInvalidConnection) {
     std::cout << "Entering RecreateDatabaseWithInvalidConnection test" << std::endl;
-    db_client_local_t* dbClient = new db_client_local_t();
-    EXPECT_NE(dbClient->init("invalid_path!@#"), 0);
-    int result = dbClient->recreate_db();
-    EXPECT_EQ(result, -1);
-    delete dbClient;
+    db_client_local_t dbClient;
+    EXPECT_NE(dbClient.init("/dev/null/unified-wifi-mesh.db"), 0);
+    EXPECT_EQ(dbClient.recreate_db(), -1);
     std::cout << "Exiting RecreateDatabaseWithInvalidConnection test" << std::endl;
 }
 

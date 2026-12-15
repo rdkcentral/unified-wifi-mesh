@@ -186,6 +186,7 @@ onewifi_em_ctrl_test_SOURCES = $(onewifi_em_ctrl_SOURCES) \
 	$(top_srcdir)/tests/test_l1_dm_radio.cpp \
 	$(top_srcdir)/tests/test_l1_dm_radio_cap.cpp \
 	$(top_srcdir)/tests/test_l1_dm_sta.cpp \
+	$(top_srcdir)/tests/test_l1_sta_updates.cpp \
 	$(top_srcdir)/tests/test_l1_em_discovery.cpp \
 	$(top_srcdir)/tests/test_l1_dm_dpp.cpp \
 	$(top_srcdir)/tests/test_l1_dm_tid_to_link.cpp \
@@ -194,6 +195,7 @@ onewifi_em_ctrl_test_SOURCES = $(onewifi_em_ctrl_SOURCES) \
 	$(top_srcdir)/tests/test_l1_em_onewifi.cpp \
 	$(top_srcdir)/tests/test_l1_db_client.cpp \
 	$(top_srcdir)/tests/test_l1_em_metrics.cpp \
+	$(top_srcdir)/tests/test_l1_em_capability.cpp \
 	$(top_srcdir)/tests/test_l1_em_orch.cpp \
 	$(top_srcdir)/tests/test_l1_em_provisioning.cpp \
 	$(top_srcdir)/tests/test_l1_dm_scan_result.cpp \
@@ -252,7 +254,11 @@ onewifi_em_ctrl_test_SOURCES = $(onewifi_em_ctrl_SOURCES) \
 	$(top_srcdir)/src/al-sap/al_service_registration_response.cpp \
 	$(top_srcdir)/tests/test_l1_em_ctrl.cpp \
 	$(top_srcdir)/tests/test_l1_dm_easy_mesh_list.cpp \
-	$(top_srcdir)/tests/test_l1_akms_allowed.cpp
+	$(top_srcdir)/tests/test_l1_akms_allowed.cpp \
+	$(top_srcdir)/tests/test_l1_cmd_steerwifibh.cpp \
+	$(top_srcdir)/tests/test_l1_curops_get_inner.cpp \
+	$(top_srcdir)/tests/test_l1_get_table_instance.cpp \
+	$(top_srcdir)/tests/test_l1_cmd_channelselect.cpp
 
 onewifi_em_ctrl_test_CPPFLAGS = $(onewifi_em_ctrl_CPPFLAGS) \
                                 -I$(PKG_CONFIG_SYSROOT_DIR)$(includedir)/gtest \
