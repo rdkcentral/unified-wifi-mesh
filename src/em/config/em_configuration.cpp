@@ -1435,6 +1435,10 @@ void em_configuration_t::handle_ap_vendor_operational_bss(unsigned char *value, 
 			em_printfout("BSSID=%s haul type=%d vap_mode:%d", bss_mac_str, bss->haultype, bss->vap_mode);
 			dm_bss = dm->get_bss(radio->ruid, bss->bssid);
 			if (dm_bss == NULL) {
+                if (dm->get_num_bss() >= EM_MAX_BSSS) {
+                    em_printfout("Error: Max BSS limit reached, cannot add new BSS");
+                    return;
+                }
 				dm_bss = &dm->m_bss[dm->m_num_bss];
 				dm_bss->init();
 				dm->set_num_bss(dm->get_num_bss() + 1);
@@ -4759,6 +4763,10 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
             em_printfout("Found AP MLD details in message");
             ap_mld_tlv = tlv;
         } else if (tlv->type == em_tlv_type_wsc) {
+            if (wsc_tlv_count >= EM_MAX_BSS_PER_RADIO) {
+                em_printfout("Too many WSC TLVs in message, count: %d", wsc_tlv_count);
+                return -1;
+            }
             em_printfout("Handle wsc TLV, count: %d", wsc_tlv_count);
             //Storing m2 address and length in static variable;
             set_e_mac(get_radio_interface_mac());
@@ -4781,7 +4789,7 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
 
             if (memcmp(m_m2_authenticator[wsc_tlv_count], hash, AUTHENTICATOR_LEN) != 0) {
                 em_printfout("Authenticator validation failed");
-                //return -1;
+                return -1;
             }
             wsc_tlv_count++;
         } else if (tlv->type == em_tlv_type_vendor_specific) {
@@ -5582,6 +5590,10 @@ int em_configuration_t::handle_bss_config_rsp_msg(uint8_t *buff, unsigned int le
 
         switch (tlv->type) {
             case em_tlv_type_bss_conf_rsp: {
+                if (bss_count >= EM_MAX_BSS_PER_RADIO) {
+                    em_printfout("Received more BSS Configuration Response TLVs than supported (%u), ignoring extra TLVs", EM_MAX_BSS_PER_RADIO);
+                    return -1;
+                }
                 // Process BSS Configuration Response TLV
                 // Can be more than one for each BSS a classical DPP connector should be assigned to
                 if (handle_bss_config_rsp_tlv(tlv, radioconfig, static_cast<size_t>(bss_count))) return -1;
