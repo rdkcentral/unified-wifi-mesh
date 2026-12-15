@@ -137,6 +137,7 @@ public:
     char* get_sta_vht_caps_str(char *vht_cap_hex, char *buf, size_t buf_len);
     bool find_sta_he_caps(em_sta_info_t *si, const unsigned char **mac_caps, const unsigned char **phy_caps);
     bool sta_wifi6_cap_value(em_sta_info_t *si, const char *param, bool *out);
+    static std::string get_sta_measurement_report_str(const em_sta_info_t *si);
     char* get_capop_nonoper_str(em_op_class_info_t *oci, char *buf, size_t buf_len);
     char* get_supported_standards_str(wifi_ieee80211Variant_t variant, char *buf, size_t buf_size);
     bus_error_t rcaps_get(char* event_name, raw_data_t* p_data);
@@ -196,6 +197,12 @@ public:
     static bus_error_t affap_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t affap_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t affap_tget_params(dm_easy_mesh_t *dm, const char *root, em_ap_mld_info_t *ami, bus_data_prop_t **property);
+
+    bus_error_t ethif_get(char *event_name, raw_data_t *p_data);
+    bus_error_t ethif_tget(char *event_name, raw_data_t *p_data);
+    static bus_error_t ethif_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t ethif_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t ethif_tget_params(const char *root, em_device_info_t *di, unsigned int only_idx, bus_data_prop_t **property);
 
     dm_assoc_sta_mld_t *get_dm_sta_mld(dm_easy_mesh_t *dm, em_ap_mld_info_t *ami, char *instance, bool is_num);
     bus_error_t stamld_get(char *event_name, raw_data_t *p_data);
