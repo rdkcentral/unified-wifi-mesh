@@ -416,6 +416,14 @@ public:
 	 */
 	~dm_easy_mesh_agent_t();
 
+	bool is_cfg_renew_in_progress() const { return m_cfg_renew_in_progress; }
+	void set_cfg_renew_in_progress(bool in_progress) { m_cfg_renew_in_progress = in_progress; }
+	bool is_bsta_reconnect_pending() const { return m_bsta_reconnect_pending; }
+	void set_bsta_reconnect_pending(bool pending) { m_bsta_reconnect_pending = pending; }
+
+private:
+	bool m_cfg_renew_in_progress = false;
+	bool m_bsta_reconnect_pending = false;
 };
 
 #endif

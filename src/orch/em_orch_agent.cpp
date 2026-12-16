@@ -36,8 +36,10 @@
 #include <util.h>
 #include "em_base.h"
 #include "em_cmd.h"
+#include "em_cmd_dev_init.h"
 #include "em_orch_agent.h"
 #include "em.h"
+#include "dm_easy_mesh_agent.h"
 
 void em_orch_agent_t::orch_transient(em_cmd_t *pcmd, em_t *em)
 {
@@ -98,7 +100,7 @@ void em_orch_agent_t::orch_transient(em_cmd_t *pcmd, em_t *em)
         // reconnecting to the new SSID.  Allow extended time for the bSTA to
         // come back up so autoconfig_search can reach the controller.
         if (pcmd->get_type() == em_cmd_type_dev_init &&
-            em->get_state() == em_state_agent_owconfig_pending) {
+            em->get_state() < em_state_agent_topo_synchronized) {
             dm_easy_mesh_t *dm = em->get_data_model();
             if (dm != NULL) {
                 unsigned char *ctrl_mac = dm->get_ctrl_al_interface_mac();
@@ -112,7 +114,7 @@ void em_orch_agent_t::orch_transient(em_cmd_t *pcmd, em_t *em)
             }
         }
         em_printfout("Canceling cmd: %s because time limit exceeded\n", pcmd->get_cmd_name());
-        cancel_command(pcmd->get_type());
+        cancel_active_command(pcmd->get_type());
     	if (em->get_state() < em_state_agent_topo_synchronized) {
 	    	em->set_state(em_state_agent_unconfigured);
 		} else {
@@ -120,6 +122,57 @@ void em_orch_agent_t::orch_transient(em_cmd_t *pcmd, em_t *em)
 		}
 	}
 
+}
+
+em_cmd_t *em_orch_agent_t::on_cmd_fini(em_cmd_t *pcmd)
+{
+    if (pcmd == NULL || pcmd->get_type() != em_cmd_type_cfg_renew) {
+        return NULL;
+    }
+
+    em_t *first_em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, 0));
+    if (first_em == NULL || first_em->get_data_model() == NULL) {
+        return NULL;
+    }
+
+    dm_easy_mesh_agent_t *dm =
+        dynamic_cast<dm_easy_mesh_agent_t *>(first_em->get_data_model());
+    if (dm == NULL) {
+        em_printfout("Agent orchestrator received a non-agent data model");
+        return NULL;
+    }
+
+    dm->set_cfg_renew_in_progress(false);
+
+    if (!dm->is_bsta_reconnect_pending() || first_em->get_mgr() == NULL) {
+        return NULL;
+    }
+
+    int refresh_result = first_em->get_mgr()->refresh_onewifi_subdoc(
+        "MESH STA CONFIG", webconfig_subdoc_type_mesh_backhaul_sta);
+    if (refresh_result <= 0) {
+        em_printfout("SetBhCfg: failed to submit bSTA reconnect configuration");
+        return NULL;
+    }
+
+    dm->set_bsta_reconnect_pending(false);
+    if (dm->get_colocated()) {
+        return NULL;
+    }
+
+    for (int i = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; i >= 0; i--) {
+        em_t *em = static_cast<em_t *>(queue_peek(
+            pcmd->m_em_candidates, static_cast<unsigned int>(i)));
+        em->set_state(em_state_agent_unconfigured);
+    }
+
+    em_cmd_t *reonboard_cmd = new em_cmd_dev_init_t(pcmd->m_param, *dm);
+    reonboard_cmd->set_orch_op_index(1);
+    em_cmd_ctx_t ctx = {};
+    ctx.type = dm_orch_type_em_insert;
+    reonboard_cmd->m_data_model.set_cmd_ctx(&ctx);
+    em_printfout("SetBhCfg: bSTA reconnect submitted; scheduling extender re-onboarding");
+    return reonboard_cmd;
 }
 
 bool em_orch_agent_t::is_em_ready_for_orch_fini(em_cmd_t *pcmd, em_t *em)

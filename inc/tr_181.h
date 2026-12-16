@@ -36,6 +36,7 @@
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_NODE_CFG_POLICY    "Device.WiFi.DataElements.Network.NodeConfigurePolicy"
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_NODE_LINKSTATS_ALARM    "Device.WiFi.DataElements.Network.NodeLinkStatsAlarm"
 #define DEVICE_WIFI_DATAELEMENTS_FAILED_CONNECTION               "Device.WiFi.DataElements.FailedConnectionEvent.FailedConnection!"
+#define DEVICE_WIFI_DATAELEMENTS_NETWORK_METRICS_UPDATED         "Device.WiFi.DataElements.Network.X_AIRTIES_MetricsUpdated!"
 #define DEVICE_WIFI_DATAELEMENTS_DISASSOCIATION                  "Device.WiFi.DataElements.DisassociationEvent.Disassociated!"
 
 #define LIST_OF_DEFINITION_NAME "List_Of_Def"
@@ -75,6 +76,9 @@ static const yang_to_tr181_map g_yang_map[] = {
     { "UnassociatedStaList", "UnassociatedSTA" },
     { "OpClassList", "OpClassChannels" },
     { "ScanResultList", "ScanResult" },
+    { "NumberOfOpClassScans", "OpClassScanNumberOfEntries" },
+    { "NumberOfChannelScans", "ChannelScanNumberOfEntries" },
+    { "NumberOfNeighbors", "NeighborBSSNumberOfEntries" },
     { "OpClassScanList", "OpClassScan" },
     { "ChannelScanList", "ChannelScan" },
     { "NeighborList", "NeighborBSS" },
@@ -119,7 +123,8 @@ typedef struct {
 
 typedef struct {
     int op_class;
-    char ch_list[EM_MAX_CHANNELS_IN_LIST];
+    /* Up to EM_MAX_CHANNELS_IN_LIST channels of at most three digits, comma-separated */
+    char ch_list[EM_MAX_CHANNELS_IN_LIST * 4];
 } tr181_bmq_ch_rep_item_t;
 
 /* Device.WiFi.DataElements.Network */
@@ -203,6 +208,27 @@ typedef struct {
 #define DE_DEVICE_XAIRTIES_CPUUSAGE          DE_DEVICE_XAIRTIES_PROCESSSTATUS     "CPUUsage"
 #define DE_DEVICE_XAIRTIES_CPUTEMPERATURE    DE_DEVICE_XAIRTIES_PROCESSSTATUS     "CPUTemperature"
 
+/* Device.WiFi.DataElements.Network.Device.X_AIRTIES_Ethernet */
+#define DE_DEVICE_XAIRTIES_ETH  DE_NETWORK_DEVICE       "X_AIRTIES_Ethernet."
+#define DE_XETH_IFNOE           DE_DEVICE_XAIRTIES_ETH  "InterfaceNumberOfEntries"
+#define DE_XETH_IF              DE_DEVICE_XAIRTIES_ETH  "Interface.{i}."
+#define DE_XETH_IF_TABLE        DE_DEVICE_XAIRTIES_ETH  "Interface.{i}"
+#define DE_XETH_IF_PORTID       DE_XETH_IF              "PortID"
+#define DE_XETH_IF_NAME         DE_XETH_IF              "Name"
+#define DE_XETH_IF_MACADDR      DE_XETH_IF              "MACAddress"
+#define DE_XETH_IF_ENABLE       DE_XETH_IF              "Enable"
+#define DE_XETH_IF_STATUS       DE_XETH_IF              "Status"
+#define DE_XETH_IF_DUPLEX       DE_XETH_IF              "DuplexMode"
+#define DE_XETH_IF_MAXBITRATE   DE_XETH_IF              "MaxBitRate"
+#define DE_XETH_IF_CURBITRATE   DE_XETH_IF              "CurrentBitRate"
+#define DE_XETH_IF_STATS        DE_XETH_IF              "Stats."
+#define DE_XETH_IF_BYTESSNT     DE_XETH_IF_STATS        "BytesSent"
+#define DE_XETH_IF_BYTESRCV     DE_XETH_IF_STATS        "BytesReceived"
+#define DE_XETH_IF_PCKTSSNT     DE_XETH_IF_STATS        "PacketsSent"
+#define DE_XETH_IF_PCKTSRCV     DE_XETH_IF_STATS        "PacketsReceived"
+#define DE_XETH_IF_ERRSSNT      DE_XETH_IF_STATS        "ErrorsSent"
+#define DE_XETH_IF_ERRSRCV      DE_XETH_IF_STATS        "ErrorsReceived"
+#define DE_XETH_IF_MCPCKTSRCV   DE_XETH_IF_STATS        "MulticastPacketsReceived"
 /* Device.WiFi.DataElements.Network.Device.CACStatus */
 #define DE_DEVICE_CACSTAT       DE_NETWORK_DEVICE       "CACStatus.{i}."
 #define DE_CACSTAT_TABLE        DE_NETWORK_DEVICE       "CACStatus.{i}"
@@ -354,6 +380,30 @@ typedef struct {
 #define DE_RADIO_SCANRES        DE_DEVICE_RADIO         "ScanResult.{i}."
 #define DE_SCANRES_TABLE        DE_DEVICE_RADIO         "ScanResult.{i}"
 #define DE_SCANRES_TIMESTAMP    DE_RADIO_SCANRES        "TimeStamp"
+#define DE_SCANRES_OPCLSNOE     DE_RADIO_SCANRES        "OpClassScanNumberOfEntries"
+/* Device.WiFi.DataElements.Network.Device.Radio.ScanResult.OpClassScan */
+#define DE_SCANRES_OPCLS        DE_RADIO_SCANRES        "OpClassScan.{i}."
+#define DE_OPCLS_TABLE          DE_RADIO_SCANRES        "OpClassScan.{i}"
+#define DE_OPCLS_CLASS          DE_SCANRES_OPCLS        "OperatingClass"
+#define DE_OPCLS_CHSCANNOE      DE_SCANRES_OPCLS        "ChannelScanNumberOfEntries"
+/* Device.WiFi.DataElements.Network.Device.Radio.ScanResult.OpClassScan.ChannelScan */
+#define DE_OPCLS_CHSCAN         DE_SCANRES_OPCLS        "ChannelScan.{i}."
+#define DE_CHSCAN_TABLE         DE_SCANRES_OPCLS        "ChannelScan.{i}"
+#define DE_CHSCAN_STATUS        DE_OPCLS_CHSCAN         "ScanStatus"
+#define DE_CHSCAN_CHANNEL       DE_OPCLS_CHSCAN         "Channel"
+#define DE_CHSCAN_TIMESTAMP     DE_OPCLS_CHSCAN         "TimeStamp"
+#define DE_CHSCAN_UTIL          DE_OPCLS_CHSCAN         "Utilization"
+#define DE_CHSCAN_NOISE         DE_OPCLS_CHSCAN         "Noise"
+#define DE_CHSCAN_NBRNOE        DE_OPCLS_CHSCAN         "NeighborBSSNumberOfEntries"
+/* Device.WiFi.DataElements.Network.Device.Radio.ScanResult.OpClassScan.ChannelScan.NeighborBSS */
+#define DE_CHSCAN_NBR           DE_OPCLS_CHSCAN         "NeighborBSS.{i}."
+#define DE_NBR_TABLE            DE_OPCLS_CHSCAN         "NeighborBSS.{i}"
+#define DE_NBR_BSSID            DE_CHSCAN_NBR           "BSSID"
+#define DE_NBR_SSID             DE_CHSCAN_NBR           "SSID"
+#define DE_NBR_BW               DE_CHSCAN_NBR           "ChannelBandwidth"
+#define DE_NBR_STACNT           DE_CHSCAN_NBR           "StationCount"
+#define DE_NBR_SIGSTR           DE_CHSCAN_NBR           "SignalStrength"
+#define DE_NBR_CHUTIL           DE_CHSCAN_NBR           "ChannelUtilization"
 /* Device.WiFi.DataElements.Network.Device.Radio.BSS */
 #define DE_RADIO_BSS            DE_DEVICE_RADIO         "BSS.{i}."
 #define DE_BSS_TABLE            DE_DEVICE_RADIO         "BSS.{i}"
@@ -419,6 +469,7 @@ typedef struct {
 #define DE_STA_PAIRWSAKM        DE_BSS_STA              "PairwiseAKM"
 #define DE_STA_PAIRWSCIPHER     DE_BSS_STA              "PairwiseCipher"
 #define DE_STA_RSNCAPS          DE_BSS_STA              "RSNCapabilities"
+#define DE_STA_MEASUREMENTREPORT DE_BSS_STA             "MeasurementReport"
 #define DE_STA_CLIENTSTEER      DE_BSS_STA              "ClientSteer()"
 #define DE_STA_BEACONMETRICSQ   DE_BSS_STA              "X_AIRTIES_BeaconMetricsQuery()"
 /* Device.WiFi.DataElements.Network.Device.Radio.BSS.STA.WiFi6Capabilities */
@@ -580,6 +631,7 @@ public:
     bus_error_t raw_data_set(raw_data_t *p_data, uint8_t u);
     bus_error_t raw_data_set(raw_data_t *p_data, uint16_t u);
     bus_error_t raw_data_set(raw_data_t *p_data, uint32_t u);
+    bus_error_t raw_data_set(raw_data_t *p_data, uint64_t u);
     bus_error_t raw_data_set(raw_data_t *p_data, const char *str);
     bus_error_t raw_data_set(raw_data_t *p_data, mac_address_t mac);
     bus_error_t raw_data_set(raw_data_t *p_data, wifi_ieee80211Variant_t var);
@@ -1050,6 +1102,8 @@ public:
     static bus_error_t wf7ap_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t curops_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t curops_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t scanres_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t scanres_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t capops_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t capops_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
@@ -1063,6 +1117,10 @@ public:
     static bus_error_t sta_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t sta_table_add_row_handler(const char* table_name, const char* alias_name, uint32_t* instance_number);
 
+    //UnassociatedSTA
+    static bus_error_t unassocsta_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t unassocsta_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+
     //APMLD
     static bus_error_t apmld_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t apmld_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
@@ -1072,6 +1130,10 @@ public:
     //AffiliatedAP
     static bus_error_t affap_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t affap_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+
+    //X_AIRTIES_Ethernet.Interface
+    static bus_error_t ethif_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t ethif_tget(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
     //STAMLD
     static bus_error_t stamld_get(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);

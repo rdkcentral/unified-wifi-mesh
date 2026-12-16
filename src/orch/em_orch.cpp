@@ -144,29 +144,9 @@ bool em_orch_t::submit_command(em_cmd_t *pcmd)
 {
     bool submitted = false;
 
-    // Pre-process the submit orch op (e.g. update DB with new SSIDs)
-    // before building candidates, so the data model is up-to-date when
-    // create_encrypted_settings reads network SSID info for M8.
-    if (pre_process_orch_op(pcmd) == false) {
-        destroy_command(pcmd);
-        return false;
-    }
-
-    // Also process any remaining non-submit orch ops (e.g. net_ssid_update)
-    // that would otherwise never execute in the single-command path.
-    {
-        unsigned int saved_idx = pcmd->get_orch_op_index();
-        for (unsigned int i = saved_idx + 1; i < pcmd->m_num_orch_desc; i++) {
-            pcmd->m_orch_op_idx = i;
-            if (pcmd->get_orch_submit() == false) {
-                pre_process_orch_op(pcmd);
-            }
-        }
-        pcmd->m_orch_op_idx = saved_idx;
-    }
-
     // build em candidates in cmd;
     if (build_candidates(pcmd) == 0) {
+        // if there are no candidates, complete the command
         on_no_candidates(pcmd);
         destroy_command(pcmd);
     } else {
@@ -302,6 +282,10 @@ void em_orch_t::cancel_command(em_cmd_type_t type)
         pcmd = static_cast<em_cmd_t *>(queue_peek(m_pending, static_cast<unsigned int>(i))); 
         if (pcmd->m_type == type) {
             for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
+                if (type == em_cmd_type_set_bh_cfg) {
+                    em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
+                    pre_process_cancel(pcmd, em);
+                }
                 queue_remove(pcmd->m_em_candidates, static_cast<unsigned int>(j));
             }
 
@@ -323,6 +307,29 @@ void em_orch_t::cancel_command(em_cmd_type_t type)
             }
         }
     }
+}
+
+void em_orch_t::cancel_active_command(em_cmd_type_t type)
+{
+    int i, j;
+    em_cmd_t *pcmd;
+    em_t *em;
+
+    for (i = static_cast<int>(queue_count(m_active)) - 1; i >= 0; i--) {
+        pcmd = static_cast<em_cmd_t *>(queue_peek(m_active, static_cast<unsigned int>(i)));
+        if (pcmd->m_type != type) {
+            continue;
+        }
+        for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
+            em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
+            em_printfout("Setting em:%s State set to cancel", util::mac_to_string(em->get_radio_interface_mac()).c_str());
+            pre_process_cancel(pcmd, em);
+            em->set_orch_state(em_orch_state_cancel);
+        }
+    }
+
+    // the elapsed time is kept per command type, queued commands start from zero
+    reset_cmd_time(m_cmd_map, type);
 }
 
 bool em_orch_t::orchestrate(em_cmd_t *pcmd, em_t *em)
@@ -531,6 +538,15 @@ bool em_orch_t::is_cmd_type_in_progress(em_bus_event_t *evt)
     return false;
 }
 
+bool em_orch_t::is_cmd_type_in_progress(em_cmd_type_t type)
+{
+    em_short_string_t key;
+
+    snprintf(key, sizeof(em_short_string_t), "%d", type);
+
+    return (hash_map_get(m_cmd_map, key) != NULL);
+}
+
 void em_orch_t::handle_timeout()
 {
     em_cmd_t *pcmd;
@@ -597,29 +613,21 @@ void em_orch_t::handle_timeout()
                 on_em_cmd_fini(pcmd, em);
             }
 
-            // When cfg_renew completes on agent, handle bSTA reconnect if pending.
-            // Push mesh STA subdoc to trigger bSTA reconnection with new credentials.
-            // After bSTA reconnects, OneWifi fires dev_init which triggers
-            // normal reonboarding through orchestration.
-            if (pcmd->m_type == em_cmd_type_cfg_renew) {
-                em_t *first_em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, 0));
-                if (first_em != NULL && first_em->get_data_model() != NULL) {
-                    first_em->get_data_model()->m_cfg_renew_in_progress = false;
-                    
-                    if (first_em->get_data_model()->m_bsta_reconnect_pending) {
-                        first_em->get_data_model()->m_bsta_reconnect_pending = false;
-                        if (first_em->get_mgr() != NULL) {
-                            first_em->get_mgr()->refresh_onewifi_subdoc(
-                                "MESH STA CONFIG", webconfig_subdoc_type_mesh_backhaul_sta);
-                        }
-                    }
-                }
-            }
+            em_cmd_t *followup_cmd = on_cmd_fini(pcmd);
             destroy_command(pcmd);
             //em->set_state(em_state_agent_config_complete);
 
             on_cmd_destroyed(fini_cmd_type);
 
+            // Submit after the completed command is destroyed so the follow-up
+            // command can take ownership of the candidate EMs.
+            if (followup_cmd != NULL) {
+                em_cmd_t *followup[EM_MAX_CMD] = {NULL};
+                followup[0] = followup_cmd;
+                if (submit_commands(followup, 1) == 0) {
+                    em_printfout("Failed to submit follow-up command");
+                }
+            }
         }
     }
 }
