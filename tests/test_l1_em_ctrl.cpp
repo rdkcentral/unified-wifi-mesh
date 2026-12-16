@@ -4215,7 +4215,7 @@ namespace {
 struct fc_tlv_t { unsigned char type; unsigned short len; std::vector<unsigned char> val; };
 
 /* header (raw hdr 14 + CMDU 8) + TLVs + EOM, in an exactly-sized heap buffer so ASan catches reads past the end */
-std::unique_ptr<unsigned char[]> build_failed_conn_msg(const std::vector<fc_tlv_t> &tlvs, unsigned int &len)
+std::unique_ptr<unsigned char[]> build_failed_conn_msg(const std::vector<fc_tlv_t> &tlvs, unsigned int &len, bool with_eom = true)
 {
     std::vector<unsigned char> v(22, 0);
     for (const auto &t : tlvs) {
@@ -4224,7 +4224,9 @@ std::unique_ptr<unsigned char[]> build_failed_conn_msg(const std::vector<fc_tlv_
         v.push_back(static_cast<unsigned char>(t.len & 0xff));
         v.insert(v.end(), t.val.begin(), t.val.end());
     }
-    v.push_back(0); v.push_back(0); v.push_back(0);   /* EOM */
+    if (with_eom) {
+        v.push_back(0); v.push_back(0); v.push_back(0);   /* EOM */
+    }
     len = static_cast<unsigned int>(v.size());
     std::unique_ptr<unsigned char[]> buf(new unsigned char[len]);
     memcpy(buf.get(), v.data(), len);
@@ -4414,12 +4416,12 @@ struct fc_parsed_t {
 };
 
 /* parse the TLVs (everything after the 22 byte header) of an exactly-sized message */
-fc_parsed_t parse_failed_conn(const std::vector<fc_tlv_t> &tlvs)
+fc_parsed_t parse_failed_conn(const std::vector<fc_tlv_t> &tlvs, bool with_eom = true)
 {
     fc_parsed_t r;
     memset(&r, 0, sizeof(r));
     unsigned int len = 0;
-    auto buf = build_failed_conn_msg(tlvs, len);
+    auto buf = build_failed_conn_msg(tlvs, len, with_eom);
     r.ok = em_ctrl_t::parse_failed_conn_tlvs(buf.get() + 22, len - 22, r.bssid, r.sta, &r.status, &r.reason);
     return r;
 }
@@ -4491,4 +4493,30 @@ TEST(em_ctrl_t, parse_failed_conn_tlvs_missing_mandatory_tlv)
     EXPECT_FALSE(parse_failed_conn({kBssid, kStatus}).ok);
     EXPECT_FALSE(parse_failed_conn({kSta, kStatus}).ok);
     EXPECT_FALSE(parse_failed_conn({kBssid, kSta, {0xc9, 1, {0x00}}}).ok);   /* only a short status code */
+}
+
+/* parsing resumes after a skipped short duplicate: a valid Reason Code that follows it is still decoded */
+TEST(em_ctrl_t, parse_failed_conn_tlvs_parsing_resumes_after_short_duplicate)
+{
+    const fc_tlv_t reason = {0xca, 2, {0x00, 0x07}};
+    fc_parsed_t b = parse_failed_conn({kBssid, kSta, kStatus, {0xb8, 3, {1, 2, 3}}, reason});
+    EXPECT_TRUE(b.ok);
+    EXPECT_EQ(b.bssid[5], 0xaa);
+    EXPECT_EQ(b.reason, 7);
+    fc_parsed_t s = parse_failed_conn({kBssid, kSta, kStatus, {0x95, 3, {1, 2, 3}}, reason});
+    EXPECT_TRUE(s.ok);
+    EXPECT_EQ(s.sta[5], 0xbb);
+    EXPECT_EQ(s.reason, 7);
+    fc_parsed_t c = parse_failed_conn({kBssid, kSta, kStatus, {0xc9, 1, {0x7f}}, reason});
+    EXPECT_TRUE(c.ok);
+    EXPECT_EQ(c.status, 0x10);
+    EXPECT_EQ(c.reason, 7);
+}
+
+/* all mandatory TLVs present but the end-of-message marker is missing or a TLV is cut short: not a complete parse */
+TEST(em_ctrl_t, parse_failed_conn_tlvs_requires_end_of_message)
+{
+    EXPECT_FALSE(parse_failed_conn({kBssid, kSta, kStatus}, false).ok);
+    EXPECT_FALSE(parse_failed_conn({kBssid, kSta, kStatus, {0xca, 2, {0x00}}}, false).ok);   /* last TLV declares 2 bytes, 1 present */
+    EXPECT_TRUE(parse_failed_conn({kBssid, kSta, kStatus}, true).ok);
 }

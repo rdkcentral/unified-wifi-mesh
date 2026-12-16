@@ -704,7 +704,7 @@ bool em_ctrl_t::publish_event(const char *event, bus_data_prop_t *args)
 bool em_ctrl_t::parse_failed_conn_tlvs(unsigned char *tmp, unsigned int remaining, mac_address_t bssid, mac_address_t sta_mac,
     unsigned short *status_code, unsigned short *reason_code)
 {
-    bool has_bssid = false, has_sta = false, has_status = false;
+    bool has_bssid = false, has_sta = false, has_status = false, has_eom = false;
     *status_code = 0;
     *reason_code = 0;
 
@@ -713,6 +713,7 @@ bool em_ctrl_t::parse_failed_conn_tlvs(unsigned char *tmp, unsigned int remainin
         unsigned short tlv_len = ntohs(tlv->len);
 
         if (tlv->type == em_tlv_type_eom) {
+            has_eom = true;
             break;
         }
         if (remaining < sizeof(em_tlv_t) + tlv_len) {
@@ -763,7 +764,8 @@ bool em_ctrl_t::parse_failed_conn_tlvs(unsigned char *tmp, unsigned int remainin
         remaining -= static_cast<unsigned int>(sizeof(em_tlv_t)) + tlv_len;
     }
 
-    return has_bssid && has_sta && has_status;
+    /* a truncated TLV or a missing end-of-message marker means the message is not complete */
+    return has_bssid && has_sta && has_status && has_eom;
 }
 
 void em_ctrl_t::handle_failed_conn_msg(unsigned char *data, unsigned int len)
