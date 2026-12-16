@@ -160,9 +160,9 @@ em_network_topo_t *em_network_topo_t::find_topology_by_bh_associated(dm_easy_mes
 	}
 	if (dm->is_controller() == false) {
 		// Set BackhaulMACAddress to the upstream AP BSSID, not the local bSTA MAC
-		memcpy(dm->m_device.m_device_info.backhaul_mac.mac, bss->bssid.mac, sizeof(mac_address_t));
+		memcpy(dm->m_device.m_device_info.backhaul_mac.mac, bss_mac, sizeof(mac_address_t));
 		dm->m_device.m_device_info.backhaul_mac.media = em_media_type_ieee80211ac_5;
-		if (memcmp(bss->bssid.mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) == 0) {
+		if (memcmp(bss_mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) == 0) {
 			dm->m_device.m_device_info.backhaul_mac.media = em_media_type_ieee8023ab;
 		}
 	}
@@ -254,6 +254,16 @@ em_network_topo_t *em_network_topo_t::find_topology(dm_easy_mesh_t *dm)
 	}
 
 	return NULL;
+}
+
+bool em_network_topo_t::is_wireless_backhaul() const
+{
+	if (m_data_model == NULL) {
+		return false;
+	}
+
+	em_media_type_t media = m_data_model->m_device.m_device_info.backhaul_mac.media;
+	return media >= em_media_type_ieee80211b_24 && media < em_media_type_max;
 }
 
 void em_network_topo_t::add_network_topo(dm_easy_mesh_t *dm, em_network_topo_t **child_topos, unsigned int num_child_topos)
@@ -354,9 +364,19 @@ bool em_network_topo_t::is_bh_reconfig_complete()
 	return m_bh_processed;
 }
 
+void em_network_topo_t::mark_bh_reconfig_failed()
+{
+	m_bh_reconfig_failed = true;
+	if (g_network_topology != NULL) {
+		g_network_topology->m_bh_reconfig_failed = true;
+		g_network_topology->m_bh_reconfig_active = false;
+	}
+}
+
 void em_network_topo_t::reset_bh_reconfig()
 {
 	m_bh_processed = false;
+	m_bh_reconfig_failed = false;
 	for (unsigned int i = 0; i < m_num_topologies; i++) {
 		m_topology[i]->reset_bh_reconfig();
 	}
@@ -364,7 +384,8 @@ void em_network_topo_t::reset_bh_reconfig()
 
 bool em_network_topo_t::is_bh_reconfig_candidate()
 {
-	if (m_bh_processed) {
+	if (m_bh_processed || m_bh_reconfig_failed ||
+		(g_network_topology != NULL && g_network_topology->m_bh_reconfig_failed)) {
 		return false;
 	}
 
@@ -411,6 +432,7 @@ em_network_topo_t::em_network_topo_t(dm_easy_mesh_t *dm)
 	m_num_topologies  = 0;
 	m_data_model = dm;
 	m_bh_processed = false;
+	m_bh_reconfig_failed = false;
 	m_bh_reconfig_active = false;
 	memset(m_topology, 0, sizeof(m_topology));
 }
@@ -420,6 +442,7 @@ em_network_topo_t::em_network_topo_t()
 	m_data_model = NULL;
 	m_num_topologies  = 0;
 	m_bh_processed = false;
+	m_bh_reconfig_failed = false;
 	m_bh_reconfig_active = false;
 	memset(m_topology, 0, sizeof(m_topology));
 }

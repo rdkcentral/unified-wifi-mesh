@@ -98,7 +98,7 @@ void em_orch_agent_t::orch_transient(em_cmd_t *pcmd, em_t *em)
         // reconnecting to the new SSID.  Allow extended time for the bSTA to
         // come back up so autoconfig_search can reach the controller.
         if (pcmd->get_type() == em_cmd_type_dev_init &&
-            em->get_state() == em_state_agent_owconfig_pending) {
+            em->get_state() < em_state_agent_topo_synchronized) {
             dm_easy_mesh_t *dm = em->get_data_model();
             if (dm != NULL) {
                 unsigned char *ctrl_mac = dm->get_ctrl_al_interface_mac();
@@ -112,7 +112,7 @@ void em_orch_agent_t::orch_transient(em_cmd_t *pcmd, em_t *em)
             }
         }
         em_printfout("Canceling cmd: %s because time limit exceeded\n", pcmd->get_cmd_name());
-        cancel_command(pcmd->get_type());
+        cancel_active_command(pcmd->get_type());
     	if (em->get_state() < em_state_agent_topo_synchronized) {
 	    	em->set_state(em_state_agent_unconfigured);
 		} else {

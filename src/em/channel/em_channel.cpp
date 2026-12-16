@@ -1785,9 +1785,28 @@ int em_channel_t::handle_channel_pref_tlv_ctrl(unsigned char *buff, unsigned int
     dm = get_data_model();
 
     // Parse the received TLV
+    if (len < sizeof(em_channel_pref_t)) {
+        em_printfout("Channel Preference header exceeds TLV boundary");
+        return -1;
+    }
+    if (pref->op_classes_num > EM_MAX_OP_CLASS) {
+        em_printfout("Op class count %u exceeds maximum %u", pref->op_classes_num, EM_MAX_OP_CLASS);
+    }
     unsigned char *ptr = reinterpret_cast<unsigned char *>(pref->op_classes);
     for (i = 0; i < pref->op_classes_num && (i < EM_MAX_OP_CLASS); i++) {
+        if (static_cast<unsigned int>((buff + len) - ptr) < sizeof(em_channel_pref_op_class_t)) {
+            em_printfout("Operating class header exceeds TLV boundary");
+            break;
+        }
         em_channel_pref_op_class_t *op_class_hdr = reinterpret_cast<em_channel_pref_op_class_t *>(ptr);
+        if (op_class_hdr->num > EM_MAX_CHANNELS_IN_LIST) {
+            em_printfout("Channel count %u exceeds maximum %u", op_class_hdr->num, EM_MAX_CHANNELS_IN_LIST);
+            break;
+        }
+        if (static_cast<unsigned int>((buff + len) - ptr) < sizeof(em_channel_pref_op_class_t) + op_class_hdr->num + 1) {
+            em_printfout("Channel Preference entry exceeds TLV boundary");
+            break;
+        }
         memset(&op_class_info[i], 0, sizeof(em_op_class_info_t));
         memcpy(op_class_info[i].id.ruid, pref->ruid, sizeof(mac_address_t));
         op_class_info[i].id.type = em_op_class_type_preference;
@@ -1808,9 +1827,10 @@ int em_channel_t::handle_channel_pref_tlv_ctrl(unsigned char *buff, unsigned int
         // Advance pointer: header + channels + preference bits
         ptr = pref_bits_ptr + 1;
     }
+    unsigned int parsed_op_classes = i;
 
     //Update the parsed data to datamodel
-    for (i = 0; i < pref->op_classes_num; i++) {
+    for (i = 0; i < parsed_op_classes; i++) {
         match_found = false; //Flag if a valid preference entry for the RUID@OPCLASS is found
         int first_invalid_idx = -1; //Stores the index of the first invalid entry in the datamodel
 
@@ -2309,7 +2329,13 @@ void em_channel_t::fill_scan_result(dm_scan_result_t *scan_res, em_channel_scan_
 	    return;
 	}
 
-	strncpy(scan_res->m_scan_result.timestamp, res->timestamp, static_cast<size_t>(res->timestamp_len + 1));
+	/* the timestamp in the TLV has no terminator, the byte after it is the utilization */
+	size_t ts_len = res->timestamp_len;
+	if (ts_len > sizeof(scan_res->m_scan_result.timestamp) - 1) {
+		ts_len = sizeof(scan_res->m_scan_result.timestamp) - 1;
+	}
+	memcpy(scan_res->m_scan_result.timestamp, res->timestamp, ts_len);
+	scan_res->m_scan_result.timestamp[ts_len] = '\0';
 	tmp = reinterpret_cast<unsigned char *> (res) + sizeof(em_channel_scan_result_t) + res->timestamp_len;
 
 	memcpy(&scan_res->m_scan_result.util, tmp, sizeof(unsigned char));
@@ -2351,13 +2377,20 @@ void em_channel_t::fill_scan_result(dm_scan_result_t *scan_res, em_channel_scan_
         memcpy(&bw_len, tmp, sizeof(unsigned char));
         tmp += sizeof(unsigned char);
 
+        unsigned char original_bw_len = bw_len;
+        if (bw_len > static_cast<unsigned char>(sizeof(bandwidth) - 1)) {
+            bw_len = static_cast<unsigned char>(sizeof(bandwidth) - 1);
+        }
+        memset(bandwidth, 0, sizeof(bandwidth));
         memcpy(bandwidth, tmp, bw_len);
-        tmp += bw_len;
+        tmp += original_bw_len;
 
         if (strncmp(bandwidth, "20", strlen("20")) == 0) {
             nbr->bandwidth = WIFI_CHANNELBANDWIDTH_20MHZ;
         } else if (strncmp(bandwidth, "40", strlen("40")) == 0) {
             nbr->bandwidth = WIFI_CHANNELBANDWIDTH_40MHZ;
+        } else if (bw_len == strlen("80+80") && strncmp(bandwidth, "80+80", strlen("80+80")) == 0) {
+            nbr->bandwidth = WIFI_CHANNELBANDWIDTH_80_80MHZ;
         } else if (strncmp(bandwidth, "80", strlen("80")) == 0) {
             nbr->bandwidth = WIFI_CHANNELBANDWIDTH_80MHZ;
         } else if (strncmp(bandwidth, "160", strlen("160")) == 0) {

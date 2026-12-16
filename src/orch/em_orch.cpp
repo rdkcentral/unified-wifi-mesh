@@ -302,6 +302,10 @@ void em_orch_t::cancel_command(em_cmd_type_t type)
         pcmd = static_cast<em_cmd_t *>(queue_peek(m_pending, static_cast<unsigned int>(i))); 
         if (pcmd->m_type == type) {
             for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
+                if (type == em_cmd_type_set_bh_cfg) {
+                    em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
+                    pre_process_cancel(pcmd, em);
+                }
                 queue_remove(pcmd->m_em_candidates, static_cast<unsigned int>(j));
             }
 
@@ -323,6 +327,29 @@ void em_orch_t::cancel_command(em_cmd_type_t type)
             }
         }
     }
+}
+
+void em_orch_t::cancel_active_command(em_cmd_type_t type)
+{
+    int i, j;
+    em_cmd_t *pcmd;
+    em_t *em;
+
+    for (i = static_cast<int>(queue_count(m_active)) - 1; i >= 0; i--) {
+        pcmd = static_cast<em_cmd_t *>(queue_peek(m_active, static_cast<unsigned int>(i)));
+        if (pcmd->m_type != type) {
+            continue;
+        }
+        for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
+            em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
+            em_printfout("Setting em:%s State set to cancel", util::mac_to_string(em->get_radio_interface_mac()).c_str());
+            pre_process_cancel(pcmd, em);
+            em->set_orch_state(em_orch_state_cancel);
+        }
+    }
+
+    // the elapsed time is kept per command type, queued commands start from zero
+    reset_cmd_time(m_cmd_map, type);
 }
 
 bool em_orch_t::orchestrate(em_cmd_t *pcmd, em_t *em)
@@ -599,18 +626,30 @@ void em_orch_t::handle_timeout()
 
             // When cfg_renew completes on agent, handle bSTA reconnect if pending.
             // Push mesh STA subdoc to trigger bSTA reconnection with new credentials.
-            // After bSTA reconnects, OneWifi fires dev_init which triggers
-            // normal reonboarding through orchestration.
+            // Re-onboarding proceeds independently while the parent applies its credentials.
             if (pcmd->m_type == em_cmd_type_cfg_renew) {
                 em_t *first_em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, 0));
                 if (first_em != NULL && first_em->get_data_model() != NULL) {
                     first_em->get_data_model()->m_cfg_renew_in_progress = false;
                     
                     if (first_em->get_data_model()->m_bsta_reconnect_pending) {
-                        first_em->get_data_model()->m_bsta_reconnect_pending = false;
                         if (first_em->get_mgr() != NULL) {
-                            first_em->get_mgr()->refresh_onewifi_subdoc(
+                            int refresh_result = first_em->get_mgr()->refresh_onewifi_subdoc(
                                 "MESH STA CONFIG", webconfig_subdoc_type_mesh_backhaul_sta);
+                            if (refresh_result > 0) {
+                                first_em->get_data_model()->m_bsta_reconnect_pending = false;
+                                if (!first_em->get_data_model()->get_colocated()) {
+                                    for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1;
+                                        j >= 0; j--) {
+                                        em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates,
+                                            static_cast<unsigned int>(j)));
+                                        em->set_state(em_state_agent_unconfigured);
+                                    }
+                                    em_printfout("SetBhCfg: bSTA reconnect submitted; extender entering re-onboarding");
+                                }
+                            } else {
+                                em_printfout("SetBhCfg: failed to submit bSTA reconnect configuration");
+                            }
                         }
                     }
                 }

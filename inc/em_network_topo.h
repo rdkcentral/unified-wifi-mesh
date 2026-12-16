@@ -34,6 +34,11 @@ class em_network_topo_t {
 	bool m_bh_processed;
 
 	/**!
+	 * @brief Indicates whether this node failed the active backhaul reconfiguration.
+	 */
+	bool m_bh_reconfig_failed;
+
+	/**!
 	 * @brief Tracks an active mesh-wide backhaul reconfiguration on the controller root.
 	 */
 	bool m_bh_reconfig_active;
@@ -139,6 +144,11 @@ public:
 	 */
 	dm_easy_mesh_t *get_data_model() { return m_data_model; }
 
+	/**
+	 * @brief Returns whether this topology node uses a wireless backhaul.
+	 */
+	bool is_wireless_backhaul() const;
+
 	/**!
 	 * @brief Retrieves the number of direct child topology nodes.
 	 *
@@ -154,6 +164,16 @@ public:
 	 * @note Does not inspect descendants or verify credential delivery.
 	 */
 	bool is_bh_reconfig_complete();
+
+	/**
+	 * @brief Returns whether this node failed backhaul reconfiguration.
+	 */
+	bool is_bh_reconfig_failed() const { return m_bh_reconfig_failed; }
+
+	/**
+	 * @brief Marks this node and the mesh-wide reconfiguration as failed.
+	 */
+	void mark_bh_reconfig_failed();
 
 	/**!
 	 * @brief Retrieves the backhaul reconfiguration active flag.

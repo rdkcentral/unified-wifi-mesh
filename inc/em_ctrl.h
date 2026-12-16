@@ -488,7 +488,17 @@ public:
 	void handle_sta_assoc_event(em_bus_event_t *evt);
 	void handle_sta_cap_update(em_bus_event_t *evt);
 	void handle_sta_mld_update(em_bus_event_t *evt);
+	void handle_ap_mld_update(em_bus_event_t *evt);
 	void handle_topo_publish(em_bus_event_t *evt);
+
+	/**!
+	 * @brief Builds and publishes the X_AIRTIES_MetricsUpdated event.
+	 *
+	 * Runs on the controller event thread, where the station maps are updated.
+	 *
+	 * @param[in] evt Bus event carrying em_bus_event_type_metrics_updated_params_t.
+	 */
+	void handle_metrics_updated(em_bus_event_t *evt);
     
 	/**!
 	 * @brief Handles the MLD reconfiguration event.
@@ -635,6 +645,16 @@ public:
 	void publish_network_topology();
 
 	/**!
+	 * @brief Queues the X_AIRTIES_MetricsUpdated event for a data model.
+	 *
+	 * Called on the radio thread; the event is built and published on the
+	 * controller event thread, see handle_metrics_updated().
+	 *
+	 * @param[in] dm The data model an AP Metrics Response was stored in.
+	 */
+	void publish_metrics_updated(dm_easy_mesh_t *dm);
+
+	/**!
 	 * @brief Retrieves the first data model in the agent list.
 	 *
 	 * @returns A pointer to the first `dm_easy_mesh_t` data model, or nullptr if no dms are available.
@@ -765,6 +785,15 @@ public:
 	 * @note Ensure that the data buffer is valid and the length is correctly specified.
 	 */
 	em_t *find_em_for_msg_type(unsigned char *data, unsigned int len, em_t *al_em);
+
+	/**!
+	 * @brief Finds the EM of the first radio of an agent.
+	 *
+	 * @param[in] agent_al_mac AL MAC address of the agent.
+	 *
+	 * @returns Pointer to the EM, or NULL if the agent or its radios are not known.
+	 */
+	em_t *get_first_radio_em(const unsigned char *agent_al_mac);
 
 	/**!
 	* @brief Callback registered for getting colocated agent ID
