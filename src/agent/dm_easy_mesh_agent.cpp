@@ -67,11 +67,10 @@ int dm_easy_mesh_agent_t::analyze_dev_init(em_bus_event_t *evt, em_cmd_t *pcmd[]
     int num = 0;
     dm_easy_mesh_agent_t  dm;
     em_cmd_t *tmp;
-
-	dm.translate_onewifi_dml_data(reinterpret_cast<char *> (evt->u.raw_buff));
+    dm.init();
+    dm = *this;
+    dm.translate_onewifi_dml_data(reinterpret_cast<char *> (evt->u.raw_buff));
 #ifdef AL_SAP
-    // When AL_SAP is enabled the agent and controller AL MAC should be changed
-    // to the mac obtained from al_sap instead of mac from dml
     mac_addr_str_t al_mac_str;
     mac_address_t al_mac;
     int i=0;
@@ -83,6 +82,23 @@ int dm_easy_mesh_agent_t::analyze_dev_init(em_bus_event_t *evt, em_cmd_t *pcmd[]
     printf("%s:%d al_mac = %s\n", __func__, __LINE__,al_mac_str);
     dm.set_ctrl_al_interface_mac(static_cast<unsigned char*>(al_mac));
     dm.set_agent_al_interface_mac(static_cast<unsigned char*>(al_mac));
+    // memcpy(dm.get_device_info()->backhaul_alid.mac, al_mac, sizeof(mac_address_t));
+    memcpy(dm.get_network_info()->colocated_agent_id.mac, al_mac, sizeof(mac_address_t));
+    snprintf(dm.get_network_info()->id, sizeof(dm.get_network_info()->id), "%s", al_mac_str);
+    memcpy(dm.get_ieee_1905_security_info()->id, al_mac, sizeof(mac_address_t));
+
+    em_interface_name_t al_ifname = {0};
+    if (dm_easy_mesh_t::name_from_mac_address(&al_mac, al_ifname) != 0) {
+        em_printfout("AL SAP MAC %s has no local interface name", al_mac_str);
+    }
+    dm.set_ctrl_al_interface_name(al_ifname);
+    snprintf(dm.get_device_info()->backhaul_alid.name,
+        sizeof(dm.get_device_info()->backhaul_alid.name), "%s", al_ifname);
+    snprintf(dm.get_network_info()->colocated_agent_id.name,
+        sizeof(dm.get_network_info()->colocated_agent_id.name), "%s", al_ifname);
+#else
+    em_printfout("Device initialization requires AL SAP; OneWifi no longer supplies AL MAC");
+    return 0;
 #endif
 
     dm.print_config();
@@ -104,7 +120,7 @@ int dm_easy_mesh_agent_t::analyze_dev_init(em_bus_event_t *evt, em_cmd_t *pcmd[]
         tmp = pcmd[num];
         num++;
     }
-
+    dm.deinit();
 	return num;
 }
 
@@ -123,8 +139,15 @@ int dm_easy_mesh_agent_t::analyze_sta_list(em_bus_event_t *evt, em_cmd_t *pcmd[]
     bool is_tracked_sta_mld = false;
     mac_addr_str_t radio_str;
     mac_addr_str_t  sta_mac_str, bss_mac_str, radio_mac_str;
+    std::vector<dm_sta_t> known_stas;
+    bool known = false;
+    // A full list holds every associated STA, an add/remove list the STAs that changed
+    bool full_list = (strstr(reinterpret_cast<char *>(evt->u.raw_buff), "\"WiFiAssociatedClients\"") != NULL);
 
     dm.init();
+    if (full_list == true) {
+        copy_sta_snapshot(known_stas);
+    }
 
     num_radios = m_num_radios;
     for (unsigned int i = 0; i < m_num_radios; i++) {
@@ -159,6 +182,25 @@ int dm_easy_mesh_agent_t::analyze_sta_list(em_bus_event_t *evt, em_cmd_t *pcmd[]
 
             dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.id, sta_mac_str);
             dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.radiomac, radio_mac_str);
+            dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.bssid, bss_mac_str);
+            snprintf(key, sizeof(em_long_string_t), "%s@%s@%s", sta_mac_str, bss_mac_str, radio_mac_str);
+
+            // From a full list only the STAs the agent does not have as associated are notified
+            known = false;
+            for (const dm_sta_t &known_sta : known_stas) {
+                if ((known_sta.m_sta_info.associated == true) &&
+                    (memcmp(known_sta.m_sta_info.id, sta->m_sta_info.id, sizeof(mac_address_t)) == 0) &&
+                    (memcmp(known_sta.m_sta_info.bssid, sta->m_sta_info.bssid, sizeof(bssid_t)) == 0) &&
+                    (memcmp(known_sta.m_sta_info.radiomac, sta->m_sta_info.radiomac, sizeof(mac_address_t)) == 0)) {
+                    known = true;
+                    break;
+                }
+            }
+            if (known == true) {
+                sta = static_cast<dm_sta_t *> (hash_map_get_next(dm.m_sta_assoc_map, sta));
+                continue;
+            }
+
             is_tracked_sta_mld = false;
             for (k = 0; k < assoc_sta_mld_tracked_count; k++) {
                 if (memcmp(assoc_sta_mld_tracked_macs[k], sta->m_sta_info.id, sizeof(mac_address_t)) == 0) {
@@ -175,8 +217,6 @@ int dm_easy_mesh_agent_t::analyze_sta_list(em_bus_event_t *evt, em_cmd_t *pcmd[]
                 assoc_sta_mld_tracked_count++;
             }
 
-            dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.bssid, bss_mac_str);
-            snprintf(key, sizeof(em_long_string_t), "%s@%s@%s", sta_mac_str, bss_mac_str, radio_mac_str);
             hash_map_put(pcmd[num]->m_data_model.m_sta_assoc_map, strdup(key), new dm_sta_t(*sta));
             sta = static_cast<dm_sta_t *> (hash_map_get_next(dm.m_sta_assoc_map, sta));
         }
@@ -345,32 +385,49 @@ int dm_easy_mesh_agent_t::analyze_m2ctrl_configuration(em_bus_event_t *evt, wifi
     m2ctrl_radioconfig *radioconfig;
     m2ctrl_radioconfig m2ctrl;
 
+    if (evt == NULL || evt->data_len != sizeof(m2ctrl_radioconfig)) {
+        em_printfout("Invalid M2 controller configuration length: %u",
+            evt == NULL ? 0 : evt->data_len);
+        return 0;
+    }
+
     radioconfig = reinterpret_cast<m2ctrl_radioconfig *> (evt->u.raw_buff);
+    if (radioconfig->noofbssconfig > EM_MAX_BSS_PER_RADIO) {
+        em_printfout("Invalid M2 BSS configuration count: %u", radioconfig->noofbssconfig);
+        return 0;
+    }
+    memset(&m2ctrl, 0, sizeof(m2ctrl));
 
 	m2ctrl.noofbssconfig = radioconfig->noofbssconfig;
+    m2ctrl.is_bh_reconfig = radioconfig->is_bh_reconfig;
 	for (unsigned int i = 0; i < radioconfig->noofbssconfig; i++) {
 		memcpy(m2ctrl.ssid[i], radioconfig->ssid[i], sizeof(m2ctrl.ssid[i]));
 		m2ctrl.authtype[i] = radioconfig->authtype[i];
 		memcpy(m2ctrl.password[i], radioconfig->password[i], sizeof(m2ctrl.password[i]));
 		m2ctrl.enable[i] = radioconfig->enable[i];
+        m2ctrl.freq[i] = radioconfig->freq[i];
 		m2ctrl.haultype[i] = static_cast<em_haul_type_t> (radioconfig->haultype[i]);
         // Nothing is done with the dpp_connector as of now but this is here when needed in the future.
         memcpy(m2ctrl.dpp_connector[i], radioconfig->dpp_connector[i], sizeof(m2ctrl.dpp_connector[i]));
 
-		// Update EasymeshCfg.json when backhaul SSID/passphrase changes via M8
-		if (m2ctrl.haultype[i] == em_haul_type_backhaul) {
+		// M8, rather than an AP-side backhaul M2, supplies the bSTA credentials.
+		if (m2ctrl.is_bh_reconfig &&
+			m2ctrl.haultype[i] == em_haul_type_backhaul) {
 			update_easymesh_cfg_backhaul(m2ctrl.ssid[i], m2ctrl.password[i]);
 		}
 	}
 
-    // Push Private subdoc to reconfigure AP-side BSSes.
     int ret = 0;
-    ret = refresh_onewifi_subdoc(desc, bus_hdl, "Private", get_subdoc_vap_type_for_freq(radioconfig->freq[0]), &m2ctrl, NULL);
+    // M8 carries bSTA credentials only. M2 remains responsible for AP-side BSS updates.
+    if (!m2ctrl.is_bh_reconfig) {
+        ret = refresh_onewifi_subdoc(desc, bus_hdl, "Private",
+            get_subdoc_vap_type_for_freq(m2ctrl.freq[0]), &m2ctrl, NULL);
+    }
 
     // During BH reconfig cfg_renew (M8 present), update bSTA credentials and
     // defer mesh_backhaul_sta push to cfg_renew completion in em_orch.cpp.
     if (m_cfg_renew_in_progress && radioconfig->is_bh_reconfig) {
-        em_bss_info_t *bsta_check = get_bsta_bss_info();
+        em_bss_info_t *bsta_check = get_associated_bsta_bss_info();
         bool has_active_bsta = (bsta_check != NULL &&
             bsta_check->connect_status &&
             memcmp(bsta_check->bssid.mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) != 0);
@@ -407,7 +464,9 @@ int dm_easy_mesh_agent_t::analyze_onewifi_vap_cb(em_bus_event_t *evt, em_cmd_t *
     dm_radio_t *radio;
     em_freq_band_t freq_band = em_freq_band_unknown;
     const char *json_data = reinterpret_cast<char *> (evt->u.raw_buff);
-
+    dm.init();
+    // AP MLD entries are keyed by the agent AL MAC, so the decoded entries need it on this model.
+    dm.set_agent_al_interface_mac(get_agent_al_interface_mac());
     webconfig_proto_easymesh_init(&ext, &dm, NULL, NULL, get_num_radios, set_num_radios,
             get_num_op_class, set_num_op_class, get_num_bss, set_num_bss,
             get_device_info, get_network_info, get_radio_info, get_ieee_1905_security_info, get_bss_info, 
@@ -469,6 +528,7 @@ int dm_easy_mesh_agent_t::analyze_onewifi_vap_cb(em_bus_event_t *evt, em_cmd_t *
 		tmp = pcmd[num];
 		num++;
 	}
+    dm.deinit();
     return num;
 }
 

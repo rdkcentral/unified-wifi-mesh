@@ -35,6 +35,7 @@
 #include <assert.h>
 #include "em_base.h"
 #include "em_cmd.h"
+#include "em_cmd_dev_init.h"
 #include "em_orch.h"
 #include "em_mgr.h"
 #include "util.h"
@@ -61,7 +62,9 @@ unsigned int em_orch_t::submit_commands(em_cmd_t *pcmd[], unsigned int num)
             submit = true;
             continue;
         } else {
-            submitted += submit_command(pcmd[i]);
+            // submit_commands() already preprocessed this descriptor. Bypass
+            // submit_command() preprocessing while preserving queue behavior.
+            submitted += submit_preprocessed_command(pcmd[i]);
         }
     }	
 
@@ -142,8 +145,8 @@ void em_orch_t::reset_cmd_time(hash_map_t *cmd_map, em_cmd_type_t type)
 
 bool em_orch_t::submit_command(em_cmd_t *pcmd)
 {
-    bool submitted = false;
-
+    // Direct callers do not pass through submit_commands(), so this command
+    // must be preprocessed before candidate construction.
     // Pre-process the submit orch op (e.g. update DB with new SSIDs)
     // before building candidates, so the data model is up-to-date when
     // create_encrypted_settings reads network SSID info for M8.
@@ -165,7 +168,15 @@ bool em_orch_t::submit_command(em_cmd_t *pcmd)
         pcmd->m_orch_op_idx = saved_idx;
     }
 
-    // build em candidates in cmd;
+    return submit_preprocessed_command(pcmd);
+}
+
+bool em_orch_t::submit_preprocessed_command(em_cmd_t *pcmd)
+{
+    bool submitted = false;
+
+    // The caller has already preprocessed this descriptor. Keep candidate
+    // construction and queueing identical for batch and direct submissions.
     if (build_candidates(pcmd) == 0) {
         on_no_candidates(pcmd);
         destroy_command(pcmd);
@@ -302,6 +313,10 @@ void em_orch_t::cancel_command(em_cmd_type_t type)
         pcmd = static_cast<em_cmd_t *>(queue_peek(m_pending, static_cast<unsigned int>(i))); 
         if (pcmd->m_type == type) {
             for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
+                if (type == em_cmd_type_set_bh_cfg) {
+                    em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
+                    pre_process_cancel(pcmd, em);
+                }
                 queue_remove(pcmd->m_em_candidates, static_cast<unsigned int>(j));
             }
 
@@ -323,6 +338,29 @@ void em_orch_t::cancel_command(em_cmd_type_t type)
             }
         }
     }
+}
+
+void em_orch_t::cancel_active_command(em_cmd_type_t type)
+{
+    int i, j;
+    em_cmd_t *pcmd;
+    em_t *em;
+
+    for (i = static_cast<int>(queue_count(m_active)) - 1; i >= 0; i--) {
+        pcmd = static_cast<em_cmd_t *>(queue_peek(m_active, static_cast<unsigned int>(i)));
+        if (pcmd->m_type != type) {
+            continue;
+        }
+        for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
+            em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
+            em_printfout("Setting em:%s State set to cancel", util::mac_to_string(em->get_radio_interface_mac()).c_str());
+            pre_process_cancel(pcmd, em);
+            em->set_orch_state(em_orch_state_cancel);
+        }
+    }
+
+    // the elapsed time is kept per command type, queued commands start from zero
+    reset_cmd_time(m_cmd_map, type);
 }
 
 bool em_orch_t::orchestrate(em_cmd_t *pcmd, em_t *em)
@@ -588,6 +626,7 @@ void em_orch_t::handle_timeout()
                    // __func__, __LINE__, pcmd->get_cmd_name(), em_cmd_t::get_orch_op_str(pcmd->get_orch_op()));
             
             em_cmd_type_t fini_cmd_type = pcmd->m_type;
+            em_cmd_t *reonboard_cmd = NULL;
 
             queue_remove(m_active, static_cast<unsigned int>(i));
             pop_stats(pcmd);
@@ -599,18 +638,42 @@ void em_orch_t::handle_timeout()
 
             // When cfg_renew completes on agent, handle bSTA reconnect if pending.
             // Push mesh STA subdoc to trigger bSTA reconnection with new credentials.
-            // After bSTA reconnects, OneWifi fires dev_init which triggers
-            // normal reonboarding through orchestration.
+            // Re-onboarding proceeds independently while the parent applies its credentials.
             if (pcmd->m_type == em_cmd_type_cfg_renew) {
                 em_t *first_em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, 0));
                 if (first_em != NULL && first_em->get_data_model() != NULL) {
                     first_em->get_data_model()->m_cfg_renew_in_progress = false;
                     
                     if (first_em->get_data_model()->m_bsta_reconnect_pending) {
-                        first_em->get_data_model()->m_bsta_reconnect_pending = false;
                         if (first_em->get_mgr() != NULL) {
-                            first_em->get_mgr()->refresh_onewifi_subdoc(
+                            int refresh_result = first_em->get_mgr()->refresh_onewifi_subdoc(
                                 "MESH STA CONFIG", webconfig_subdoc_type_mesh_backhaul_sta);
+                            if (refresh_result > 0) {
+                                first_em->get_data_model()->m_bsta_reconnect_pending = false;
+                                if (!first_em->get_data_model()->get_colocated()) {
+                                    for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1;
+                                        j >= 0; j--) {
+                                        em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates,
+                                            static_cast<unsigned int>(j)));
+                                        em->set_state(em_state_agent_unconfigured);
+                                    }
+
+                                    // A state change alone cannot drive onboarding:
+                                    // destroy_command() clears the completed cfg_renew
+                                    // command. Queue the normal submit-side dev_init
+                                    // descriptor so an autoconfig search is produced
+                                    // after the bSTA reconnect credentials are applied.
+                                    reonboard_cmd = new em_cmd_dev_init_t(
+                                        pcmd->m_param, *first_em->get_data_model());
+                                    reonboard_cmd->set_orch_op_index(1);
+                                    em_cmd_ctx_t ctx = {};
+                                    ctx.type = dm_orch_type_em_insert;
+                                    reonboard_cmd->m_data_model.set_cmd_ctx(&ctx);
+                                    em_printfout("SetBhCfg: bSTA reconnect submitted; scheduling extender re-onboarding");
+                                }
+                            } else {
+                                em_printfout("SetBhCfg: failed to submit bSTA reconnect configuration");
+                            }
                         }
                     }
                 }
@@ -620,6 +683,12 @@ void em_orch_t::handle_timeout()
 
             on_cmd_destroyed(fini_cmd_type);
 
+            // Submit only after the completed cfg_renew has cleared each
+            // candidate's current command. This gives re-onboarding ownership
+            // of the radios and restarts the normal autoconfig state machine.
+            if (reonboard_cmd != NULL && !submit_command(reonboard_cmd)) {
+                em_printfout("SetBhCfg: failed to schedule extender re-onboarding");
+            }
         }
     }
 }

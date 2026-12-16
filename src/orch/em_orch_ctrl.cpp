@@ -196,6 +196,13 @@ bool em_orch_ctrl_t::is_em_ready_for_orch_fini(em_cmd_t *pcmd, em_t *em)
             if (em->get_state() == em_state_ctrl_wsc_m2_sent) {
                 return true;
             } else if (em->get_renew_tx_count() >= EM_MAX_RENEW_TX_THRESH) {
+                em_network_topo_t *topo = g_network_topology != NULL
+                    ? g_network_topology->find_topology(em->get_data_model()) : NULL;
+                if (g_network_topology != NULL) {
+                    (topo != NULL ? topo : g_network_topology)->mark_bh_reconfig_failed();
+                }
+                em_printfout("SetBhCfg: renew retries exhausted for radio %s",
+                    util::mac_to_string(em->get_radio_interface_mac()).c_str());
                 em->set_renew_tx_count(0);
                 return true;
             }
@@ -335,6 +342,7 @@ bool em_orch_ctrl_t::is_em_ready_for_orch_fini(em_cmd_t *pcmd, em_t *em)
 
         case em_cmd_type_beacon_query:
             if (em->get_state() == em_state_beacon_report_complete) {
+                em->set_state(em_state_ctrl_configured);
                 return true;
             }
             break;
@@ -379,6 +387,8 @@ bool em_orch_ctrl_t::is_em_ready_for_orch_exec(em_cmd_t *pcmd, em_t *em)
 
         case em_cmd_type_sta_assoc:
             if (em->get_state() >= em_state_ctrl_topo_synchronized) {
+                // Count only the Client Capability Queries of this command
+                em->set_cap_query_tx_count(0);
                 return true;
             }
             break;
@@ -443,6 +453,15 @@ void em_orch_ctrl_t::pre_process_cancel(em_cmd_t *pcmd, em_t *em)
             em->set_renew_tx_count(0);
 			break;
 
+		case em_cmd_type_set_bh_cfg:
+		    if (g_network_topology != NULL) {
+		        em_network_topo_t *topo = g_network_topology->find_topology(em->get_data_model());
+		        (topo != NULL ? topo : g_network_topology)->mark_bh_reconfig_failed();
+		    }
+		    em_printfout("SetBhCfg: cancelled for radio %s",
+		        util::mac_to_string(em->get_radio_interface_mac()).c_str());
+		    break;
+
         case em_cmd_type_set_channel:
             em_printfout("Cancel received for Set Channel command, transitioning to configured state radio: %s",
                 util::mac_to_string(em->get_radio_interface_mac()).c_str());
@@ -461,6 +480,13 @@ void em_orch_ctrl_t::pre_process_cancel(em_cmd_t *pcmd, em_t *em)
         case em_cmd_type_beacon_query:
             em_printfout("Cancel received for Beacon Metrics Query command, transitioning to configured state radio: %s",
                 util::mac_to_string(em->get_radio_interface_mac()).c_str());
+            em->set_state(em_state_ctrl_configured);
+            break;
+
+        case em_cmd_type_unassoc_sta_query:
+            em_printfout("Cancel received for Unassociated STA Link Metrics Query command, transitioning to configured state radio: %s",
+                util::mac_to_string(em->get_radio_interface_mac()).c_str());
+            em->reset_unassoc_query_tx();
             em->set_state(em_state_ctrl_configured);
             break;
 
@@ -869,15 +895,30 @@ void em_orch_ctrl_t::on_em_cmd_fini(em_cmd_t *pcmd, em_t *em)
     if (pcmd->get_type() != em_cmd_type_set_bh_cfg || g_network_topology == NULL) {
         return;
     }
-    em_network_topo_t *topo = g_network_topology->find_topology(em->get_data_model());
-    if (topo != NULL) {
+    dm_easy_mesh_t *dm = em->get_data_model();
+    em_network_topo_t *topo = g_network_topology->find_topology(dm);
+    if (topo == NULL) {
+        g_network_topology->mark_bh_reconfig_failed();
+        return;
+    }
+
+    if (!topo->is_bh_reconfig_failed()) {
         topo->set_bh_processed(true);
+    }
+    if (!topo->is_bh_reconfig_failed() && dm != NULL && !dm->get_colocated() &&
+        topo->is_wireless_backhaul() &&
+        em->get_state() == em_state_ctrl_wsc_m2_sent) {
+        em->set_state(em_state_ctrl_wsc_m1_pending);
+        em_printfout("SetBhCfg: radio %s is ready to accept the extender's reconnect M1",
+            util::mac_to_string(em->get_radio_interface_mac()).c_str());
     }
 }
 
 void em_orch_ctrl_t::on_cmd_destroyed(em_cmd_type_t type)
 {
-    if (type == em_cmd_type_set_bh_cfg && g_network_topology != NULL) {
+    if (type == em_cmd_type_set_bh_cfg && g_network_topology != NULL &&
+        g_network_topology->is_bh_reconfig_active() &&
+        !g_network_topology->is_bh_reconfig_failed()) {
         g_network_topology->send_bh_reconfig_event();
     }
 }

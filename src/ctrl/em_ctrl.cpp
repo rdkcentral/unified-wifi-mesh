@@ -278,18 +278,33 @@ void em_ctrl_t::handle_config_renew(em_bus_event_t *evt)
 
 void em_ctrl_t::handle_m2_tx(em_bus_event_t *evt)
 {
-    // During backhaul reconfig, non-colocated agents (WiFi extenders) will
-    // disconnect after receiving new credentials via M2+M8 and automatically
-    // re-onboard.  Skip the em_config command (topology query) only for those
-    // agents.  The colocated agent stays connected and needs em_config.
+    // A wireless extender disconnects after the initial M2+M8. Defer its
+    // topology query until it has re-onboarded; wired and colocated agents stay
+    // connected and continue through the normal em_config path.
     if (g_network_topology != NULL && g_network_topology->is_bh_reconfig_active()) {
         em_bus_event_type_m2_tx_params_t *params =
             reinterpret_cast<em_bus_event_type_m2_tx_params_t *>(evt->u.raw_buff);
         dm_network_t *net = m_data_model.get_network(GLOBAL_NET_ID);
         unsigned char *colocated_mac = (net != NULL) ? net->get_colocated_agent_interface_mac() : NULL;
-        if (colocated_mac == NULL || memcmp(params->al, colocated_mac, sizeof(mac_address_t)) != 0) {
-            em_printfout("handle_m2_tx: skipping em_config for non-colocated agent during backhaul reconfig");
-            return;
+        const bool is_colocated = colocated_mac != NULL &&
+            memcmp(params->al, colocated_mac, sizeof(mac_address_t)) == 0;
+        if (!is_colocated) {
+            dm_easy_mesh_t *agent_dm = get_data_model(GLOBAL_NET_ID, params->al);
+            em_network_topo_t *topo = (agent_dm != NULL)
+                ? g_network_topology->find_topology(agent_dm)
+                : NULL;
+            if (topo != NULL && topo->is_wireless_backhaul()) {
+                mac_addr_str_t radio_mac;
+                dm_easy_mesh_t::macbytes_to_string(params->radio, radio_mac);
+                em_t *radio_em = static_cast<em_t *>(hash_map_get(m_em_map, radio_mac));
+                const bool is_reconnect_m2 = topo->is_bh_reconfig_complete() &&
+                    radio_em != NULL &&
+                    radio_em->get_state() == em_state_ctrl_wsc_m2_sent;
+                if (!is_reconnect_m2) {
+                    em_printfout("handle_m2_tx: deferring em_config for wireless backhaul re-onboarding");
+                    return;
+                }
+            }
         }
     }
 
@@ -425,6 +440,31 @@ void em_ctrl_t::handle_sta_mld_update(em_bus_event_t *evt)
     dm->apply_sta_mld_association(update.info);
 }
 
+void em_ctrl_t::handle_ap_mld_update(em_bus_event_t *evt)
+{
+    em_bus_event_type_ap_mld_update_params_t update;
+    dm_easy_mesh_t *dm;
+    unsigned int i;
+
+    if (evt->data_len != sizeof(update)) {
+        em_printfout("Invalid AP MLD update length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&update, evt->u.raw_buff, sizeof(update));
+    if (update.num_ap_mld > em_haul_type_max) {
+        em_printfout("Invalid AP MLD update count: %u", update.num_ap_mld);
+        return;
+    }
+    dm = get_data_model(GLOBAL_NET_ID, update.dev);
+    if (dm == NULL) {
+        em_printfout("Discarding AP MLD update for removed device");
+        return;
+    }
+    for (i = 0; i < update.num_ap_mld; i++) {
+        dm->apply_ap_mld_update(&update.info[i]);
+    }
+}
+
 void em_ctrl_t::handle_set_radio(em_bus_event_t *evt)
 {
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
@@ -481,6 +521,10 @@ void em_ctrl_t::handle_set_bh_cfg(em_bus_event_t *evt)
 
     // Re-trigger path: reconfig already active, submit for next phase.
     if (g_network_topology != NULL && g_network_topology->is_bh_reconfig_active()) {
+        if (evt->data_len != 0) {
+             m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
+             return;
+         }
         em_cmd_t *cmd = new em_cmd_set_bh_cfg_t(evt->params, dm);
         m_orch->submit_command(cmd);
         return;
@@ -1290,8 +1334,16 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
             handle_sta_mld_update(evt);
             break;
 
+        case em_bus_event_type_ap_mld_update:
+            handle_ap_mld_update(evt);
+            break;
+
         case em_bus_event_type_topo_publish:
             handle_topo_publish(evt);
+            break;
+
+        case em_bus_event_type_metrics_updated:
+            handle_metrics_updated(evt);
             break;
 
         case em_bus_event_type_m2_tx:
@@ -1464,6 +1516,120 @@ void em_ctrl_t::publish_network_topology()
 #endif
 }
 
+void em_ctrl_t::publish_metrics_updated(dm_easy_mesh_t *dm)
+{
+    em_bus_event_type_metrics_updated_params_t params;
+
+    if (dm == NULL) {
+        return;
+    }
+
+    memcpy(params.dev, dm->get_agent_al_interface_mac(), sizeof(mac_address_t));
+    io_process(em_bus_event_type_metrics_updated, reinterpret_cast<unsigned char *> (&params), sizeof(params));
+}
+
+void em_ctrl_t::handle_metrics_updated(em_bus_event_t *evt)
+{
+    em_bus_event_type_metrics_updated_params_t params;
+    dm_easy_mesh_t *dm;
+    wifi_bus_desc_t *desc;
+    raw_data_t raw;
+    mac_addr_str_t mac_str;
+    struct timespec ts;
+    cJSON *obj, *radios, *stas, *sta_mlds, *o;
+    char *str;
+    dm_sta_t *sta;
+    unsigned int i;
+    int num_radios, num_stas, num_sta_mlds;
+    bus_error_t rc;
+
+    if (evt->data_len != sizeof(params)) {
+        em_printfout("Invalid metrics updated length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&params, evt->u.raw_buff, sizeof(params));
+    if ((dm = get_data_model(GLOBAL_NET_ID, params.dev)) == NULL) {
+        em_printfout("Discarding metrics update for removed device");
+        return;
+    }
+
+    if ((desc = get_bus_descriptor()) == NULL) {
+        em_printfout("Bus descriptor is null");
+        return;
+    }
+
+    if ((obj = cJSON_CreateObject()) == NULL) {
+        return;
+    }
+
+    if ((radios = cJSON_AddArrayToObject(obj, "Radios")) == NULL ||
+            (stas = cJSON_AddArrayToObject(obj, "STAs")) == NULL ||
+            (sta_mlds = cJSON_AddArrayToObject(obj, "STAMLDs")) == NULL) {
+        cJSON_Delete(obj);
+        return;
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    dm_easy_mesh_t::macbytes_to_string(dm->get_agent_al_interface_mac(), mac_str);
+    cJSON_AddStringToObject(obj, "DeviceID", mac_str);
+    cJSON_AddNumberToObject(obj, "TimeStamp", static_cast<double>(ts.tv_sec) * 1000.0 + ts.tv_nsec / 1000000.0);
+
+    for (i = 0; i < dm->get_num_radios(); i++) {
+        if ((o = cJSON_CreateObject()) != NULL) {
+            dm->get_radio(i)->encode_metrics(o);
+            cJSON_AddItemToArray(radios, o);
+        }
+    }
+
+    /* Same stations the STA.{i}. table reports: associated, and on a BSS this device has.
+     * A station whose BSSID matches no BSS is not in the data model, so a subscriber has
+     * nowhere to put its metrics. */
+    sta = static_cast<dm_sta_t *> (hash_map_get_first(dm->m_sta_map));
+    while (sta != NULL) {
+        em_sta_info_t *si = sta->get_sta_info();
+        if (si->associated && dm->get_bss_info_with_mac(si->bssid) != NULL &&
+                (o = cJSON_CreateObject()) != NULL) {
+            sta->encode_metrics(o);
+            cJSON_AddItemToArray(stas, o);
+        }
+        sta = static_cast<dm_sta_t *> (hash_map_get_next(dm->m_sta_map, sta));
+    }
+
+    /* Same MLDs the STAMLD.{i}. table reports: the ones an AP MLD of this device owns. */
+    for (i = 0; i < dm->get_num_assoc_sta_mld(); i++) {
+        if (dm->is_ap_mld_mac(dm->m_assoc_sta_mld[i].m_assoc_sta_mld_info.ap_mld_mac_addr) &&
+                (o = cJSON_CreateObject()) != NULL) {
+            dm->m_assoc_sta_mld[i].encode_metrics(o, dm->m_sta_map);
+            cJSON_AddItemToArray(sta_mlds, o);
+        }
+    }
+
+    num_radios = cJSON_GetArraySize(radios);
+    num_stas = cJSON_GetArraySize(stas);
+    num_sta_mlds = cJSON_GetArraySize(sta_mlds);
+
+    str = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+    if (str == NULL) {
+        return;
+    }
+
+    memset(&raw, 0, sizeof(raw));
+    raw.data_type = bus_data_type_string;
+    raw.raw_data.bytes = reinterpret_cast<unsigned char *> (str);
+    raw.raw_data_len = static_cast<unsigned int> (strlen(str));
+
+    em_printfout("MetricsUpdated: %s radios=%d stas=%d mlds=%d len=%u", mac_str,
+        num_radios, num_stas, num_sta_mlds, raw.raw_data_len);
+
+    rc = desc->bus_event_publish_fn(m_data_model.get_bus_hdl(), DEVICE_WIFI_DATAELEMENTS_NETWORK_METRICS_UPDATED, &raw);
+    if (rc != bus_error_success && rc != bus_error_nosubscribers) {
+        em_printfout("MetricsUpdated publish failed: %d", rc);
+    }
+
+    cJSON_free(str);
+}
+
 int em_ctrl_t::data_model_init(const char *data_model_path)
 {
     em_t *em = NULL;
@@ -1518,6 +1684,29 @@ int em_ctrl_t::orch_init()
 {
     m_orch = new em_orch_ctrl_t(this);
     return 0;
+}
+
+em_t *em_ctrl_t::get_first_radio_em(const unsigned char *agent_al_mac)
+{
+    dm_easy_mesh_t *dm;
+    em_t *em = NULL;
+    mac_addr_str_t mac_str;
+
+    if ((dm = get_data_model(GLOBAL_NET_ID, agent_al_mac)) == NULL) {
+        em_printfout("Cannot find data model for agent AL MAC %s", util::mac_to_string(agent_al_mac).c_str());
+        return NULL;
+    }
+    for (unsigned int i = 0; i < dm->get_num_radios(); i++) {
+        dm_easy_mesh_t::macbytes_to_string(dm->get_radio_info(i)->id.ruid, mac_str);
+        em = static_cast<em_t *>(hash_map_get(m_em_map, mac_str));
+        if (em != NULL) {
+            break;
+        }
+    }
+    if (em == NULL) {
+        em_printfout("No EM found for agent AL MAC %s", util::mac_to_string(agent_al_mac).c_str());
+    }
+    return em;
 }
 
 em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_t *al_em)
@@ -1727,22 +1916,7 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
         case em_msg_type_topo_resp:
         case em_msg_type_ap_cap_rprt:
         case em_msg_type_channel_pref_rprt:
-            if ((dm = get_data_model(GLOBAL_NET_ID, const_cast<const unsigned char *>(hdr->src))) == NULL) {
-                em_printfout("Cannot find data model for agent AL MAC %s", util::mac_to_string(hdr->src).c_str());
-                em = NULL;
-                break;
-            }
-            em = NULL;
-            for (i = 0; i < dm->get_num_radios(); i++) {
-                dm_easy_mesh_t::macbytes_to_string(dm->get_radio_info(i)->id.ruid, mac_str1);
-                em = static_cast<em_t *>(hash_map_get(m_em_map, mac_str1));
-                if (em != NULL) {
-                    break;
-                }
-            }
-            if (em == NULL) {
-                em_printfout("No EM found for agent AL MAC %s", util::mac_to_string(hdr->src).c_str());
-            }
+            em = get_first_radio_em(hdr->src);
             break;
 
         case em_msg_type_topo_notif:
@@ -1751,6 +1925,16 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
         case em_msg_type_failed_conn:
             if (em_msg_t(data + (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)),
                     len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t))).get_bss_id(&bssid) == false) {
+                if (htons(cmdu->type) == em_msg_type_topo_notif) {
+                    char *errors[EM_MAX_TLV_MEMBERS] = {0};
+                    if (em_msg_t(em_msg_type_topo_notif, em_profile_type_3, data, len).validate(errors) == 0) {
+                        em_printfout("Invalid topology notification, dropping message");
+                        return NULL;
+                    }
+                    // No Client Association Event TLV: a topology change notification, handled like a Topology Response
+                    em = get_first_radio_em(hdr->src);
+                    break;
+                }
                 em_printfout("Could not find bss id in msg:0x%04x", htons(cmdu->type));
                 return NULL;
             }
@@ -1940,7 +2124,10 @@ void em_ctrl_t::start_complete()
             { bus_data_type_string, false, 0, 0, 0, NULL } },
         { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_FAILED_CONNECTION), bus_element_type_event,
             { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
-            { bus_data_type_property, false, 0, 0, 0, NULL } },
+            { bus_data_type_string, false, 0, 0, 0, NULL } },
+        { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_NETWORK_METRICS_UPDATED), bus_element_type_event,
+            { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
+            { bus_data_type_string, false, 0, 0, 0, NULL } },
         { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_DISASSOCIATION), bus_element_type_event,
             { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
             { bus_data_type_property, false, 0, 0, 0, NULL } },
