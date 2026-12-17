@@ -965,7 +965,7 @@ int em_capability_t::handle_client_cap_report(unsigned char *buff, unsigned int 
                 printf("%s:%d: result code: failure\n", __func__, __LINE__);
                 return -1;
             }
-	        unsigned short cap_tlv_len = htons(tlv->len);
+            unsigned short cap_tlv_len = htons(tlv->len);
             if ((cap_tlv_len < 1) || (tmp_len < sizeof(em_tlv_t) + cap_tlv_len) ||
                 (static_cast<unsigned int>(cap_tlv_len - 1) > EM_MAX_FRAME_BODY_LEN)) {
                 em_printfout("Client cap report: invalid frame body length %u", cap_tlv_len);
@@ -975,18 +975,8 @@ int em_capability_t::handle_client_cap_report(unsigned char *buff, unsigned int 
             sta_info.frame_body_len = static_cast<unsigned int>(cap_tlv_len - 1);
             // The frame body is variable length: use the whole TLV value after the
             // result code. sta_info only borrows it from the received frame, the
-            // data model copies it when the info is applied. Guard the zero-length
-            // underflow of htons(len) - 1 and bound what a peer can make us store.
-            unsigned short cap_report_len = htons(tlv->len);
-            unsigned int fb_len = (cap_report_len > 0) ?
-                static_cast<unsigned int>(cap_report_len - 1) : 0;
-            if (fb_len > EM_MAX_FRAME_BODY_LEN) {
-                em_printfout("client cap report frame_body_len %u exceeds max %u, clamping",
-                    fb_len, EM_MAX_FRAME_BODY_LEN);
-                fb_len = EM_MAX_FRAME_BODY_LEN;
-            }
-            sta_info.frame_body = (fb_len > 0) ? &tlv->value[1] : NULL;
-            sta_info.frame_body_len = fb_len;
+            // data model copies it when the info is applied.
+            sta_info.frame_body = (sta_info.frame_body_len > 0) ? &tlv->value[1] : NULL;
 
             found_cap_report = true;
             break;

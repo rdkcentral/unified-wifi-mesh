@@ -10303,12 +10303,16 @@ bus_error_t dm_easy_mesh_ctrl_t::sta_tget_params(dm_easy_mesh_t *dm, const char 
             continue;
         }
         ++idx;
-        if (si->frame_body_len > EM_MAX_FRAME_BODY_LEN) {
-            si->frame_body_len = EM_MAX_FRAME_BODY_LEN;
+        /* The frame body is a heap copy of exactly frame_body_len bytes, so a length above the maximum is corrupt and
+         * cannot be trusted as an allocation size: clamping it would still read past the real allocation. Skip the
+         * frame body (no decoding, no Base64) for such a station. */
+        bool body_valid = (si->frame_body_len <= EM_MAX_FRAME_BODY_LEN);
+        if (!body_valid) {
+            em_printfout("sta frame_body_len %u exceeds max %u, ignoring frame body", si->frame_body_len, EM_MAX_FRAME_BODY_LEN);
+        } else {
+            /* Derived capability fields; decode before reading (see sta_get_inner). */
+            dm_sta_t::decode_sta_capability(sta);
         }
-
-        /* Derived capability fields; decode before reading (see sta_get_inner). */
-        dm_sta_t::decode_sta_capability(sta);
 
         char ht_caps_str[32] = {0};
         char vht_caps_str[32] = {0};
@@ -10316,7 +10320,7 @@ bus_error_t dm_easy_mesh_ctrl_t::sta_tget_params(dm_easy_mesh_t *dm, const char 
         dm_ctrl->get_sta_vht_caps_str(si->vht_cap, vht_caps_str, sizeof(vht_caps_str));
 
         std::string client_caps_b64;
-        if (si->frame_body_len > 0) {
+        if (body_valid && (si->frame_body_len > 0)) {
             client_caps_b64 = em_crypto_t::base64_encode(si->frame_body, si->frame_body_len);
         }
 
