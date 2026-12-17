@@ -10332,7 +10332,10 @@ bus_error_t dm_easy_mesh_ctrl_t::sta_tget_params(dm_easy_mesh_t *dm, const char 
         for (unsigned int wi = 0; wi < sizeof(sta_wifi6_cap_members) / sizeof(sta_wifi6_cap_members[0]); wi++) {
             bool wifi6_val = false;
             em_long_string_t wifi6_name;
-            (void)dm_ctrl->sta_wifi6_cap_value(si, sta_wifi6_cap_members[wi], &wifi6_val);
+            /* the HE caps scan walks frame_body_len bytes: never for a corrupt length */
+            if (body_valid) {
+                (void)dm_ctrl->sta_wifi6_cap_value(si, sta_wifi6_cap_members[wi], &wifi6_val);
+            }
             snprintf(wifi6_name, sizeof(wifi6_name), "WiFi6Capabilities.%s", sta_wifi6_cap_members[wi]);
             dm_ctrl->property_append_tail(property, root, idx, wifi6_name, wifi6_val);
         }

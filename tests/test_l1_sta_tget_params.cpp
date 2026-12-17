@@ -120,6 +120,26 @@ protected:
         }
     }
 
+    /* calls the function; true if every WiFi6Capabilities.* property of station 1 is reported as false */
+    bool wifi6_all_false() {
+        bus_data_prop_t *prop = NULL;
+        EXPECT_EQ(dm_easy_mesh_ctrl_t::sta_tget_params(&dm, kRoot, &bss, &prop), bus_error_success);
+        const std::string prefix = std::string(kRoot) + "1.WiFi6Capabilities.";
+        bool all_false = true;
+        unsigned int seen = 0;
+        for (bus_data_prop_t *p = prop; p != NULL; p = p->next_data) {
+            if (strncmp(p->name, prefix.c_str(), prefix.size()) == 0) {
+                bool v = true;
+                seen++;
+                if (!tr_181_t::tr181_get_prop_bool(p, &v) || v) {
+                    all_false = false;
+                }
+            }
+        }
+        free_properties(prop);
+        return all_false && (seen > 0);
+    }
+
     /* calls the function; returns the ClientCapabilities value of station 1, "<missing>" if it is not reported */
     std::string client_capabilities() {
         bus_data_prop_t *prop = NULL;
@@ -145,6 +165,7 @@ TEST_F(sta_tget_params_Test, StoredLengthAboveTheMaximumSkipsTheFrameBody) {
             SCOPED_TRACE(len);
             add_station(body_of(alloc), len);
             EXPECT_EQ(client_capabilities(), "");                /* nothing is read from the allocation */
+            EXPECT_TRUE(wifi6_all_false());                      /* the HE caps scan did not run either */
             EXPECT_STREQ(sta->get_sta_info()->ssid, "");         /* the capability decode did not run */
             TearDown();
         }
