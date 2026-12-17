@@ -3689,8 +3689,8 @@ TEST_F(em_ctrl_t_Test, get_all_em_for_al_mac_empty_map)
  */
 TEST_F(em_ctrl_t_Test, reset_listeners_empty_map) {
     std::cout << "Entering reset_listeners_empty_map test" << std::endl;
-    int highest_fd = ctrl.reset_listeners();
-    EXPECT_EQ(highest_fd, 0);
+    int highest_fd = ctrl.reset_listeners(false);
+    EXPECT_EQ(highest_fd, -1);
     std::cout << "Exiting reset_listeners_empty_map test" << std::endl;
 }
 /**
