@@ -425,7 +425,8 @@ void em_mgr_t::nodes_listener()
 #endif
                     proto_process(reconstructed_eth_frame.data(), static_cast<unsigned int>(reconstructed_eth_frame.size()), em);
                 } catch (const AlServiceException& e) {
-                    if (e.getPrimitiveError() == PrimitiveError::InvalidMessage) {
+                    if ((e.getPrimitiveError() == PrimitiveError::InvalidMessage) ||
+                            (e.getPrimitiveError() == PrimitiveError::FragmentOutOfOrder)) {
                         em_printfout("%s. Dropping packet", e.what());
                     } else {
                         em_printfout("%s", e.what());
