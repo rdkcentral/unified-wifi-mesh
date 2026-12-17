@@ -677,10 +677,12 @@ int em_mgr_t::init(const char *data_model_path)
     m_queue.timeout = EM_MGR_TOUT;
     m_msg_id = 0;
 
+#ifndef UNIT_TEST
     if (!m_stp.init()) {
         em_printfout("EM_STP: bridge STP initialization failed");
         return -1;
     }
+#endif
 
     orch_init();
 
