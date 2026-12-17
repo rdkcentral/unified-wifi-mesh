@@ -277,6 +277,8 @@ int dm_easy_mesh_agent_t::analyze_autoconfig_renew(em_bus_event_t *evt, em_cmd_t
     em_cmd_t *tmp;
     mac_addr_str_t mac_str;
 
+    m_cfg_renew_in_progress = true;
+
     raw = reinterpret_cast<em_bus_event_type_cfg_renew_params_t *>(evt->u.raw_buff);
     memcpy(dm.get_controller_interface_mac(), raw->ctrl_src, sizeof(mac_address_t));
     memcpy(dm.get_radio(index)->get_radio_info()->intf.mac, raw->radio, sizeof(mac_address_t));
@@ -322,29 +324,131 @@ void dm_easy_mesh_agent_t::translate_onewifi_dml_data (char *str)
         
 }
 
+void dm_easy_mesh_agent_t::update_easymesh_cfg_backhaul(const char *ssid, const char *passphrase)
+{
+    FILE *fp = fopen(EM_CFG_FILE, "r");
+    if (fp == NULL) {
+        printf("%s:%d: Failed to open %s for reading\n", __func__, __LINE__, EM_CFG_FILE);
+        return;
+    }
+
+    fseek(fp, 0, SEEK_END);
+    long fsize = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+
+    char *buf = static_cast<char *>(malloc(static_cast<size_t>(fsize) + 1));
+    if (buf == NULL) {
+        fclose(fp);
+        return;
+    }
+    fread(buf, 1, static_cast<size_t>(fsize), fp);
+    buf[fsize] = '\0';
+    fclose(fp);
+
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    if (root == NULL) {
+        printf("%s:%d: Failed to parse %s\n", __func__, __LINE__, EM_CFG_FILE);
+        return;
+    }
+
+    // Update or add Backhaul_SSID and Backhaul_KeyPassphrase
+    if (cJSON_HasObjectItem(root, "Backhaul_SSID")) {
+        cJSON_ReplaceItemInObject(root, "Backhaul_SSID", cJSON_CreateString(ssid));
+    } else {
+        cJSON_AddStringToObject(root, "Backhaul_SSID", ssid);
+    }
+
+    if (cJSON_HasObjectItem(root, "Backhaul_KeyPassphrase")) {
+        cJSON_ReplaceItemInObject(root, "Backhaul_KeyPassphrase", cJSON_CreateString(passphrase));
+    } else {
+        cJSON_AddStringToObject(root, "Backhaul_KeyPassphrase", passphrase);
+    }
+
+    char *json_str = cJSON_Print(root);
+    cJSON_Delete(root);
+
+    fp = fopen(EM_CFG_FILE, "w");
+    if (fp == NULL) {
+        printf("%s:%d: Failed to open %s for writing\n", __func__, __LINE__, EM_CFG_FILE);
+        free(json_str);
+        return;
+    }
+    fprintf(fp, "%s", json_str);
+    fclose(fp);
+
+    free(json_str);
+}
+
 int dm_easy_mesh_agent_t::analyze_m2ctrl_configuration(em_bus_event_t *evt, wifi_bus_desc_t *desc,bus_handle_t *bus_hdl)
 {
     m2ctrl_radioconfig *radioconfig;
     m2ctrl_radioconfig m2ctrl;
-	mac_addr_str_t mac_str;
+
+    if (evt == NULL || evt->data_len != sizeof(m2ctrl_radioconfig)) {
+        em_printfout("Invalid M2 controller configuration length: %u",
+            evt == NULL ? 0 : evt->data_len);
+        return 0;
+    }
 
     radioconfig = reinterpret_cast<m2ctrl_radioconfig *> (evt->u.raw_buff);
+    if (radioconfig->noofbssconfig > EM_MAX_BSS_PER_RADIO) {
+        em_printfout("Invalid M2 BSS configuration count: %u", radioconfig->noofbssconfig);
+        return 0;
+    }
+    memset(&m2ctrl, 0, sizeof(m2ctrl));
 
 	m2ctrl.noofbssconfig = radioconfig->noofbssconfig;
+    m2ctrl.is_bh_reconfig = radioconfig->is_bh_reconfig;
 	for (unsigned int i = 0; i < radioconfig->noofbssconfig; i++) {
 		memcpy(m2ctrl.ssid[i], radioconfig->ssid[i], sizeof(m2ctrl.ssid[i]));
 		m2ctrl.authtype[i] = radioconfig->authtype[i];
 		memcpy(m2ctrl.password[i], radioconfig->password[i], sizeof(m2ctrl.password[i]));
 		m2ctrl.enable[i] = radioconfig->enable[i];
+        m2ctrl.freq[i] = radioconfig->freq[i];
 		m2ctrl.haultype[i] = static_cast<em_haul_type_t> (radioconfig->haultype[i]);
         // Nothing is done with the dpp_connector as of now but this is here when needed in the future.
         memcpy(m2ctrl.dpp_connector[i], radioconfig->dpp_connector[i], sizeof(m2ctrl.dpp_connector[i]));
-		dm_easy_mesh_t::macbytes_to_string(radioconfig->radio_mac[i],mac_str);
-		printf("%s:%d New configuration SSID=%s  passphrase=%s haultype=%d radiomac=%s\n",__func__, __LINE__,m2ctrl.ssid[i], m2ctrl.password[i], m2ctrl.haultype[i],mac_str);
+
+		// M8, rather than an AP-side backhaul M2, supplies the bSTA credentials.
+		if (m2ctrl.is_bh_reconfig &&
+			m2ctrl.haultype[i] == em_haul_type_backhaul) {
+			update_easymesh_cfg_backhaul(m2ctrl.ssid[i], m2ctrl.password[i]);
+		}
 	}
 
-    return refresh_onewifi_subdoc(desc, bus_hdl, "Private", get_subdoc_vap_type_for_freq(radioconfig->freq[0]), &m2ctrl, NULL);
-}    
+    int ret = 0;
+    // M8 carries bSTA credentials only. M2 remains responsible for AP-side BSS updates.
+    if (!m2ctrl.is_bh_reconfig) {
+        ret = refresh_onewifi_subdoc(desc, bus_hdl, "Private",
+            get_subdoc_vap_type_for_freq(m2ctrl.freq[0]), &m2ctrl, NULL);
+    }
+
+    // During BH reconfig cfg_renew (M8 present), update bSTA credentials and
+    // defer mesh_backhaul_sta push to cfg_renew completion in em_orch.cpp.
+    if (m_cfg_renew_in_progress && radioconfig->is_bh_reconfig) {
+        em_bss_info_t *bsta_check = get_associated_bsta_bss_info();
+        bool has_active_bsta = (bsta_check != NULL &&
+            bsta_check->connect_status &&
+            memcmp(bsta_check->bssid.mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) != 0);
+
+        if (has_active_bsta) {
+            for (unsigned int i = 0; i < m2ctrl.noofbssconfig; i++) {
+                if (m2ctrl.haultype[i] == em_haul_type_backhaul) {
+                    memset(bsta_check->ssid, 0, sizeof(bsta_check->ssid));
+                    strncpy(bsta_check->ssid, m2ctrl.ssid[i], sizeof(bsta_check->ssid) - 1);
+                    memset(bsta_check->mesh_sta_passphrase, 0, sizeof(bsta_check->mesh_sta_passphrase));
+                    strncpy(bsta_check->mesh_sta_passphrase, m2ctrl.password[i],
+                            sizeof(bsta_check->mesh_sta_passphrase) - 1);
+                    m_bsta_reconnect_pending = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    return ret;
+}
 
 int dm_easy_mesh_agent_t::analyze_onewifi_vap_cb(em_bus_event_t *evt, em_cmd_t *pcmd[])
 {
@@ -1337,7 +1441,7 @@ int dm_easy_mesh_agent_t::refresh_onewifi_subdoc(wifi_bus_desc_t *desc, bus_hand
     char *webconfig_easymesh_raw_data_ptr;
 
     if ((webconfig_easymesh_encode(&config, &ext_data, type, &webconfig_easymesh_raw_data_ptr )) == webconfig_error_none) {
-        em_printfout("%s subdoc encode success %s", logname, webconfig_easymesh_raw_data_ptr);
+        em_printfout("%s subdoc encode success", logname);
     } else {
         em_printfout("%s subdoc encode failure", logname);
         return 0;

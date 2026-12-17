@@ -115,13 +115,10 @@ int dm_network_ssid_list_t::set_config(db_client_t& db_client, dm_network_ssid_t
 {
     dm_orch_type_t op;
 
-    em_printfout("SSID_TRACE: NetworkSSIDList set_config: ssid: %s, parent_id: %s", net_ssid.m_network_ssid_info.ssid, static_cast<char *>(parent_id));
-
     if (update_db(db_client, (op = get_dm_orch_type(net_ssid)), net_ssid.get_network_ssid_info()) != 0) {
         return -1;
     }
     update_list(net_ssid, op);
-    em_printfout("SSID_TRACE: NetworkSSIDList set_config done: ssid: %s, op: %d", net_ssid.m_network_ssid_info.ssid, op);
     return 0;
 }
 
@@ -135,8 +132,6 @@ int dm_network_ssid_list_t::set_config(db_client_t& db_client, const cJSON *obj_
 
     size = cJSON_GetArraySize(obj_arr);
 
-    em_printfout("SSID_TRACE: NetworkSSIDList set_config from JSON: %d ssid entries for parent_id: %s", size, static_cast<char *>(parent_id));
-
     for (i = 0; i < size; i++) {
         obj = cJSON_GetArrayItem(obj_arr, i);
 		network_ssid.decode(obj, parent_id);
@@ -144,7 +139,6 @@ int dm_network_ssid_list_t::set_config(db_client_t& db_client, const cJSON *obj_
             return -1;
         }
 		update_list(network_ssid, op);
-		em_printfout("SSID_TRACE: NetworkSSIDList[%d] ssid: %s, op: %d", i, network_ssid.m_network_ssid_info.ssid, op);
     }
 
     return 0;
@@ -158,12 +152,9 @@ dm_orch_type_t dm_network_ssid_list_t::get_dm_orch_type(const dm_network_ssid_t&
 
     if (pnet_ssid != NULL) {
         if (*pnet_ssid == net_ssid) {
-            printf("%s:%d: Network SSID: %s already in list\n", __func__, __LINE__, pnet_ssid->m_network_ssid_info.id);
             return dm_orch_type_none;
         }
 
-
-        printf("%s:%d: Network SSID: %s in list but needs update\n", __func__, __LINE__, pnet_ssid->m_network_ssid_info.id);
         return dm_orch_type_db_update;
     }  
 
@@ -173,8 +164,6 @@ dm_orch_type_t dm_network_ssid_list_t::get_dm_orch_type(const dm_network_ssid_t&
 
 void dm_network_ssid_list_t::update_list(const dm_network_ssid_t& net_ssid, dm_orch_type_t op)
 {
-	em_printfout("SSID_TRACE: NetworkSSIDList update_list: id: %s, ssid: %s, op: %d", net_ssid.m_network_ssid_info.id, net_ssid.m_network_ssid_info.ssid, op);
-
 	switch (op) {
 		case dm_orch_type_db_insert:
 		case dm_orch_type_db_update:

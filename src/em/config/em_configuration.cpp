@@ -3249,6 +3249,100 @@ unsigned short em_configuration_t::create_m2_msg(unsigned char *buff, em_haul_ty
     return len;
 }
 
+em_wsc_msg_type_t em_configuration_t::get_wsc_blob_msg_type(unsigned char *buff, unsigned int len)
+{
+    data_elem_attr_t *attr = reinterpret_cast<data_elem_attr_t *>(buff);
+    unsigned int tmp_len = len;
+
+    while (tmp_len > sizeof(data_elem_attr_t)) {
+        if (htons(attr->id) == attr_id_msg_type) {
+            return static_cast<em_wsc_msg_type_t>(attr->val[0]);
+        }
+        unsigned int advance = static_cast<unsigned int>(sizeof(data_elem_attr_t) + htons(attr->len));
+        if (advance > tmp_len) break;
+        tmp_len -= advance;
+        attr = reinterpret_cast<data_elem_attr_t *>(reinterpret_cast<unsigned char *>(attr) + advance);
+    }
+    return em_wsc_msg_type_none;
+}
+
+unsigned short em_configuration_t::create_m8_msg(unsigned char *buff)
+{
+    data_elem_attr_t *attr;
+    unsigned short size, len = 0;
+    unsigned char *tmp = buff;
+    em_network_ssid_info_t *net_ssid_info;
+
+    // M8 only carries backhaul encrypted settings
+    if ((net_ssid_info = get_network_ssid_info_by_haul_type(em_haul_type_backhaul)) == NULL) {
+        em_printfout("M8: Could not find backhaul network ssid information");
+        return 0;
+    }
+
+    if (net_ssid_info->enable == false) {
+        em_printfout("M8: Backhaul SSID is disabled, skipping");
+        return 0;
+    }
+
+    // version
+    attr = reinterpret_cast<data_elem_attr_t *>(tmp);
+    attr->id = htons(attr_id_version);
+    size = 1;
+    attr->len = htons(size);
+    attr->val[0] = 0x10;
+    len += static_cast<unsigned short>(sizeof(data_elem_attr_t) + size);
+    tmp += (sizeof(data_elem_attr_t) + size);
+
+    // message type — M8
+    attr = reinterpret_cast<data_elem_attr_t *>(tmp);
+    attr->id = htons(attr_id_msg_type);
+    size = 1;
+    attr->len = htons(size);
+    attr->val[0] = em_wsc_msg_type_m8;
+    len += static_cast<unsigned short>(sizeof(data_elem_attr_t) + size);
+    tmp += (sizeof(data_elem_attr_t) + size);
+
+    // registrar nonce (EasyMesh Section 5.2.5)
+    attr = reinterpret_cast<data_elem_attr_t *>(tmp);
+    attr->id = htons(attr_id_registrar_nonce);
+    size = sizeof(em_nonce_t);
+    attr->len = htons(size);
+    get_r_nonce(attr->val);
+    len += static_cast<unsigned short>(sizeof(data_elem_attr_t) + size);
+    tmp += (sizeof(data_elem_attr_t) + size);
+
+    // public key — Diffie-Hellman key of Registrar (EasyMesh Section 5.2.5)
+    attr = reinterpret_cast<data_elem_attr_t *>(tmp);
+    attr->id = htons(attr_id_public_key);
+    size = static_cast<unsigned short>(get_r_public_len());
+    attr->len = htons(size);
+    memcpy(attr->val, get_r_public(), size);
+    len += static_cast<unsigned short>(sizeof(data_elem_attr_t) + size);
+    tmp += (sizeof(data_elem_attr_t) + size);
+
+    // encrypted settings (backhaul SSID + passphrase)
+    attr = reinterpret_cast<data_elem_attr_t *>(tmp);
+    attr->id = htons(attr_id_encrypted_settings);
+    size = static_cast<unsigned short>(create_encrypted_settings(attr->val, em_haul_type_backhaul));
+    attr->len = htons(size);
+    len += static_cast<unsigned short>(sizeof(data_elem_attr_t) + size);
+    tmp += (sizeof(data_elem_attr_t) + size);
+
+    // Save M8 as M2 for authenticator computation (reuses m_m2_msg/m_m2_length)
+    m_m2_length = len;
+    memcpy(m_m2_msg, buff, m_m2_length);
+
+    // authenticator
+    attr = reinterpret_cast<data_elem_attr_t *>(tmp);
+    attr->id = htons(attr_id_authenticator);
+    size = static_cast<unsigned short>(create_authenticator(attr->val));
+    attr->len = htons(size);
+    len += static_cast<unsigned short>(sizeof(data_elem_attr_t) + size);
+    tmp += (sizeof(data_elem_attr_t) + size);
+
+    return len;
+}
+
 typedef enum
 {
     wifi_security_mode_wps_none = 0x0001, /**< No security. */
@@ -4317,6 +4411,19 @@ int em_configuration_t::create_autoconfig_wsc_m2_msg(unsigned char *buff, unsign
         return 0;
     }
 
+    // Append M8 WSC TLV for backhaul SSID reconfiguration (bSTA reconfig).
+    em_cmd_t *cur_cmd = get_current_cmd();
+    if (cur_cmd != NULL && cur_cmd->m_type == em_cmd_type_set_bh_cfg) {
+        tlv = reinterpret_cast<em_tlv_t *>(tmp);
+        tlv->type = em_tlv_type_wsc;
+        sz = create_m8_msg(tlv->value);
+        if (sz > 0) {
+            tlv->len = htons(sz);
+            tmp += (sizeof(em_tlv_t) + sz);
+            len += static_cast<int>(sizeof(em_tlv_t) + sz);
+        }
+    }
+    
     // ap mld tlv 17.2.96
     // Add AP MLD Configuration TLV
     if (num_m2_ap_mld > 0) {
@@ -4726,7 +4833,7 @@ int em_configuration_t::handle_wsc_m2(unsigned char *buff, unsigned int len, uns
 
         if (id == attr_id_version) {
         } else if (id == attr_id_msg_type) {
-            if (attr->val[0] != em_wsc_msg_type_m2) {
+            if (attr->val[0] != em_wsc_msg_type_m2 && attr->val[0] != em_wsc_msg_type_m8) {
                 return -1;
             }
         } else if (id == attr_id_registrar_nonce) {
@@ -4919,6 +5026,87 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
 
 }
 
+int em_configuration_t::handle_autoconfig_wsc_m8(unsigned char *buff, unsigned int len)
+{
+    em_tlv_t *tlv;
+    int tmp_len;
+    unsigned int wsc_tlv_count = 0;
+    char *errors[EM_MAX_TLV_MEMBERS] = {0};
+    dm_easy_mesh_t *dm;
+    dm_network_t network;
+    em_raw_hdr_t *hdr = reinterpret_cast<em_raw_hdr_t *>(buff);
+    m2ctrl_radioconfig radioconfig{};
+
+    if (em_msg_t(em_msg_type_autoconf_wsc, get_peer_profile(hdr->src), buff, len).validate(errors) == 0) {
+        em_printfout("received wsc m8 msg failed validation");
+        return -1;
+    }
+
+    tlv = reinterpret_cast<em_tlv_t *>(buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
+    tmp_len = static_cast<int>(len - (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)));
+
+    while ((tlv->type != em_tlv_type_eom) && (tmp_len > 0)) {
+        if (tlv->type == em_tlv_type_wsc) {
+            em_wsc_msg_type_t wsc_type = get_wsc_blob_msg_type(tlv->value, htons(tlv->len));
+
+            if (wsc_type == em_wsc_msg_type_m8) {
+                set_e_mac(get_radio_interface_mac());
+                if (handle_wsc_m2(tlv->value, htons(tlv->len), wsc_tlv_count) != 0) {
+                    em_printfout("Failed to handle WSC M2");
+                    return -1;
+                }
+
+                if (compute_keys(get_r_public(), static_cast<unsigned short>(get_r_public_len()),
+                        get_e_private(), static_cast<unsigned short>(get_e_private_len())) != 1) {
+                    em_printfout("M8: Keys computation failed");
+                    return -1;
+                }
+                wsc_tlv_count++;
+            }
+        }
+        tmp_len -= static_cast<int>(sizeof(em_tlv_t) + htons(tlv->len));
+        tlv = reinterpret_cast<em_tlv_t *>(reinterpret_cast<unsigned char *>(tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+    }
+
+    if (wsc_tlv_count == 0) {
+        em_printfout("No M8 WSC TLVs found");
+        return -1;
+    }
+
+    if (handle_encrypted_settings(wsc_tlv_count, radioconfig) != 0) {
+        em_printfout("M8: Error decrypting settings, wsc_tlv_count:%d", wsc_tlv_count);
+        return -1;
+    }
+    radioconfig.is_bh_reconfig = true;
+
+    dm = get_data_model();
+    if ((dm != NULL) && (hdr != NULL)) {
+        memcpy(&network.m_net_info.ctrl_id.mac, &hdr->src, sizeof(mac_address_t));
+        dm->set_network(network);
+    }
+
+    if (em_get_ext_hooks()->intercept_agent_event(static_cast<em_t *> (this), em_bus_event_type_m2ctrl_configuration,
+            reinterpret_cast<unsigned char *> (&radioconfig), sizeof(radioconfig)) == true) {
+        return 0;
+    }
+    get_mgr()->io_process(em_bus_event_type_m2ctrl_configuration, reinterpret_cast<unsigned char *> (&radioconfig), sizeof(radioconfig));
+    set_state(em_state_agent_owconfig_pending);
+
+    // Keep cfg_renew in a completion-eligible state until the deferred bSTA
+    // reconnect configuration is submitted.
+    em_interface_name_t if_name;
+    bool is_colocated = (hdr != NULL &&
+        dm_easy_mesh_t::name_from_mac_address(&hdr->src, if_name) == 0);
+    if (!is_colocated) {
+        em_printfout("M8: Extender radio remains in owconfig_pending until bSTA reconnect is submitted");
+    } else {
+        em_printfout("M8: Collocated radio, setting topo_synchronized");
+        set_state(em_state_agent_topo_synchronized);
+    }
+
+    return 0;
+}
+
 int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned int len)
 {
     em_tlv_t *tlv;
@@ -4930,7 +5118,9 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
     dm_network_t network;
     em_raw_hdr_t *hdr = reinterpret_cast<em_raw_hdr_t *> (buff);
     em_tlv_t *ap_mld_tlv = NULL;
-    m2ctrl_radioconfig radioconfig;
+    em_tlv_t *m8_tlv = NULL;
+    m2ctrl_radioconfig radioconfig{};
+    m2ctrl_radioconfig m8_radioconfig{};
 
     /* len must cover the fixed headers, or the subtraction below wraps and the TLV walk overruns. */
     if (len < static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t))) {
@@ -4959,8 +5149,23 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
             em_printfout("Found AP MLD details in message");
             ap_mld_tlv = tlv;
         } else if (tlv->type == em_tlv_type_wsc) {
-            em_printfout("Handle wsc TLV, count: %d", wsc_tlv_count);
-            //Storing m2 address and length in static variable;
+            em_wsc_msg_type_t wsc_type = get_wsc_blob_msg_type(tlv->value, htons(tlv->len));
+            if (wsc_type == em_wsc_msg_type_m8) {
+                if (m8_tlv != NULL) {
+                    em_printfout("Multiple M8 WSC TLVs found, failing message");
+                    return -1;
+                }
+                m8_tlv = tlv;
+                tmp_len -= static_cast<int> (sizeof(em_tlv_t) + htons(tlv->len));
+                tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+                continue;
+            }
+            if (wsc_tlv_count >= em_haul_type_max) {
+                em_printfout("wsc_tlv_count:%d exceeds em_haul_type_max:%d, skipping", wsc_tlv_count, em_haul_type_max);
+                tmp_len -= static_cast<int> (sizeof(em_tlv_t) + htons(tlv->len));
+                tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+                continue;
+            }
             set_e_mac(get_radio_interface_mac());
             if (handle_wsc_m2(tlv->value, val_len, wsc_tlv_count) < 0) {
                 return -1;
@@ -5000,6 +5205,31 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
         em_printfout("Error in decrypting settings wsc_tlv_count:%d", wsc_tlv_count);
         return -1;
     }
+    radioconfig.is_bh_reconfig = false;
+
+    if (m8_tlv != NULL) {
+        unsigned int m8_len = ntohs(m8_tlv->len);
+        set_e_mac(get_radio_interface_mac());
+        if (handle_wsc_m2(m8_tlv->value, m8_len, 0) != 0) {
+            em_printfout("Failed to parse appended M8 WSC TLV");
+            return -1;
+        }
+        if (compute_keys(get_r_public(), static_cast<unsigned short>(get_r_public_len()),
+                get_e_private(), static_cast<unsigned short>(get_e_private_len())) != 1) {
+            em_printfout("M8: Keys computation failed");
+            return -1;
+        }
+        if (create_authenticator(hash) == -1 ||
+            memcmp(m_m2_authenticator[0], hash, AUTHENTICATOR_LEN) != 0) {
+            em_printfout("M8: Authenticator validation failed");
+            return -1;
+        }
+        if (handle_encrypted_settings(1, m8_radioconfig) != 0) {
+            em_printfout("M8: Error decrypting appended settings");
+            return -1;
+        }
+        m8_radioconfig.is_bh_reconfig = true;
+    }
 
     if (ap_mld_tlv != NULL) {
         handle_ap_mld_config_tlv(ap_mld_tlv->value, ntohs(ap_mld_tlv->len));
@@ -5009,6 +5239,27 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
             reinterpret_cast<unsigned char *> (&radioconfig), sizeof(radioconfig)) == false) {
         get_mgr()->io_process(em_bus_event_type_m2ctrl_configuration, reinterpret_cast<unsigned char *> (&radioconfig), sizeof(radioconfig));
         set_state(em_state_agent_owconfig_pending);
+    }
+
+    if (m8_tlv != NULL) {
+        bool intercepted = em_get_ext_hooks()->intercept_agent_event(static_cast<em_t *> (this),
+            em_bus_event_type_m2ctrl_configuration,
+            reinterpret_cast<unsigned char *> (&m8_radioconfig),
+            sizeof(m8_radioconfig));
+        if (!intercepted) {
+            get_mgr()->io_process(em_bus_event_type_m2ctrl_configuration,
+                reinterpret_cast<unsigned char *> (&m8_radioconfig),
+                sizeof(m8_radioconfig));
+
+            em_interface_name_t if_name;
+            bool is_colocated = dm_easy_mesh_t::name_from_mac_address(&hdr->src, if_name) == 0;
+            if (!is_colocated) {
+                em_printfout("M8: Extender radio remains in owconfig_pending until bSTA reconnect is submitted");
+            } else {
+                em_printfout("M8: Collocated radio, setting topo_synchronized");
+                set_state(em_state_agent_topo_synchronized);
+            }
+        }
     }
 
     dm = get_data_model();
@@ -5084,7 +5335,8 @@ int em_configuration_t::handle_encrypted_settings(unsigned int wsc_tlv_count, m2
                 //If controller does not support no of haultype parameter
                 memcpy(radioconfig.ssid[wsc_index], attr->val, sizeof(radioconfig.ssid[wsc_index]));
                 radioconfig.enable[wsc_index] = true;
-                em_printfout("##ssid attrib[%d]: %s", wsc_index, radioconfig.ssid[wsc_index]);
+                em_printfout("##ssid attrib[%d]: %.*s", wsc_index,
+                    static_cast<int>(sizeof(radioconfig.ssid[wsc_index])), radioconfig.ssid[wsc_index]);
                 memcpy(radioconfig.radio_mac[wsc_index], get_radio_interface_mac(), sizeof(mac_address_t));
             } else if (id == attr_id_auth_type) {
                 if (tmp_len < static_cast<int>(sizeof(data_elem_attr_t) + sizeof(auth_type))) {
@@ -6078,8 +6330,6 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
         em_printfout("Could not find network ssid information for haul type %d", haul_type);
         return 0;
     }
-    em_printfout("ssid: %s, passphrase: %s, Auth Type: %s\n", net_ssid_info->ssid, net_ssid_info->pass_phrase, net_ssid_info->auth_type);
-
     auth_type = get_Auth_type_hex(net_ssid_info->auth_type);
 
     if((get_band() == em_freq_band_6) && ((auth_type == EM_AUTH_WPA2PSK) ||
@@ -6758,11 +7008,15 @@ void em_configuration_t::process_msg(unsigned char *data, unsigned int len)
         case em_msg_type_autoconf_wsc:
             if ((get_wsc_msg_type(tlvs, tlvs_len) == em_wsc_msg_type_m2) &&
                     (get_service_type() == em_service_type_agent) && (get_state() == em_state_agent_wsc_m2_pending)) {
-                        printf("%s:%d: received wsc_m2 len:%d\n", __func__, __LINE__, len);
+                        em_printfout("Received wsc_m2 len:%d\n", len);
                         handle_autoconfig_wsc_m2(data, len);
+            } else if ((get_wsc_msg_type(tlvs, tlvs_len) == em_wsc_msg_type_m8) &&
+                    (get_service_type() == em_service_type_agent) && (get_state() == em_state_agent_owconfig_pending)) {
+                        em_printfout("Received wsc_m8 len:%d\n", len);
+                        handle_autoconfig_wsc_m8(data, len);
             } else if ((get_wsc_msg_type(tlvs, tlvs_len) == em_wsc_msg_type_m1) &&
                     (get_service_type() == em_service_type_ctrl) && (get_state() == em_state_ctrl_wsc_m1_pending))  {
-                        printf("%s:%d: received wsc_m1 len:%d\n", __func__, __LINE__, len);
+                        em_printfout("Received wsc_m1 len:%d\n", len);
                         handle_autoconfig_wsc_m1(data, len);
             }
 
@@ -6770,6 +7024,7 @@ void em_configuration_t::process_msg(unsigned char *data, unsigned int len)
 
         case em_msg_type_autoconf_renew:
             if (get_service_type() == em_service_type_agent) {
+                em_printfout("Received autoconf renew message, len:%d\n", len);
                 handle_autoconfig_renew(data, len);
             }
             break;

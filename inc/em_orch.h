@@ -166,6 +166,34 @@ public:
 	 * @note This is a pure virtual function and must be implemented by derived classes.
 	 */
 	virtual void orch_transient(em_cmd_t *pcmd, em_t *em) = 0;
+
+	/**!
+	 * @brief Hook called when a command is dropped because no candidates were built.
+	 *
+	 * @param[in] pcmd Command that is about to be destroyed.
+	 *
+	 * @note Default is a no-op; role specific orchestrators override it.
+	 */
+	virtual void on_no_candidates(em_cmd_t *pcmd) { }
+
+	/**!
+	 * @brief Hook called for each candidate em when a command reaches its fini state.
+	 *
+	 * @param[in] pcmd Command that finished.
+	 * @param[in] em Candidate em of the command.
+	 *
+	 * @note Default is a no-op; role specific orchestrators override it.
+	 */
+	virtual void on_em_cmd_fini(em_cmd_t *pcmd, em_t *em) { }
+
+	/**!
+	 * @brief Hook called after a finished command has been destroyed.
+	 *
+	 * @param[in] type Type of the command that was destroyed.
+	 *
+	 * @note Default is a no-op; role specific orchestrators override it.
+	 */
+	virtual void on_cmd_destroyed(em_cmd_type_t type) { }
     
 	/**!
 	 * @brief Submits a command for processing.
