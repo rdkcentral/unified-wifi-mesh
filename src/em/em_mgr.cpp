@@ -480,7 +480,7 @@ void em_mgr_t::nodes_listener()
                             }
                         }
 #else
-                        unsigned char buff[MAX_EM_BUFF_SZ * EM_MAX_BANDS];
+                        unsigned char buff[MAX_EM_BUFF_SZ * EM_MAX_BANDS] = {};
                         ssize_t len = read(fd, buff, sizeof(buff));
                         if (len > 0)
                             proto_process(buff, static_cast<unsigned int>(len), em);
