@@ -1891,7 +1891,6 @@ int em_channel_t::handle_channel_pref_tlv_ctrl(unsigned char *buff, unsigned int
     return 0;
 }
 
-
 int em_channel_t::handle_channel_pref_rprt(unsigned char *buff, unsigned int len)
 {
     em_tlv_t    *tlv;
@@ -1918,23 +1917,43 @@ int em_channel_t::handle_channel_pref_rprt(unsigned char *buff, unsigned int len
         }
     }
 
-    tlv = reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
-    tlv_len = static_cast<int> (len - (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)));
+    unsigned int header_len = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t);
 
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    if (len < header_len + sizeof(em_tlv_t)) {
+        em_printfout("%s:%d Invalid Channel Preference Report (len=%u)", __func__, __LINE__, len);
+        return -1;
+    }
+
+    tlv = reinterpret_cast<em_tlv_t *> (buff + header_len);
+    tlv_len = static_cast<int> (len - header_len);
+
+    while (tlv_len >= static_cast<int>(sizeof(em_tlv_t)) && tlv->type != em_tlv_type_eom) {
+        unsigned int cur_tlv_len = ntohs(tlv->len);
+
+        if (tlv_len < static_cast<int>(sizeof(em_tlv_t) + cur_tlv_len)) {
+            em_printfout("%s:%d Truncated TLV in Channel Preference Report", __func__, __LINE__);
+            return -1;
+        }
+
         if (tlv->type == em_tlv_type_channel_pref) {
-            handle_channel_pref_tlv_ctrl(tlv->value, htons(tlv->len));
+            handle_channel_pref_tlv_ctrl(tlv->value, cur_tlv_len);
         }
         if (tlv->type == em_tlv_eht_operations) {
-            handle_eht_operations_tlv(tlv->value, htons(tlv->len));
+            handle_eht_operations_tlv(tlv->value, static_cast<unsigned short>(cur_tlv_len));
             break;
         }
 
-        tlv_len -= static_cast<int> (sizeof(em_tlv_t) + htons(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+        tlv_len -= static_cast<int> (sizeof(em_tlv_t) + cur_tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + cur_tlv_len);
     }
-	set_state(em_state_ctrl_channel_queried);
-	return 0;
+
+    if (tlv_len < static_cast<int>(sizeof(em_tlv_t)) || tlv->type != em_tlv_type_eom || ntohs(tlv->len) != 0) {
+        em_printfout("%s:%d Invalid or incomplete EOM TLV in Channel Preference Report", __func__, __LINE__);
+        return -1;
+    }
+
+    set_state(em_state_ctrl_channel_queried);
+    return 0;
 }
 
 int em_channel_t::handle_channel_pref_tlv(unsigned char *buff, op_class_channel_sel *op_class)
@@ -2078,14 +2097,33 @@ int em_channel_t::handle_channel_sel_rsp(unsigned char *buff, unsigned int len)
 
     em_tlv_t    *tlv;
     int tlv_len;
+    unsigned int header_len = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t);
+
+    if (len < header_len + sizeof(em_tlv_t)) {
+        em_printfout("%s:%d Invalid Channel Selection Response (len=%u)", __func__, __LINE__, len);
+        return -1;
+    }
+
     em_cmdu_t *cmdu = reinterpret_cast<em_cmdu_t *> (buff + sizeof(em_raw_hdr_t));
     unsigned short response_msg_id = ntohs(cmdu->id);
 
-    tlv = reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
-    tlv_len = static_cast<int> (len - (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)));
+    tlv = reinterpret_cast<em_tlv_t *> (buff + header_len);
+    tlv_len = static_cast<int> (len - header_len);
 
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    while (tlv_len >= static_cast<int>(sizeof(em_tlv_t)) && tlv->type != em_tlv_type_eom) {
+        unsigned int cur_tlv_len = ntohs(tlv->len);
+
+        if (tlv_len < static_cast<int>(sizeof(em_tlv_t) + cur_tlv_len)) {
+            em_printfout("%s:%d Truncated TLV in Channel Selection Response", __func__, __LINE__);
+            return -1;
+        }
+
         if (tlv->type == em_tlv_type_channel_sel_resp) {
+            if (cur_tlv_len < sizeof(em_channel_sel_rsp_t)) {
+                em_printfout("%s:%d Invalid Channel Selection Response TLV", __func__, __LINE__);
+                return -1;
+            }
+
             em_channel_sel_rsp_t *rsp = reinterpret_cast<em_channel_sel_rsp_t *> (tlv->value);
             mac_address_t ruid;
             mac_addr_str_t mac_str;
@@ -2107,8 +2145,13 @@ int em_channel_t::handle_channel_sel_rsp(unsigned char *buff, unsigned int len)
             }
         }
 
-        tlv_len -= static_cast<int> (sizeof(em_tlv_t) + htons(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+        tlv_len -= static_cast<int> (sizeof(em_tlv_t) + cur_tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + cur_tlv_len);
+    }
+
+    if (tlv_len < static_cast<int>(sizeof(em_tlv_t)) || tlv->type != em_tlv_type_eom || ntohs(tlv->len) != 0) {
+        em_printfout("%s:%d Invalid or incomplete EOM TLV in Channel Selection Response", __func__, __LINE__);
+        return -1;
     }
 
     return 0;
