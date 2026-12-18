@@ -1082,6 +1082,97 @@ void em_ctrl_t::handle_beacon_metrics_query(em_bus_event_t *evt)
     }
 }
 
+void em_ctrl_t::handle_backhaul_steer(em_bus_event_t *evt)
+{
+    em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
+    int num;
+
+    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
+    } else if ((num = m_data_model.analyze_backhaul_steer(evt, pcmd)) <= 0) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_no_change);
+    } else if (m_orch->submit_commands(pcmd, static_cast<unsigned int>(num)) > 0) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_success);
+    } else {
+        m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
+    }
+}
+
+/* Publishes the outcome of a Backhaul Steering Request northbound as the
+ * TR-181 BackhaulChange event, carrying the Backhaul Steering Response TLV
+ * contents and, on failure, the Error Code TLV reason. The rows of the Device
+ * table are not registered on the bus and an event cannot be subscribed on
+ * the table itself, so the event is on the Network object and carries the
+ * DeviceID of the steered device. */
+void em_ctrl_t::handle_bh_steer_result(em_bus_event_t *evt)
+{
+    em_bh_steer_result_t *result = reinterpret_cast<em_bh_steer_result_t *>(evt->u.raw_buff);
+    mac_addr_str_t dev_str, sta_str, bssid_str;
+    const char *reason = NULL;
+
+    if (evt->data_len < sizeof(em_bh_steer_result_t)) {
+        em_printfout("BH steer result event too short");
+        return;
+    }
+
+    // The result ends the command that waits for it.
+    em_t *em = static_cast<em_t *>(hash_map_get_first(m_em_map));
+    while (em != nullptr) {
+        if (em->end_bh_steer_wait(result->sta_mac, result->target_bssid) == true) {
+            break;
+        }
+        em = static_cast<em_t *>(hash_map_get_next(m_em_map, em));
+    }
+
+    dm_easy_mesh_t::macbytes_to_string(result->al_mac, dev_str);
+    dm_easy_mesh_t::macbytes_to_string(result->sta_mac, sta_str);
+    dm_easy_mesh_t::macbytes_to_string(result->target_bssid, bssid_str);
+
+    if (result->has_error_code) {
+        switch (result->error_reason) {
+            case em_error_code_sta_associated_with_bss:
+                reason = "Associated";
+                break;
+            case em_error_code_sta_not_associated_with_bss:
+                reason = "Not_Associated";
+                break;
+            case em_error_code_client_cap_report_failure:
+                reason = "Capability_Report_Failure";
+                break;
+            case em_error_code_bh_steer_rejected_channel:
+                reason = "Reject_Channel";
+                break;
+            case em_error_code_bh_steer_signal_weak_or_not_found:
+                reason = "Reject_Weak";
+                break;
+            case em_error_code_bh_steer_rejected_by_target_bss:
+                reason = "Reject_Association";
+                break;
+            default:
+                break;
+        }
+    }
+
+    if (get_bus_descriptor() == NULL) {
+        em_printfout("Bus descriptor is null");
+        return;
+    }
+
+    bus_data_prop_t *args = NULL;
+    tr_181_t::tr181_append_string_prop(&args, "DeviceID", dev_str);
+    tr_181_t::tr181_append_string_prop(&args, "MACAddress", sta_str);
+    tr_181_t::tr181_append_string_prop(&args, "TargetBSSID", bssid_str);
+    tr_181_t::tr181_append_string_prop(&args, "ResultCode", (result->result_code == 0) ? "Success" : "Failure");
+    if (reason != NULL) {
+        tr_181_t::tr181_append_string_prop(&args, "ReasonCode", reason);
+    }
+
+    bool published = publish_event(DEVICE_WIFI_DATAELEMENTS_BACKHAUL_CHANGE, args);
+    em_printfout("BackhaulChange %s: device=%s sta=%s target=%s result=%s",
+        published ? "published" : "not published",
+        dev_str, sta_str, bssid_str, (result->result_code == 0) ? "Success" : "Failure");
+}
+
 void em_ctrl_t::handle_dirty_dm()
 {
 	m_data_model.handle_dirty_dm();
@@ -1286,6 +1377,14 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
         case em_bus_event_type_client_assoc_ctrl_req:
            handle_client_assoc(evt);
            break;
+
+        case em_bus_event_type_backhaul_steer:
+            handle_backhaul_steer(evt);
+            break;
+
+        case em_bus_event_type_bh_steer_result:
+            handle_bh_steer_result(evt);
+            break;
 
         default:
             break;
@@ -1587,6 +1686,29 @@ int em_ctrl_t::orch_init()
     return 0;
 }
 
+em_t *em_ctrl_t::get_first_radio_em(const unsigned char *agent_al_mac)
+{
+    dm_easy_mesh_t *dm;
+    em_t *em = NULL;
+    mac_addr_str_t mac_str;
+
+    if ((dm = get_data_model(GLOBAL_NET_ID, agent_al_mac)) == NULL) {
+        em_printfout("Cannot find data model for agent AL MAC %s", util::mac_to_string(agent_al_mac).c_str());
+        return NULL;
+    }
+    for (unsigned int i = 0; i < dm->get_num_radios(); i++) {
+        dm_easy_mesh_t::macbytes_to_string(dm->get_radio_info(i)->id.ruid, mac_str);
+        em = static_cast<em_t *>(hash_map_get(m_em_map, mac_str));
+        if (em != NULL) {
+            break;
+        }
+    }
+    if (em == NULL) {
+        em_printfout("No EM found for agent AL MAC %s", util::mac_to_string(agent_al_mac).c_str());
+    }
+    return em;
+}
+
 em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_t *al_em)
 {
     em_raw_hdr_t *hdr;
@@ -1794,22 +1916,7 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
         case em_msg_type_topo_resp:
         case em_msg_type_ap_cap_rprt:
         case em_msg_type_channel_pref_rprt:
-            if ((dm = get_data_model(GLOBAL_NET_ID, const_cast<const unsigned char *>(hdr->src))) == NULL) {
-                em_printfout("Cannot find data model for agent AL MAC %s", util::mac_to_string(hdr->src).c_str());
-                em = NULL;
-                break;
-            }
-            em = NULL;
-            for (i = 0; i < dm->get_num_radios(); i++) {
-                dm_easy_mesh_t::macbytes_to_string(dm->get_radio_info(i)->id.ruid, mac_str1);
-                em = static_cast<em_t *>(hash_map_get(m_em_map, mac_str1));
-                if (em != NULL) {
-                    break;
-                }
-            }
-            if (em == NULL) {
-                em_printfout("No EM found for agent AL MAC %s", util::mac_to_string(hdr->src).c_str());
-            }
+            em = get_first_radio_em(hdr->src);
             break;
 
         case em_msg_type_topo_notif:
@@ -1818,6 +1925,16 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
         case em_msg_type_failed_conn:
             if (em_msg_t(data + (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)),
                     len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t))).get_bss_id(&bssid) == false) {
+                if (htons(cmdu->type) == em_msg_type_topo_notif) {
+                    char *errors[EM_MAX_TLV_MEMBERS] = {0};
+                    if (em_msg_t(em_msg_type_topo_notif, em_profile_type_3, data, len).validate(errors) == 0) {
+                        em_printfout("Invalid topology notification, dropping message");
+                        return NULL;
+                    }
+                    // No Client Association Event TLV: a topology change notification, handled like a Topology Response
+                    em = get_first_radio_em(hdr->src);
+                    break;
+                }
                 em_printfout("Could not find bss id in msg:0x%04x", htons(cmdu->type));
                 return NULL;
             }
@@ -1960,6 +2077,21 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
             }
             break;
 
+        case em_msg_type_bh_steering_req:
+            break; // outgoing from ctrl, not received
+
+        case em_msg_type_bh_steering_rsp:
+            em = static_cast<em_t *>(hash_map_get_first(m_em_map));
+            while (em != NULL) {
+                if (em->is_al_interface_em() == false &&
+                    memcmp(em->get_data_model()->get_agent_al_interface_mac(),
+                           hdr->src, sizeof(mac_address_t)) == 0) {
+                    break;
+                }
+                em = static_cast<em_t *>(hash_map_get_next(m_em_map, em));
+            }
+            break;
+
         default:
             printf("%s:%d: Frame: 0x%04x not handled in controller\n", __func__, __LINE__, htons(cmdu->type));
             em = NULL;
@@ -2012,6 +2144,9 @@ void em_ctrl_t::start_complete()
             { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
             { bus_data_type_string, false, 0, 0, 0, NULL } },
         { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_DISASSOCIATION), bus_element_type_event,
+            { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
+            { bus_data_type_property, false, 0, 0, 0, NULL } },
+        { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_BACKHAUL_CHANGE), bus_element_type_event,
             { NULL, NULL , NULL, NULL, NULL, NULL }, slow_speed, ZERO_TABLE,
             { bus_data_type_property, false, 0, 0, 0, NULL } },
         { const_cast<char*>(DEVICE_WIFI_DATAELEMENTS_NETWORK_SETSSID_CMD), bus_element_type_method,
