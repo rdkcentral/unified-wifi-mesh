@@ -14481,11 +14481,11 @@ TEST(dm_easy_mesh_t, get_num_op_class_positive_non_zero) {
 }
 
 /**
- * @brief Validate that get_num_op_class() returns the maximum unsigned int value
+ * @brief Validate that get_num_op_class() clamps an oversized count to EM_MAX_OPCLASS
  *
  * This test verifies that when the m_num_opclass member of a dm_easy_mesh_t object is set to UINT_MAX,
- * invoking get_num_op_class() returns UINT_MAX. This confirms that the API correctly handles the edge
- * scenario where the operation class value is at its maximum.
+ * invoking get_num_op_class() returns EM_MAX_OPCLASS. This confirms that the getter bounds the count
+   to the size of the m_op_class[] array.
  *
  * **Test Group ID:** Basic: 01@n
  * **Test Case ID:** 353@n
@@ -14498,7 +14498,7 @@ TEST(dm_easy_mesh_t, get_num_op_class_positive_non_zero) {
  * **Test Procedure:**@n
  * | Variation / Step | Description | Test Data | Expected Result | Notes |
  * | :----: | --------- | ---------- |-------------- | ----- |
- * | 01 | Instantiate dm_easy_mesh_t, set m_num_opclass to UINT_MAX, and invoke get_num_op_class() | m_num_opclass = UINT_MAX, invoke get_num_op_class(), result variable | get_num_op_class() returns UINT_MAX and EXPECT_EQ(UINT_MAX, result) passes | Should Pass |
+ * | 01 | Instantiate dm_easy_mesh_t, set m_num_opclass to UINT_MAX, and invoke get_num_op_class() | m_num_opclass = UINT_MAX, invoke get_num_op_class(), result variable | get_num_op_class() returns EM_MAX_OPCLASS and EXPECT_EQ(EM_MAX_OPCLASS, result) passes | Should Pass |
  */
 TEST(dm_easy_mesh_t, get_num_op_class_max_value) {
     std::cout << "Entering get_num_op_class_max_value test" << std::endl;
@@ -14507,7 +14507,7 @@ TEST(dm_easy_mesh_t, get_num_op_class_max_value) {
     std::cout << "Invoking get_num_op_class() on object with m_num_opclass = " << obj.m_num_opclass << std::endl;
     unsigned int result = obj.get_num_op_class();
     std::cout << "get_num_op_class() returned: " << result << std::endl;
-    EXPECT_EQ(UINT_MAX, result);
+    EXPECT_EQ(static_cast<unsigned int>(EM_MAX_OPCLASS), result);
     std::cout << "Exiting get_num_op_class_max_value test" << std::endl;
 }
 
@@ -14576,7 +14576,7 @@ TEST(dm_easy_mesh_t, get_num_op_class_configured)
 /**
  * @brief Tests the retrieval of the maximum operational class value for dm_easy_mesh_t.
  *
- * Tests whether the dm_easy_mesh_t::get_num_op_class function correctly retrieves the maximum value from the dm_easy_mesh_t instance when its m_num_opclass is set to the maximum unsigned integer value.
+ *Tests whether the dm_easy_mesh_t::get_num_op_class function returns EM_MAX_OPCLASS when the dm_easy_mesh_t instance has its m_num_opclass set to the maximum unsigned integer value.
  *
  * **Test Group ID:** Basic: 01@n
  * **Test Case ID:** 356@n
@@ -14589,7 +14589,7 @@ TEST(dm_easy_mesh_t, get_num_op_class_configured)
  * **Test Procedure:**
  * | Variation / Step | Description                                                                              | Test Data                                                                                       | Expected Result                                                                          | Notes      |
  * | :--------------: | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- | ---------- |
- * | 01               | Initialize a dm_easy_mesh_t instance, set m_num_opclass to maximum unsigned int value, and call get_num_op_class | mesh pointer: m_num_opclass = std::numeric_limits<unsigned int>::max()                           | Returned value equals std::numeric_limits<unsigned int>::max() and EXPECT_EQ assertion passes | Should Pass |
+ * | 01               | Initialize a dm_easy_mesh_t instance, set m_num_opclass to maximum unsigned int value, and call get_num_op_class | mesh pointer: m_num_opclass = std::numeric_limits<unsigned int>::max()                           |  Returned value equals EM_MAX_OPCLASS and EXPECT_EQ assertion passes | Should Pass |
  */
 TEST(dm_easy_mesh_t, get_num_op_class_boundary_max)
 {
@@ -14600,7 +14600,7 @@ TEST(dm_easy_mesh_t, get_num_op_class_boundary_max)
     std::cout << "Invoking get_num_op_class(&mesh)" << std::endl;
     unsigned int result = dm_easy_mesh_t::get_num_op_class(&mesh);
     std::cout << "Retrieved num_op_class = " << result << std::endl;
-    EXPECT_EQ(result, std::numeric_limits<unsigned int>::max());
+    EXPECT_EQ(result, static_cast<unsigned int>(EM_MAX_OPCLASS));
     std::cout << "Exiting " << testName << " test" << std::endl;
 }
 
@@ -16104,6 +16104,33 @@ TEST(dm_easy_mesh_t, get_radio_cap_invalid_mac)
     std::cout << "Exiting " << testName << " test" << std::endl;
 }
 
+/* m_num_radios above EM_MAX_BANDS: a MAC that is not present must return NULL without reading past m_radio_cap[] */
+TEST(dm_easy_mesh_t, get_radio_cap_count_above_max_not_found)
+{
+    dm_easy_mesh_t mesh;
+    mesh.m_num_radios = EM_MAX_BANDS + 1;
+    for (int i = 0; i < EM_MAX_BANDS; i++) {
+        mac_address_t mac = {0x00, 0x11, 0x22, 0x33, 0x44, static_cast<unsigned char>(i)};
+        memcpy(mesh.m_radio_cap[i].m_radio_cap_info.ruid.mac, mac, sizeof(mac_address_t));
+    }
+    mac_address_t searchMac = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    EXPECT_TRUE(mesh.get_radio_cap(searchMac) == nullptr);
+}
+
+/* m_num_radios above EM_MAX_BANDS: a MAC in the last valid slot must still be found */
+TEST(dm_easy_mesh_t, get_radio_cap_count_above_max_last_slot_found)
+{
+    dm_easy_mesh_t mesh;
+    mesh.m_num_radios = EM_MAX_BANDS + 1;
+    for (int i = 0; i < EM_MAX_BANDS - 1; i++) {
+        mac_address_t mac = {0x00, 0x11, 0x22, 0x33, 0x44, static_cast<unsigned char>(i)};
+        memcpy(mesh.m_radio_cap[i].m_radio_cap_info.ruid.mac, mac, sizeof(mac_address_t));
+    }
+    mac_address_t lastMac = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    memcpy(mesh.m_radio_cap[EM_MAX_BANDS - 1].m_radio_cap_info.ruid.mac, lastMac, sizeof(mac_address_t));
+    EXPECT_TRUE(mesh.get_radio_cap(lastMac) == &mesh.m_radio_cap[EM_MAX_BANDS - 1]);
+}
+
 /**
  * @brief Validates that get_radio_data returns the correct radio data for a valid interface.
  *
@@ -16121,26 +16148,25 @@ TEST(dm_easy_mesh_t, get_radio_cap_invalid_mac)
  * **Test Procedure:**@n
  * | Variation / Step | Description | Test Data | Expected Result | Notes |@n
  * | :----: | --------- | ---------- |-------------- | ----- |@n
- * | 01 | Initialize mesh with two radios and invoke get_radio_data using "wlan1". | mesh.m_wifi_data->u.decoded.num_radios = 2, mesh.m_wifi_data->u.decoded.radios[0].name = wlan0, mesh.m_wifi_data->u.decoded.radios[1].name = wlan1, iface.name = wlan1 | Returns a non-null radio pointer with radio->name equal to "wlan1". | Should Pass |
+ * | 01 | Allocate wifi data with two radios and invoke get_radio_data using "wlan1". | mesh.alloc_wifi_data(), wifi_data->u.decoded.num_radios = 2, wifi_data->u.decoded.radios[0].name = wlan0, wifi_data->u.decoded.radios[1].name = wlan1, iface.name = wlan1 | Returns a non-null radio pointer with radio->name equal to "wlan1". | Should Pass |
  */
 TEST(dm_easy_mesh_t, get_radio_data_valid_interface)
 {
     const char* testName = "get_radio_data_valid_interface";
     std::cout << "Entering " << testName << " test" << std::endl;
     dm_easy_mesh_t mesh;
-    mesh.m_wifi_data = new webconfig_subdoc_data_t{};
-    mesh.m_wifi_data->u.decoded.num_radios = 2;
-    strncpy(mesh.m_wifi_data->u.decoded.radios[0].name, "wlan0", sizeof(mesh.m_wifi_data->u.decoded.radios[0].name));
-    strncpy(mesh.m_wifi_data->u.decoded.radios[1].name, "wlan1", sizeof(mesh.m_wifi_data->u.decoded.radios[1].name));
+    webconfig_subdoc_data_t *wifi_data = mesh.alloc_wifi_data();
+    ASSERT_NE(wifi_data, nullptr);
+    wifi_data->u.decoded.num_radios = 2;
+    strncpy(wifi_data->u.decoded.radios[0].name, "wlan0", sizeof(wifi_data->u.decoded.radios[0].name));
+    strncpy(wifi_data->u.decoded.radios[1].name, "wlan1", sizeof(wifi_data->u.decoded.radios[1].name));
     em_interface_t iface;
     strncpy(iface.name, "wlan1", sizeof(iface.name));
     std::cout << "Invoking get_radio_data(iface.name=" << iface.name << ")" << std::endl;
     rdk_wifi_radio_t* radio = mesh.get_radio_data(&iface);
     std::cout << "Retrieved radio name = " << (radio ? radio->name : "NULL") << std::endl;
-    EXPECT_TRUE(radio != nullptr);
+    ASSERT_TRUE(radio != nullptr);
     EXPECT_STREQ(radio->name, "wlan1");
-    delete mesh.m_wifi_data;
-    mesh.m_wifi_data = nullptr;
     std::cout << "Exiting " << testName << " test" << std::endl;
 }
 
@@ -16160,7 +16186,7 @@ TEST(dm_easy_mesh_t, get_radio_data_valid_interface)
  * **Test Procedure:**@n
  * | Variation / Step | Description                                                                 | Test Data                                                                                      | Expected Result                                   | Notes         |
  * | :---------------:| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------- | ------------- |
- * | 01               | Initialize the mesh with one radio interface having name "wlan0".          | mesh.m_wifi_data->u.decoded.num_radios = 1, radios[0].name = "wlan0"                             | Mesh is initialized with one valid radio.         | Should be successful |
+ * | 01               | Allocate wifi data with one radio interface having name "wlan0".           | mesh.alloc_wifi_data(), wifi_data->u.decoded.num_radios = 1, radios[0].name = "wlan0"            | Mesh is initialized with one valid radio.         | Should be successful |
  * | 02               | Prepare an interface with an invalid radio name "wlan5".                   | iface.name = "wlan5"                                                                             | Interface is set up with name "wlan5".              | Should be successful |
  * | 03               | Invoke get_radio_data API with the invalid interface and verify the result.  | input: iface.name = "wlan5", output: radio pointer expected to be nullptr                        | API returns nullptr indicating no matching radio. | Should Pass   |
  */
@@ -16169,26 +16195,25 @@ TEST(dm_easy_mesh_t, get_radio_data_invalid_interface)
     const char* testName = "get_radio_data_invalid_interface";
     std::cout << "Entering " << testName << " test" << std::endl;
     dm_easy_mesh_t mesh;
-    mesh.m_wifi_data = new webconfig_subdoc_data_t{};
-    mesh.m_wifi_data->u.decoded.num_radios = 1;
-    strncpy(mesh.m_wifi_data->u.decoded.radios[0].name, "wlan0", sizeof(mesh.m_wifi_data->u.decoded.radios[0].name));
+    webconfig_subdoc_data_t *wifi_data = mesh.alloc_wifi_data();
+    ASSERT_NE(wifi_data, nullptr);
+    wifi_data->u.decoded.num_radios = 1;
+    strncpy(wifi_data->u.decoded.radios[0].name, "wlan0", sizeof(wifi_data->u.decoded.radios[0].name));
     em_interface_t iface;
     strncpy(iface.name, "wlan5", sizeof(iface.name));
     std::cout << "Invoking get_radio_data(iface.name=" << iface.name << ")" << std::endl;
     rdk_wifi_radio_t* radio = mesh.get_radio_data(&iface);
     std::cout << "Retrieved radio = " << (radio ? radio->name : "NULL") << std::endl;
     EXPECT_TRUE(radio == nullptr);
-    delete mesh.m_wifi_data;
-    mesh.m_wifi_data = nullptr;
     std::cout << "Exiting " << testName << " test" << std::endl;
 }
 
 /**
- * @brief Validate that get_radio_data returns nullptr when m_wifi_data is null
+ * @brief Validate that get_radio_data returns nullptr when the wifi data is not allocated
  *
- * This test verifies that when the wifi_data member of the dm_easy_mesh_t instance is set to nullptr,
- * invoking get_radio_data with a valid interface returns a nullptr. This ensures that the method properly
- * handles a null wifi_data scenario.
+ * This test verifies that after init(), the wifi data of the dm_easy_mesh_t instance is still not allocated
+ * (init() no longer allocates it), and invoking get_radio_data with a valid interface returns a nullptr.
+ * This ensures that the method properly handles an unallocated wifi data scenario.
  *
  * **Test Group ID:** Basic: 01@n
  * **Test Case ID:** 401@n
@@ -16201,16 +16226,18 @@ TEST(dm_easy_mesh_t, get_radio_data_invalid_interface)
  * **Test Procedure:**
  * | Variation / Step | Description | Test Data | Expected Result | Notes |
  * | :----: | --------- | ---------- |-------------- | ----- |
- * | 01 | Instantiate dm_easy_mesh_t and set m_wifi_data to nullptr | mesh.m_wifi_data = nullptr | Object is initialized with wifi_data as nullptr | Should be successful |
+ * | 01 | Instantiate dm_easy_mesh_t, call init() and verify the wifi data is not allocated | mesh.init(), mesh.get_wifi_data() | init() returns 0 and get_wifi_data() returns nullptr | Should be successful |
  * | 02 | Setup em_interface_t with iface.name set to "wlan0" using strncpy | iface.name = "wlan0" | Interface is correctly initialized with the name "wlan0" | Should be successful |
- * | 03 | Invoke get_radio_data with the provided interface and validate the output | Input: iface.name = "wlan0", mesh.m_wifi_data = nullptr; Output: radio pointer | Return value is nullptr and EXPECT_TRUE(radio == nullptr) assertion passes | Should Pass |
+ * | 03 | Invoke get_radio_data with the provided interface and validate the output | Input: iface.name = "wlan0", wifi data not allocated; Output: radio pointer | Return value is nullptr and EXPECT_TRUE(radio == nullptr) assertion passes | Should Pass |
  */
 TEST(dm_easy_mesh_t, get_radio_data_null_wifi_data)
 {
     const char* testName = "get_radio_data_null_wifi_data";
     std::cout << "Entering " << testName << " test" << std::endl;
     dm_easy_mesh_t mesh;
-    mesh.m_wifi_data = nullptr;
+    // init() used to allocate the webconfig data; it must stay unallocated until alloc_wifi_data()
+    ASSERT_EQ(mesh.init(), 0);
+    ASSERT_EQ(mesh.get_wifi_data(), nullptr);
     em_interface_t iface;
     strncpy(iface.name, "wlan0", sizeof(iface.name));
     std::cout << "Invoking get_radio_data(iface.name=" << iface.name << ")" << std::endl;
