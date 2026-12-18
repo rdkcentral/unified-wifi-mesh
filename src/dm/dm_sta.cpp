@@ -637,10 +637,19 @@ void dm_sta_t::decode_beacon_report(dm_sta_t *sta)
     unsigned char *ie;
     int current_pkt_len = 0;
 
+    if (sta == NULL) {
+        return;
+    }
+
     em_sta_info_t *sta_info = &sta->m_sta_info;
-    ie = static_cast<unsigned char *>(sta->m_sta_info.beacon_report_elem);
+    ie = static_cast<unsigned char *>(sta_info->beacon_report_elem);
 
     memset(sta_info->beacon_reports, 0, sizeof(sta_info->beacon_reports));
+
+    // Never parse beyond the fixed beacon_report_elem buffer.
+    if (sta_info->beacon_report_len > sizeof(sta_info->beacon_report_elem)) {
+        sta_info->beacon_report_len = sizeof(sta_info->beacon_report_elem);
+    }
 
     // Clamp to array size to avoid out-of-bounds writes from a malformed/oversized count.
     num_reports = sta_info->num_beacon_meas_report;
@@ -648,12 +657,34 @@ void dm_sta_t::decode_beacon_report(dm_sta_t *sta)
         num_reports = EM_MAX_BEACON_REPORTS_PER_SCAN;
     }
 
+    size_t report_offset = 0;
+
     for (i = 0; i < num_reports; i++) {
-        if ((ie + 25) > (sta_info->beacon_report_elem + sta_info->beacon_report_len)) {
+        if (report_offset > sta_info->beacon_report_len) {
             break;
         }
 
+        size_t remaining = sta_info->beacon_report_len - report_offset;
+
+        // Header + at least 25 payload bytes required for ie[24].
+        if (remaining < 27) {
+            break;
+        }
+
+        ie = sta_info->beacon_report_elem + report_offset;
         current_pkt_len = ie[1];
+
+        // Length byte must cover offsets 0 through 24 in the payload.
+        if (current_pkt_len < 25) {
+            break;
+        }
+
+        size_t element_len = 2 + static_cast<size_t>(current_pkt_len);
+
+        if (element_len > remaining) {
+            break;
+        }
+
         ie += 2;
 
         sta_info->beacon_reports[i].opClass       = ie[3];
@@ -663,8 +694,11 @@ void dm_sta_t::decode_beacon_report(dm_sta_t *sta)
         memcpy(sta_info->beacon_reports[i].bssid, &ie[18], sizeof(bssid_t));
         sta_info->beacon_reports[i].antenna       = ie[24];
 
-       ie += current_pkt_len;
-   }
+        report_offset += element_len;
+    }
+
+    // Ensure callers encode only the reports actually decoded.
+    sta_info->num_beacon_meas_report = i;
 }
 
 bool dm_sta_t::supports_beacon_measurement() const
