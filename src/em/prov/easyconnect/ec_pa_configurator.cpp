@@ -113,9 +113,10 @@ bool ec_pa_configurator_t::handle_auth_response(ec_frame_t *frame, size_t len, u
 
 bool ec_pa_configurator_t::handle_cfg_request(uint8_t *buff, unsigned int len, uint8_t sa[ETH_ALEN])
 {
-    em_printfout("Rx'd a DPP Configuration Request from " MACSTRFMT "", MAC2STR(sa));
     ec_gas_initial_request_frame_t *req_frame = reinterpret_cast<ec_gas_initial_request_frame_t *>(buff);
     m_gas_session_dialog_tokens[util::mac_to_string(sa)] = req_frame->base.dialog_token;
+    em_printfout("DPP Config Request RX from Enrollee " MACSTRFMT " dialog=%u gas_len=%u -> forward to Controller",
+                 MAC2STR(sa), req_frame->base.dialog_token, len);
 
     // EasyMesh R6 5.3.4
     // If a Proxy Agent receives a DPP Configuration Request frame in a GAS frame from an Enrollee Multi-AP Agent, it shall
@@ -127,7 +128,9 @@ bool ec_pa_configurator_t::handle_cfg_request(uint8_t *buff, unsigned int len, u
     ASSERT_NOT_NULL(encap_dpp_tlv, false, "%s:%d: Could not create Encap DPP TLV!\n", __func__, __LINE__);
     bool sent = m_send_prox_encap_dpp_msg(encap_dpp_tlv, encap_dpp_tlv_len, nullptr, 0, m_ctrl_al_mac_addr.data());
     if (!sent) {
-        em_printfout("Failed to send Proxied Encap DPP message!");
+        em_printfout("DPP Config Request forward to Controller failed for Enrollee " MACSTRFMT, MAC2STR(sa));
+    } else {
+        em_printfout("DPP Config Request forwarded to Controller, encap_tlv_len=%u", encap_dpp_tlv_len);
     }
     free(encap_dpp_tlv);
     return sent;
@@ -135,7 +138,8 @@ bool ec_pa_configurator_t::handle_cfg_request(uint8_t *buff, unsigned int len, u
 
 bool ec_pa_configurator_t::handle_cfg_result(ec_frame_t *frame, size_t len, uint8_t sa[ETH_ALEN])
 {
-    em_printfout("Received a Configuration Result frame from '" MACSTRFMT "'", MAC2STR(sa));
+    em_printfout("DPP Config Result RX from Enrollee " MACSTRFMT " frame_len=%zu -> forward to Controller",
+                 MAC2STR(sa), len);
     // EasyMesh 5.3.4
     // If a Proxy Agent receives a DPP Configuration Result frame from an Enrollee Multi-AP Agent, it shall encapsulate the
     // frame into a 1905 Encap DPP TLV, set the Enrollee MAC Address Present field to one, set the Destination STA MAC
@@ -166,9 +170,10 @@ bool ec_pa_configurator_t::handle_connection_status_result(ec_frame_t *frame, si
     ASSERT_NOT_NULL(encap_dpp_tlv, false, "%s:%d: Failed to create Encap DPP TLV\n", __func__, __LINE__);
     bool sent = m_send_prox_encap_dpp_msg(encap_dpp_tlv, encap_dpp_tlv_len, nullptr, 0, m_ctrl_al_mac_addr.data());
     if (!sent) {
-        em_printfout("Failed to send Encap DPP TLV");
+        em_printfout("DPP Config Result forward to Controller failed for Enrollee " MACSTRFMT, MAC2STR(sa));
+    } else {
+        em_printfout("DPP Config Result forwarded to Controller, encap_tlv_len=%u", encap_dpp_tlv_len);
     }
-    em_printfout("Sent Encap DPP TLV");
     free(encap_dpp_tlv);
     return sent;
 }
@@ -198,6 +203,12 @@ bool ec_pa_configurator_t::process_proxy_encap_dpp_msg(em_encap_dpp_t *encap_tlv
     std::string dest_mac_str = util::mac_to_string(dest_mac);
 
     bool needs_fragmentation = (encap_frame_len > WIFI_MTU_SIZE);
+    if (encap_tlv->dpp_frame_indicator && ec_frame_type == ec_frame_type_t::ec_frame_type_easymesh) {
+        em_printfout("DPP Config Response RX from Controller: Enrollee " MACSTRFMT
+                     " gas_len=%u needs_gas_frag=%d (WIFI_MTU=%lu)",
+                     MAC2STR(dest_mac), encap_frame_len, needs_fragmentation ? 1 : 0,
+                     static_cast<unsigned long>(WIFI_MTU_SIZE));
+    }
     if (needs_fragmentation) {
         auto it = m_gas_session_dialog_tokens.find(dest_mac_str);
         if (it == m_gas_session_dialog_tokens.end()) {
@@ -208,7 +219,8 @@ bool ec_pa_configurator_t::process_proxy_encap_dpp_msg(em_encap_dpp_t *encap_tlv
         // If peer is not ready to receive GAS Comeback Frames, we must first send a "dummy" GAS Initial Response frame inidicating to the 
         // peer that GAS Comeback Response frames will be coming.
         // Fragment the frame and store the fragments and wait for a GAS Comeback Request prior to sending.
-        em_printfout("Sending fragmentation prepare GAS Initial Response frame to '" MACSTRFMT "'", MAC2STR(dest_mac));
+        em_printfout("DPP Config Response TX (GAS Comeback prepare) to Enrollee " MACSTRFMT " dialog=%u",
+                     MAC2STR(dest_mac), dialog_token);
 
         // Since we are fragmenting into comeback response frames, we need to remove the initial response header
         uint8_t* payload = encap_frame + sizeof(ec_gas_initial_response_frame_t);
