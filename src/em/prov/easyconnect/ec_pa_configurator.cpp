@@ -32,9 +32,24 @@ ec_pa_configurator_t::ec_pa_configurator_t(const std::string& al_mac_addr, const
     }
 }
 
+unsigned int ec_pa_configurator_t::enrollee_tx_freq(const uint8_t *mac) const
+{
+    if (mac == nullptr) {
+        return 0;
+    }
+    auto it = m_enrollee_freq.find(util::mac_to_string(mac));
+    if (it == m_enrollee_freq.end()) {
+        return 0;
+    }
+    return it->second;
+}
+
 bool ec_pa_configurator_t::handle_presence_announcement(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN])
 {
     em_printfout("Recieved a DPP Presence Announcement Frame from '" MACSTRFMT "'", MAC2STR(src_mac));
+    if (src_mac != nullptr && recv_freq != 0) {
+        m_enrollee_freq[util::mac_to_string(src_mac)] = recv_freq;
+    }
     size_t attrs_len = len - EC_FRAME_BASE_SIZE;
 
     auto B_r_hash_attr = ec_util::get_attrib(frame->attributes, static_cast<uint16_t> (attrs_len), ec_attrib_id_resp_bootstrap_key_hash);
@@ -230,7 +245,7 @@ bool ec_pa_configurator_t::process_proxy_encap_dpp_msg(em_encap_dpp_t *encap_tlv
             em_printfout("Cannot forward DPP Configuration Result to Enrollee, MAC addr not present!");
             return false;
         }
-        bool sent = m_send_action_frame(dest_mac, encap_frame, encap_frame_len, 0, 0);
+        bool sent = m_send_action_frame(dest_mac, encap_frame, encap_frame_len, enrollee_tx_freq(dest_mac), 0);
         if (!sent) {
             em_printfout("Failed to forward DPP Configuration Result to Enrollee '" MACSTRFMT "'", MAC2STR(dest_mac));
         }
@@ -261,7 +276,7 @@ bool ec_pa_configurator_t::process_proxy_encap_dpp_msg(em_encap_dpp_t *encap_tlv
         // bit is set to one, then the Proxy Agent shall send the frame as a unicast Public Action frame to the Enrollee MAC
         // address
         if (!encap_tlv->dpp_frame_indicator && encap_tlv->enrollee_mac_addr_present) {
-            bool sent = m_send_action_frame(dest_mac, encap_frame, encap_frame_len, 0, 0);
+            bool sent = m_send_action_frame(dest_mac, encap_frame, encap_frame_len, enrollee_tx_freq(dest_mac), 0);
             if (!sent) {
                 em_printfout("Failed to send non-DPP unicast action frame to '" MACSTRFMT "'", MAC2STR(dest_mac));
             }
@@ -281,7 +296,7 @@ bool ec_pa_configurator_t::process_proxy_encap_dpp_msg(em_encap_dpp_t *encap_tlv
         // 3. If the DPP Frame Indicator bit field in the 1905 Encap DPP TLV is set to one and the Enrollee MAC Address Present
         // bit is set to one, then the Proxy Agent shall send the frame as a unicast GAS frame to the Enrollee MAC address
         else if (encap_tlv->dpp_frame_indicator && encap_tlv->enrollee_mac_addr_present) {
-            bool sent = m_send_action_frame(dest_mac, encap_frame, encap_frame_len, 0, 0);
+            bool sent = m_send_action_frame(dest_mac, encap_frame, encap_frame_len, enrollee_tx_freq(dest_mac), 0);
             if (!sent) {
                 em_printfout("Sent DPP unicast GAS frame to '" MACSTRFMT "'", MAC2STR(dest_mac));
             }
@@ -320,7 +335,19 @@ bool ec_pa_configurator_t::process_proxy_encap_dpp_msg(em_encap_dpp_t *encap_tlv
             // Store the encap frame keyed by the chirp hash in the map
             std::vector<uint8_t> encap_frame_vec(encap_frame, encap_frame + encap_frame_len);
             m_chirp_hash_frame_map[chirp_hash_str] = encap_frame_vec;
-            did_finish = true;
+
+            // If we already know the enrollee's RX frequency from a recent Presence
+            // Announcement, send the Auth Request immediately. Waiting for the next
+            // PA can miss the enrollee's listen window after the chirp RTT.
+            unsigned int freq = enrollee_tx_freq(chirp_mac);
+            if (freq != 0) {
+                em_printfout("Immediately sending cached Authentication Request to '" MACSTRFMT "' on freq %u",
+                             MAC2STR(chirp_mac), freq);
+                did_finish = m_send_action_frame(chirp_mac, encap_frame_vec.data(),
+                                                 encap_frame_vec.size(), freq, 0);
+            } else {
+                did_finish = true;
+            }
             break;
         }
         case ec_frame_type_recfg_auth_req: {
@@ -417,7 +444,7 @@ bool ec_pa_configurator_t::handle_gas_comeback_request([[maybe_unused]] uint8_t 
     ec_gas_comeback_response_frame_t *fragment = fragments.front();
     fragments.erase(fragments.begin());
 
-    bool sent = m_send_action_frame(sa, reinterpret_cast<uint8_t*>(fragment), sizeof(ec_gas_comeback_response_frame_t) + fragment->comeback_resp_len, 0, 0);
+    bool sent = m_send_action_frame(sa, reinterpret_cast<uint8_t*>(fragment), sizeof(ec_gas_comeback_response_frame_t) + fragment->comeback_resp_len, enrollee_tx_freq(sa), 0);
     
     if (!sent) {
         em_printfout("Failed to send fragment #%d to '" MACSTRFMT "'", fragment->fragment_id, MAC2STR(sa));
@@ -450,7 +477,7 @@ bool ec_pa_configurator_t::send_prepare_for_fragmented_frames_frame(uint8_t dest
     frame->resp_len = 0;
     frame->gas_comeback_delay = 1;
     em_printfout("Sending GAS Comeback Response preparation GAS Initial Response frame to '" MACSTRFMT "'", MAC2STR(dest_mac));
-    return m_send_action_frame(dest_mac, reinterpret_cast<uint8_t*>(frame), gas_initial_resp_frame_len, 0, 0);
+    return m_send_action_frame(dest_mac, reinterpret_cast<uint8_t*>(frame), gas_initial_resp_frame_len, enrollee_tx_freq(dest_mac), 0);
 }
 
 std::vector<ec_gas_comeback_response_frame_t *> ec_pa_configurator_t::fragment_large_frame(const uint8_t *payload, size_t len, uint8_t dialog_token)

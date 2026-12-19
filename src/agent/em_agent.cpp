@@ -171,11 +171,19 @@ void em_agent_t::handle_dev_init(em_bus_event_t *evt)
        return;
     }
 
-    // Iterate through all of the BSSs and subscribe to receive management action frames
+    // HE-BUS can subscribe to only one AccessPoint.*.RawFrame path.
+    // Prefer the 5 GHz backhaul AP: DPP Auth Request is sent there for 5 GHz
+    // Presence Announcements, and the enrollee replies unicast to that VAP MAC.
+    // The first backhaul AP is 2.4 GHz, which never receives that unicast reply.
+    em_bss_info_t *action_rx_bss = nullptr;
+    em_bss_info_t *fallback_bh_bss = nullptr;
     for (unsigned int bss_idx = 0; bss_idx < m_data_model.m_num_bss; bss_idx++) {
         auto bss_info = m_data_model.get_bss_info(bss_idx);
         unsigned int vap_index = bss_info->vap_index; // The actual OneWifi VAP index
 
+        if (bss_info == nullptr) {
+            continue;
+        }
 // TODO: TEMP CODE: 
 //  Since HE-BUS can only subscribe to one index path at a time, we will only be subscribing to the backhaul BSSs
 //  Once HE-BUS supports multiple index paths or is no-longer used, this can be removed...
@@ -188,17 +196,28 @@ void em_agent_t::handle_dev_init(em_bus_event_t *evt)
         }
 // END: TEMP CODE
 
-
+        if (fallback_bh_bss == nullptr) {
+            fallback_bh_bss = bss_info;
+        }
+        dm_radio_t *radio = m_data_model.get_radio(bss_info->ruid.mac);
+        if (radio != nullptr && radio->m_radio_info.band == em_freq_band_5) {
+            action_rx_bss = bss_info;
+            break;
+        }
+    }
+    if (action_rx_bss == nullptr) {
+        action_rx_bss = fallback_bh_bss;
+    }
+    if (action_rx_bss != nullptr) {
+        unsigned int vap_index = action_rx_bss->vap_index;
         std::string path = "Device.WiFi.AccessPoint." + std::to_string(vap_index + 1) + ".RawFrame.Mgmt.Action.Rx";
         if (desc->bus_event_subs_fn(&m_bus_hdl, path.c_str(), reinterpret_cast<void *>(&em_agent_t::mgmt_action_frame_cb), NULL, 0) != 0) {
             em_printfout("Subscription failed for path %s", path.c_str());
-            continue;
+        } else {
+            em_printfout("Subscribed to receive management action frames for VAP %d (backhaul)", vap_index);
         }
-        em_printfout("Subscribed to receive management action frames for VAP %d", vap_index);
-
-        // TEMP CODE:
-        break;
-        // END TEMP CODE
+    } else {
+        em_printfout("No backhaul AP VAP available for management action frame subscription");
     }
 
     if (do_start_dpp_onboarding) {
@@ -2002,7 +2021,10 @@ bool em_agent_t::send_action_frame(uint8_t dest_mac[ETH_ALEN], uint8_t *action_f
 
     act_frame_params->ap_index = vap_idx;
     memcpy(act_frame_params->dest_addr, dest_mac, ETH_ALEN);
-    act_frame_params->frequency = frequency;
+    /* Caller frequency is used only to pick the backhaul VAP. Always force
+     * freq=0 so HAL does on-channel TX on that VAP — Filogic offchannel
+     * CMD_FRAME (even with dwell) often never airs the frame. */
+    act_frame_params->frequency = 0;
 
     act_frame_params->wait_time_ms = wait_time_ms;
 
@@ -2019,7 +2041,7 @@ bool em_agent_t::send_action_frame(uint8_t dest_mac[ETH_ALEN], uint8_t *action_f
     char path[100] = {0};
     snprintf(path, sizeof(path), "Device.WiFi.AccessPoint.%d.RawFrame.Mgmt.Action.Tx", vap_idx+1);
     
-    em_printfout("Sending action frame: VAP Idx (%d), Dest (" MACSTRFMT "), Frequency (%d), Dwell Time (%d), Length (%d)", vap_idx, MAC2STR(dest_mac), frequency, wait_time_ms, action_frame_len);
+    em_printfout("Sending action frame: VAP Idx (%d), Dest (" MACSTRFMT "), Frequency (%d->%u), Dwell Time (%d), Length (%d)", vap_idx, MAC2STR(dest_mac), frequency, act_frame_params->frequency, wait_time_ms, action_frame_len);
     // Send the action frame
     bus_error_t rc;
     if ((rc = desc->bus_set_fn(&m_bus_hdl, path,  &raw_act_frame)) != 0) {

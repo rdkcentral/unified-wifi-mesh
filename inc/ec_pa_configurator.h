@@ -170,6 +170,14 @@ private:
      */
     std::map<std::string, std::vector<uint8_t>> m_chirp_hash_frame_map = {};
 
+    /*
+     * Frequency (MHz) of the Presence Announcement received from each Enrollee.
+     * Authentication Confirm and later frames must go out on that same channel.
+     */
+    std::map<std::string, unsigned int> m_enrollee_freq = {};
+
+    unsigned int enrollee_tx_freq(const uint8_t *mac) const;
+
 	/**
 	 * @brief Map of stored DPP Reconfiguration Authentication Requests
 	 * 

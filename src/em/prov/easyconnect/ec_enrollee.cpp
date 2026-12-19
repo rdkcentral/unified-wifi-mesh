@@ -583,11 +583,34 @@ bool ec_enrollee_t::handle_recfg_auth_confirm(ec_frame_t *frame, size_t len, uin
 bool ec_enrollee_t::handle_auth_request(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN], unsigned int recv_freq)
 {
     em_printfout("Recieved a DPP Authentication Request from '" MACSTRFMT "', stopping Presence Announcement\n", MAC2STR(src_mac));
-    // Halt presence announcement once DPP Authentication frame is received.
+    // Halt presence announcement while we process the request. If processing fails,
+    // restart PA — otherwise the enrollee goes silent forever (lab failure mode after
+    // a bad Auth Req / unwrap failure).
     m_received_auth_frame.store(true);
     m_selected_freq = static_cast<uint32_t>(recv_freq);
 
     if (m_send_pres_announcement_thread.joinable()) m_send_pres_announcement_thread.join();
+
+    struct pa_restart_guard_t {
+        ec_enrollee_t *self;
+        bool success = false;
+        ~pa_restart_guard_t()
+        {
+            if (success || self == nullptr) {
+                return;
+            }
+            if (!self->m_received_auth_frame.exchange(false)) {
+                return;
+            }
+            em_printfout("Auth Request processing failed — restarting Presence Announcement");
+            if (self->m_send_pres_announcement_thread.joinable()) {
+                self->m_send_pres_announcement_thread.join();
+            }
+            self->m_send_pres_announcement_thread =
+                std::thread(&ec_enrollee_t::send_presence_announcement_frames, self);
+        }
+    } pa_guard{this};
+
     size_t attrs_len = len - EC_FRAME_BASE_SIZE;
 
     auto B_r_hash_attr = ec_util::get_attrib(frame->attributes, static_cast<uint16_t> (attrs_len), ec_attrib_id_resp_bootstrap_key_hash);
@@ -662,7 +685,7 @@ Authentication Request frame without replying to it.
     // Compute the "first intermediate key" (k1)
     m_eph_ctx().k1 = static_cast<uint8_t *>(calloc(m_c_ctx.digest_len, 1));
     if (ec_crypto::compute_hkdf_key(m_c_ctx, m_eph_ctx().k1, m_c_ctx.digest_len, "first intermediate key", bn_inputs, 1, NULL, 0) == 0) {
-        em_printfout("Failed to compute k1"); 
+        em_printfout("Failed to compute k1");
         return false;
     }
 
@@ -676,7 +699,7 @@ Authentication Request frame without replying to it.
     auto [wrapped_data, wrapped_len] = ec_util::unwrap_wrapped_attrib(*wrapped_data_attr, frame, true, m_eph_ctx().k1); 
     if (wrapped_data == NULL || wrapped_len == 0) {
         em_printfout("failed to unwrap wrapped data");
-        // "Abondon the exchange"
+        // "Abandon the exchange"
         return false;
     }
 
@@ -754,9 +777,11 @@ Authentication Request frame without replying to it.
     bool did_succeed = send_phy_frame(src_mac, resp_frame, resp_len, m_selected_freq);
     if (did_succeed){
         em_printfout("Successfully sent DPP Status OK response frame to '" MACSTRFMT "'", MAC2STR(src_mac));
+        pa_guard.success = true;
     } else {
         em_printfout("Failed to send DPP Status OK response frame to '" MACSTRFMT "'", MAC2STR(src_mac));
     }
+    free(resp_frame);
 
     return did_succeed;
 }
