@@ -574,7 +574,8 @@ bool ec_crypto::init_connection_ctx(ec_connection_context_t& c_ctx, const SSL_KE
             return false;
     }
 
-    c_ctx.nonce_len = static_cast<uint16_t>(c_ctx.digest_len*4);
+    // Easy Connect Table 4: nonce length is half the hash digest length (e.g. 16 for P-256/SHA-256)
+    c_ctx.nonce_len = static_cast<uint16_t>(c_ctx.digest_len / 2);
 
     // Fetch prime
     if (EC_GROUP_get_curve(c_ctx.group, c_ctx.prime, NULL, NULL, c_ctx.bn_ctx) == 0) {

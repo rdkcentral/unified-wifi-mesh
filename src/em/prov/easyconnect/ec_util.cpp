@@ -112,7 +112,11 @@ bool ec_util::validate_frame(const ec_frame_t *frame)
 
 uint8_t *ec_util::add_wrapped_data_attr(ec_frame_t *frame, uint8_t *frame_attribs, size_t *non_wrapped_len, bool use_aad, uint8_t *key, std::function<std::pair<uint8_t *, uint16_t>()> create_wrap_attribs)
 {
-    return add_wrapped_data_attr(reinterpret_cast<uint8_t*>(frame), sizeof(ec_frame_t), frame_attribs, non_wrapped_len, use_aad, key, create_wrap_attribs);
+    // Easy Connect 6.3.1: AAD[0] is DPP header from OUI through Frame Type (6 octets), not Category/Action
+    constexpr size_t dpp_aad_hdr_off = offsetof(ec_frame_t, oui);
+    constexpr size_t dpp_aad_hdr_len = offsetof(ec_frame_t, attributes) - offsetof(ec_frame_t, oui);
+    return add_wrapped_data_attr(reinterpret_cast<uint8_t*>(frame) + dpp_aad_hdr_off, dpp_aad_hdr_len,
+                                 frame_attribs, non_wrapped_len, use_aad, key, create_wrap_attribs);
 }
 
 uint8_t *ec_util::add_cfg_wrapped_data_attr(uint8_t *frame_attribs, size_t *non_wrapped_len, bool use_aad, uint8_t *key, std::function<std::pair<uint8_t *, uint16_t>()> create_wrap_attribs)
@@ -208,7 +212,11 @@ std::pair<uint8_t *, uint16_t> ec_util::unwrap_wrapped_attrib(const ec_attribute
 
 std::pair<uint8_t*, uint16_t> ec_util::unwrap_wrapped_attrib(const ec_attribute_t& wrapped_attrib, ec_frame_t *frame, bool uses_aad, uint8_t* key)
 {
-    return unwrap_wrapped_attrib(wrapped_attrib, reinterpret_cast<uint8_t*>(frame), sizeof(ec_frame_t), frame->attributes, uses_aad, key);
+    // Easy Connect 6.3.1: AAD[0] is DPP header from OUI through Frame Type (6 octets), not Category/Action
+    constexpr size_t dpp_aad_hdr_off = offsetof(ec_frame_t, oui);
+    constexpr size_t dpp_aad_hdr_len = offsetof(ec_frame_t, attributes) - offsetof(ec_frame_t, oui);
+    return unwrap_wrapped_attrib(wrapped_attrib, reinterpret_cast<uint8_t*>(frame) + dpp_aad_hdr_off,
+                                 dpp_aad_hdr_len, frame->attributes, uses_aad, key);
 }
 
 std::pair<uint8_t*, uint16_t> ec_util::unwrap_wrapped_attrib(const ec_attribute_t& wrapped_attrib, uint8_t *frame, size_t frame_len, uint8_t *frame_attribs, bool uses_aad, uint8_t *key)
