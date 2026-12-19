@@ -4801,8 +4801,26 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
     attr = reinterpret_cast<data_elem_attr_t *> (buff); tmp_len = len;
 
     while (tmp_len > 0) {
+        if (tmp_len < sizeof(data_elem_attr_t)) {
+            em_printfout("Incomplete WSC attribute header");
+            return -1;
+        }
+        attr_len = htons(attr->len);
+        if (attr_len > tmp_len - sizeof(data_elem_attr_t)) {
+            em_printfout("Attribute length %u exceeds remaining payload %u",
+                        attr_len, tmp_len - static_cast<unsigned int>(sizeof(data_elem_attr_t)));
+            return -1;
+        }
 
         id = htons(attr->id);
+        if ((id == attr_id_msg_type && attr_len != 1) ||
+                (id == attr_id_mac_address && attr_len != sizeof(mac_address_t)) ||
+                (id == attr_id_auth_type_flags && attr_len != sizeof(uint16_t)) ||
+                (id == attr_id_rf_bands && attr_len != 1)) {
+            em_printfout("Invalid length %u for WSC attribute %u", attr_len, id);
+            return -1;
+        }
+
         if (id == attr_id_version) {
         } else if (id == attr_id_msg_type) {
             if (attr->val[0] != em_wsc_msg_type_m1) {
@@ -4841,7 +4859,7 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
             }
             printf("\n");
             if (akms.size() > 0) {
-                for (unsigned int i = 0; i < radio->get_radio_info()->number_of_bss; i++) {
+                for (unsigned int i = 0; (i < radio->get_radio_info()->number_of_bss) && (i < EM_MAX_BSSS); i++) {
                     em_bss_info_t* bss_info = dm->get_bss_info(i);
                     if (bss_info != NULL) {
                         bss_info->num_fronthaul_akms = static_cast<uint8_t>(akms.size());
@@ -6314,6 +6332,25 @@ int em_configuration_t::handle_ap_radio_basic_cap(unsigned char *buff, unsigned 
 
 	dm_easy_mesh_t *dm = get_data_model();
 
+	if (len < sizeof(em_ap_radio_basic_cap_t)) {
+		em_printfout("Invalid AP Radio Basic Capabilities TLV: length %u", len);
+		return -1;
+	}
+	unsigned int remaining = len - static_cast<unsigned int> (sizeof(em_ap_radio_basic_cap_t));
+	const unsigned char *op_class_data = reinterpret_cast<const unsigned char *> (radio_basic_cap->op_classes);
+	for (i = 0; i < radio_basic_cap->op_class_num; i++) {
+		const em_op_class_t *op_class = reinterpret_cast<const em_op_class_t *> (op_class_data);
+		if ((remaining < sizeof(em_op_class_t)) ||
+				(op_class->num > EM_MAX_CHANNELS_IN_LIST) ||
+				(remaining - sizeof(em_op_class_t) < op_class->num)) {
+			em_printfout("Invalid AP Radio Basic Capabilities TLV: op class %u of %u does not fit",
+				i, radio_basic_cap->op_class_num);
+			return -1;
+		}
+		op_class_data += sizeof(em_op_class_t) + op_class->num;
+		remaining -= static_cast<unsigned int> (sizeof(em_op_class_t)) + op_class->num;
+	}
+
 	memcpy(ruid, radio_basic_cap->ruid, sizeof(mac_address_t));
 	dm_easy_mesh_t::macbytes_to_string(ruid, mac_str);
 	for (i = 0; i < dm->get_num_radios(); i++) {
@@ -6433,7 +6470,10 @@ int em_configuration_t::handle_autoconfig_wsc_m1(unsigned char *buff, unsigned i
         }
 
         if (tlv->type == em_tlv_type_ap_radio_basic_cap) {
-            handle_ap_radio_basic_cap(tlv->value, val_len);
+            if (handle_ap_radio_basic_cap(tlv->value, val_len) != 0) {
+                em_printfout("handle_ap_radio_basic_cap failed");
+                return -1;
+            }
         } else if (tlv->type == em_tlv_type_wsc) {
             if (handle_wsc_m1(tlv->value, val_len) != 0) {
                 em_printfout("handle_wsc_m1 message failed");

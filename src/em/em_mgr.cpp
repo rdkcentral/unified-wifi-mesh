@@ -238,19 +238,32 @@ em_t *em_mgr_t::create_node(em_interface_t *ruid, em_freq_band_t band, dm_easy_m
     return em;
 }
 
+static element_t *em_map_first(hash_map_t *map)
+{
+    return (map != NULL) ? map->queue->head : NULL;
+}
+
+static em_t *em_of(element_t *e)
+{
+    hash_element_t *he = static_cast<hash_element_t *>(e->data);
+
+    return (he != NULL) ? static_cast<em_t *>(he->data) : NULL;
+}
+
 em_t *em_mgr_t::get_node_by_freq_band(em_freq_band_t *band)
 {
     em_t *em = NULL;
     bool found = false;
 
-    em = static_cast<em_t *>(hash_map_get_first(m_em_map));
-    while (em != NULL) {
-        if (em->is_matching_freq_band(band) == true) {
+    pthread_mutex_lock(&m_mutex);
+    for (element_t *e = em_map_first(m_em_map); e != NULL; e = e->next) {
+        em = em_of(e);
+        if ((em != NULL) && (em->is_matching_freq_band(band) == true)) {
             found = true;
             break;
         }
-        em = static_cast<em_t *>(hash_map_get_next(m_em_map, em));
     }
+    pthread_mutex_unlock(&m_mutex);
 
     return (found == true) ? em:NULL;
 }
@@ -260,14 +273,15 @@ em_t *em_mgr_t::get_al_node()
     em_t *em;
     bool found = false;
 
-    em = static_cast<em_t *>(hash_map_get_first(m_em_map));
-    while (em != NULL) {
-        if (em->is_al_interface_em() == true) {
+    pthread_mutex_lock(&m_mutex);
+    for (element_t *e = em_map_first(m_em_map); e != NULL; e = e->next) {
+        em = em_of(e);
+        if ((em != NULL) && (em->is_al_interface_em() == true)) {
             found = true;
             break;
         }
-        em = static_cast<em_t *>(hash_map_get_next(m_em_map, em));
     }
+    pthread_mutex_unlock(&m_mutex);
 
     return (found == true) ? em:NULL;
 }
@@ -293,10 +307,14 @@ em_t *em_mgr_t::get_phy_al_node()
 
 void em_mgr_t::get_all_em_for_al_mac(mac_address_t mac, std::vector<em_t*> &em_radios)
 {
-    em_t* em = static_cast<em_t *>(hash_map_get_first(m_em_map));
     std::string mac_str = util::mac_to_string(mac);
     //em_printfout("*****al_mac:%s******", util::mac_to_string(mac).c_str());
-    while (em != NULL) {
+    pthread_mutex_lock(&m_mutex);
+    for (element_t *e = em_map_first(m_em_map); e != NULL; e = e->next) {
+        em_t* em = em_of(e);
+        if (em == NULL) {
+            continue;
+        }
         dm_easy_mesh_t* dm = em->get_data_model();
         unsigned char* al_mac = dm->get_device()->get_dev_interface_mac();
         if (!(em->is_al_interface_em()) && (memcmp(al_mac, mac, MAC_ADDR_LEN) == 0)) {
@@ -304,8 +322,8 @@ void em_mgr_t::get_all_em_for_al_mac(mac_address_t mac, std::vector<em_t*> &em_r
             //em_printfout("Added em with radio_mac:%s",
             //    util::mac_to_string(em->get_radio_interface_mac()).c_str());
         }
-        em = static_cast<em_t*>(hash_map_get_next(m_em_map, em));
     }
+    pthread_mutex_unlock(&m_mutex);
     //em_printfout("******end*******");
 }
 
@@ -425,7 +443,8 @@ void em_mgr_t::nodes_listener()
 #endif
                     proto_process(reconstructed_eth_frame.data(), static_cast<unsigned int>(reconstructed_eth_frame.size()), em);
                 } catch (const AlServiceException& e) {
-                    if (e.getPrimitiveError() == PrimitiveError::InvalidMessage) {
+                    if ((e.getPrimitiveError() == PrimitiveError::InvalidMessage) ||
+                            (e.getPrimitiveError() == PrimitiveError::FragmentOutOfOrder)) {
                         em_printfout("%s. Dropping packet", e.what());
                     } else {
                         em_printfout("%s", e.what());
@@ -634,6 +653,7 @@ em_mgr_t::em_mgr_t()
     m_exit = false;
     m_timeout = EM_MGR_TOUT;
 	m_tick_demultiplex = 0;
+	pthread_mutex_init(&m_mutex, NULL);
 }
 
 em_mgr_t::~em_mgr_t()
