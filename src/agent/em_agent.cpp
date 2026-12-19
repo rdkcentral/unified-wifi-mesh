@@ -2655,6 +2655,18 @@ em_t *em_agent_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em
    
     cmdu = reinterpret_cast<em_cmdu_t *>(data + sizeof(em_raw_hdr_t));
 
+    if ((htons(cmdu->type) == em_msg_type_client_steering_req) ||
+        (htons(cmdu->type) == em_msg_type_client_assoc_ctrl_req) ||
+        (htons(cmdu->type) == em_msg_type_map_policy_config_req)) {
+        unsigned char *ctrl_al_mac = m_data_model.get_ctrl_al_interface_mac();
+        mac_address_t zero_mac = {0};
+        if ((memcmp(ctrl_al_mac, zero_mac, sizeof(mac_address_t)) == 0) ||
+            (memcmp(hdr->src, ctrl_al_mac, sizeof(mac_address_t)) != 0)) {
+            em_printfout("Discarding control message from unauthorized source");
+            return NULL;
+        }
+    }
+
     switch (htons(cmdu->type)) {
 	case em_msg_type_autoconf_resp:
 		found = false;
