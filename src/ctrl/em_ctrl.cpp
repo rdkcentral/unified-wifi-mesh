@@ -890,6 +890,8 @@ void em_ctrl_t::handle_client_disassoc_stats_msg(unsigned char *data, unsigned i
     mac_address_t sta_mac = {0};
     unsigned short reason_code = 0;
     em_assoc_sta_traffic_sts_t stats;
+    em_affiliated_sta_metrics_t affiliated_metrics[EM_MAX_AP_MLD] = {};
+    unsigned char num_affiliated_metrics = 0;
     bool has_sta = false, has_reason = false, has_stats = false;
 
     memset(&stats, 0, sizeof(stats));
@@ -902,7 +904,8 @@ void em_ctrl_t::handle_client_disassoc_stats_msg(unsigned char *data, unsigned i
             break;
         }
         if (remaining < sizeof(em_tlv_t) + tlv_len) {
-            break;
+            em_printfout("Client Disassociation Stats message contains a truncated TLV");
+            return;
         }
 
         switch (tlv->type) {
@@ -927,6 +930,30 @@ void em_ctrl_t::handle_client_disassoc_stats_msg(unsigned char *data, unsigned i
                     memcpy(&stats, tlv->value, sizeof(stats));
                     has_stats = true;
                 }
+                break;
+            case em_tlv_type_affiliated_sta_metrics:
+                if (tlv_len != sizeof(em_affiliated_sta_metrics_t)) {
+                    em_printfout("Client Disassociation Stats malformed Affiliated STA Metrics TLV (len=%u)",
+                        static_cast<unsigned int>(tlv_len));
+                    return;
+                }
+                if (num_affiliated_metrics >= EM_MAX_AP_MLD) {
+                    em_printfout("Client Disassociation Stats has too many Affiliated STA Metrics TLVs");
+                    return;
+                }
+                memcpy(&affiliated_metrics[num_affiliated_metrics], tlv->value,
+                    sizeof(em_affiliated_sta_metrics_t));
+                affiliated_metrics[num_affiliated_metrics].bytes_sent =
+                    ntohl(affiliated_metrics[num_affiliated_metrics].bytes_sent);
+                affiliated_metrics[num_affiliated_metrics].bytes_recv =
+                    ntohl(affiliated_metrics[num_affiliated_metrics].bytes_recv);
+                affiliated_metrics[num_affiliated_metrics].packets_sent =
+                    ntohl(affiliated_metrics[num_affiliated_metrics].packets_sent);
+                affiliated_metrics[num_affiliated_metrics].packets_recv =
+                    ntohl(affiliated_metrics[num_affiliated_metrics].packets_recv);
+                affiliated_metrics[num_affiliated_metrics].tx_packets_errors =
+                    ntohl(affiliated_metrics[num_affiliated_metrics].tx_packets_errors);
+                num_affiliated_metrics++;
                 break;
             default:
                 break;
@@ -958,14 +985,26 @@ void em_ctrl_t::handle_client_disassoc_stats_msg(unsigned char *data, unsigned i
     params.stats.tx_packets_errors = ntohl(stats.tx_packets_errors);
     params.stats.rx_packets_errors = ntohl(stats.rx_packets_errors);
     params.stats.retrans_count = ntohl(stats.retrans_count);
+    params.stats.num_affiliated_sta_metrics = num_affiliated_metrics;
+    memcpy(params.stats.affiliated_sta_metrics, affiliated_metrics,
+        num_affiliated_metrics * sizeof(em_affiliated_sta_metrics_t));
     io_process(em_bus_event_type_client_disassoc_stats, reinterpret_cast<unsigned char *> (&params), sizeof(params));
 }
 
 void em_ctrl_t::handle_client_disassoc_stats_event(em_bus_event_t *evt)
 {
+    if (evt == NULL || evt->data_len != sizeof(em_bus_event_type_client_disassoc_stats_params_t)) {
+        em_printfout("Invalid Client Disassociation Stats event length");
+        return;
+    }
     em_bus_event_type_client_disassoc_stats_params_t *params =
         reinterpret_cast<em_bus_event_type_client_disassoc_stats_params_t *> (evt->u.raw_buff);
     em_client_disassoc_stats_evt_data_t *stats = &params->stats;
+    if (stats->num_affiliated_sta_metrics > EM_MAX_AP_MLD) {
+        em_printfout("Invalid Client Disassociation Stats affiliated metrics count: %u",
+            stats->num_affiliated_sta_metrics);
+        return;
+    }
     unsigned short reason_code = stats->reason_code;
     mac_addr_str_t sta_str;
     dm_easy_mesh_t::macbytes_to_string(stats->sta_mac, sta_str);
@@ -980,6 +1019,21 @@ void em_ctrl_t::handle_client_disassoc_stats_event(em_bus_event_t *evt)
     if (!resolve_client_disassoc(dm, stats->sta_mac, bssid, radiomac)) {
         em_printfout("Client Disassociation Stats: no BSS known for sta=%s, DisassociationEvent not published", sta_str);
         return;
+    }
+
+    for (unsigned int i = 0; i < stats->num_affiliated_sta_metrics; i++) {
+        em_affiliated_sta_metrics_t *metrics = &stats->affiliated_sta_metrics[i];
+        dm_sta_t *affiliated_sta = dm->find_affiliated_sta_by_link_addr(metrics->sta_mac_addr, NULL);
+        if (affiliated_sta == NULL) {
+            em_printfout("Client Disassociation Stats: no row for affiliated link %s",
+                util::mac_to_string(metrics->sta_mac_addr).c_str());
+            continue;
+        }
+        affiliated_sta->m_sta_info.bytes_tx = metrics->bytes_sent;
+        affiliated_sta->m_sta_info.bytes_rx = metrics->bytes_recv;
+        affiliated_sta->m_sta_info.pkts_tx = metrics->packets_sent;
+        affiliated_sta->m_sta_info.pkts_rx = metrics->packets_recv;
+        affiliated_sta->m_sta_info.errors_tx = metrics->tx_packets_errors;
     }
 
     struct timespec ts;

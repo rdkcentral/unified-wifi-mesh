@@ -990,6 +990,8 @@ void em_msg_t::ap_metrics_rsp()
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_assoc_sta_link_metric, optional, "17.2.24 of Wi-Fi Easy Mesh 5.0", 29);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_assoc_sta_ext_link_metric, (m_profile > em_profile_type_1) ? optional:bad, "17.2.62 of Wi-Fi Easy Mesh 5.0", 32);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_assoc_wifi6_sta_rprt, (m_profile > em_profile_type_2) ? optional:bad, "17.2.73 of Wi-Fi Easy Mesh 5.0", 12);
+    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_affiliated_ap_metrics, (m_profile > em_profile_type_2) ? optional:bad, "17.2.101 of Wi-Fi Easy Mesh 6.0", 45);
+    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_affiliated_sta_metrics, (m_profile > em_profile_type_2) ? optional:bad, "17.2.100 of Wi-Fi Easy Mesh 6.0", 29);
 }
 
 void em_msg_t::sta_link_metrics_query()
@@ -1002,6 +1004,7 @@ void em_msg_t::sta_link_metrics_rsp()
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_assoc_sta_link_metric, mandatory, "17.2.24 of Wi-Fi Easy Mesh 5.0", 29);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_error_code, optional, "17.2.36 of Wi-Fi Easy Mesh 5.0", 10);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_assoc_sta_ext_link_metric, (m_profile > em_profile_type_1) ? mandatory:bad, "17.2.62 of Wi-Fi Easy Mesh 5.0", 32);
+    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_assoc_sta_mld_conf_rep, (m_profile > em_profile_type_2) ? optional:bad, "17.2.98 of Wi-Fi Easy Mesh 6.0", 35);
 }
 
 void em_msg_t::unassoc_sta_link_metrics_query()
@@ -1137,7 +1140,8 @@ void em_msg_t::client_disassoc_stats()
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_sta_mac_addr, mandatory, "17.2.23 of Wi-Fi Easy Mesh 5.0", 9);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_reason_code, mandatory, "17.2.64 of Wi-Fi Easy Mesh 5.0", 5);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_assoc_sta_traffic_sts, mandatory, "17.2.35 of Wi-Fi Easy Mesh 5.0", 37);
-    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_affiliated_sta_metrics, optional, "17.2.100 of Wi-Fi Easy Mesh 6.0", 26);
+    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_affiliated_sta_metrics,
+        (m_profile > em_profile_type_2) ? optional:bad, "17.2.100 of Wi-Fi Easy Mesh 6.0", 29);
 }
 void em_msg_t::svc_prio_req()
 {
