@@ -433,6 +433,24 @@ bool dm_bss_t::add_vendor_ie(const struct ieee80211_vs_ie *vs_ie)
     // Fetch full length from the IE
     unsigned int vs_ie_len = offsetof(struct ieee80211_vs_ie, vs_oui) + vs_ie->vs_len;
 
+    // EasyConnect 8.5.2 CCE (and vendor IEs generally) must appear at most once —
+    // re-enable paths must be idempotent so beacons are not inflated with duplicates.
+    uint8_t* curr_ie_head = m_bss_info.vendor_elements;
+    uint8_t* end = m_bss_info.vendor_elements + m_bss_info.vendor_elements_len;
+    while (curr_ie_head + vs_ie_len <= end) {
+        struct ieee80211_vs_ie* curr_ie = reinterpret_cast<struct ieee80211_vs_ie*>(curr_ie_head);
+        size_t curr_ie_len = offsetof(struct ieee80211_vs_ie, vs_oui) + curr_ie->vs_len;
+        if ((curr_ie_len == 0) || (curr_ie_head + curr_ie_len > end)) {
+            break;
+        }
+        if ((curr_ie_len == vs_ie_len) &&
+            (memcmp(curr_ie_head, reinterpret_cast<const uint8_t*>(vs_ie), curr_ie_len) == 0)) {
+            printf("Vendor IE already present in BSS, skipping add\n");
+            return true;
+        }
+        curr_ie_head += curr_ie_len;
+    }
+
     if ((m_bss_info.vendor_elements_len + vs_ie_len) > sizeof(m_bss_info.vendor_elements)) {
         printf("%s:%d: Vendor IE length exceeds the maximum limit\n", __func__, __LINE__);
         return false;
@@ -449,44 +467,39 @@ void dm_bss_t::remove_vendor_ie(const struct ieee80211_vs_ie *vs_ie)
 {
     size_t vs_ie_len = offsetof(struct ieee80211_vs_ie, vs_oui) + vs_ie->vs_len;
     if (m_bss_info.vendor_elements_len < vs_ie_len) {
-        // The IE is not present in the BSS, return true since it's technically removed
+        // The IE is not present in the BSS, return since it's technically removed
         printf("%s:%d: Vendor IE not found in BSS\n", __func__, __LINE__);
         return;
     }
 
-    // Find the IE in the BSS
+    // Remove every matching IE (repeated CCE enable used to append duplicates)
     uint8_t* curr_ie_head = m_bss_info.vendor_elements;
     uint8_t* end = m_bss_info.vendor_elements + m_bss_info.vendor_elements_len;
-    while (curr_ie_head < end) {
+    bool found = false;
+    while (curr_ie_head + vs_ie_len <= end) {
         struct ieee80211_vs_ie* curr_ie = reinterpret_cast<struct ieee80211_vs_ie*>(curr_ie_head);
         size_t curr_ie_len = offsetof(struct ieee80211_vs_ie, vs_oui) + curr_ie->vs_len;
+        if ((curr_ie_len == 0) || (curr_ie_head + curr_ie_len > end)) {
+            break;
+        }
 
-        // If the current IE is not the same length as the IE we're looking for, skip it
-        if (curr_ie_len != vs_ie_len) {
+        if ((curr_ie_len != vs_ie_len) ||
+            (memcmp(curr_ie_head, reinterpret_cast<const uint8_t*>(vs_ie), curr_ie_len) != 0)) {
             curr_ie_head += curr_ie_len;
             continue;
         }
-        if (memcmp(curr_ie_head, reinterpret_cast<const uint8_t*>(vs_ie), curr_ie_len) != 0) {
-            // Didn't find the IE, skip 
-            curr_ie_head += curr_ie_len;
-            continue;
-        }
 
-        // Found the IE, remove it by shifting the rest of the IEs back
-
-        // Clear the current IE that is being removed
-        memset(curr_ie_head, 0, curr_ie_len);
-
-        // Shift the rest of the IEs back
+        found = true;
         uint8_t* next_ie_head = curr_ie_head + curr_ie_len;
         long int remaining_len = end - next_ie_head;
         memmove(curr_ie_head, next_ie_head, static_cast<size_t>(remaining_len));
         m_bss_info.vendor_elements_len -= curr_ie_len;
-
-        // Make sure to clear the rest of the buffer after the last IE
-        uint8_t* last_byte = m_bss_info.vendor_elements + m_bss_info.vendor_elements_len;
-        memset(last_byte, 0, static_cast<size_t>(end - last_byte));
-        return;
+        end = m_bss_info.vendor_elements + m_bss_info.vendor_elements_len;
+        memset(end, 0, static_cast<size_t>((m_bss_info.vendor_elements + sizeof(m_bss_info.vendor_elements)) - end));
+        // Do not advance: another duplicate may now sit at curr_ie_head
+    }
+    if (!found) {
+        printf("%s:%d: Vendor IE not found in BSS\n", __func__, __LINE__);
     }
 }
 
