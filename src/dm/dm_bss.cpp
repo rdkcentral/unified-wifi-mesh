@@ -320,6 +320,7 @@ void dm_bss_t::operator = (const dm_bss_t& obj)
     this->m_bss_info.vlan_id = obj.m_bss_info.vlan_id;
     memcpy(&this->m_bss_info.mld_mac, &obj.m_bss_info.mld_mac, sizeof(mac_address_t));
     memcpy(&this->m_bss_info.sta_mac, &obj.m_bss_info.sta_mac, sizeof(mac_address_t));
+    memcpy(&m_bss_info,&obj.m_bss_info,sizeof(em_bss_info_t));
 }
 
 

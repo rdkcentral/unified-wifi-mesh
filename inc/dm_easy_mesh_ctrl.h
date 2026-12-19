@@ -19,6 +19,9 @@
 #ifndef DM_EM_CTRL_H
 #define DM_EM_CTRL_H
 
+#include <vector>
+#include <cstring>
+#include <mutex>
 #include "em_base.h"
 #include "dm_network_list.h"
 #include "dm_device_list.h"
@@ -48,6 +51,60 @@ class dm_easy_mesh_ctrl_t :
 	public dm_scan_result_list_t {
 
 public:
+    struct stale_bssid_t {
+        mac_address_t dev_mac;
+        mac_address_t ruid;
+        mac_address_t bssid;
+    };
+    static std::mutex& get_stale_lock() {
+        static std::mutex s_stale_mtx;
+        return s_stale_mtx;
+    }
+    static std::vector<stale_bssid_t>& get_stale_bssids() {
+        static std::vector<stale_bssid_t> s_stale_bssids;
+        return s_stale_bssids;
+    }
+    static void add_stale_bssid(const mac_address_t dev_mac, const mac_address_t ruid, const mac_address_t bssid) {
+        std::lock_guard<std::mutex> lock(get_stale_lock());
+        auto &list = get_stale_bssids();
+        for (const auto &entry : list) {
+            if (std::memcmp(entry.dev_mac, dev_mac, sizeof(mac_address_t)) == 0 &&
+                std::memcmp(entry.ruid, ruid, sizeof(mac_address_t)) == 0 &&
+                std::memcmp(entry.bssid, bssid, sizeof(mac_address_t)) == 0) {
+                return;
+            }
+        }
+        stale_bssid_t entry;
+        std::memcpy(entry.dev_mac, dev_mac, sizeof(mac_address_t));
+        std::memcpy(entry.ruid, ruid, sizeof(mac_address_t));
+        std::memcpy(entry.bssid, bssid, sizeof(mac_address_t));
+        list.push_back(entry);
+    }
+    static void remove_stale_bssid(const mac_address_t dev_mac, const mac_address_t ruid, const mac_address_t bssid) {
+        std::lock_guard<std::mutex> lock(get_stale_lock());
+        auto &list = get_stale_bssids();
+        for (auto it = list.begin(); it != list.end(); ++it) {
+            if (std::memcmp(it->dev_mac, dev_mac, sizeof(mac_address_t)) == 0 &&
+                std::memcmp(it->ruid, ruid, sizeof(mac_address_t)) == 0 &&
+                std::memcmp(it->bssid, bssid, sizeof(mac_address_t)) == 0) {
+                list.erase(it);
+                break;
+            }
+        }
+    }
+    static bool is_bssid_stale(const mac_address_t dev_mac, const mac_address_t ruid, const mac_address_t bssid) {
+        std::lock_guard<std::mutex> lock(get_stale_lock());
+        auto &list = get_stale_bssids();
+        for (const auto &entry : list) {
+	    if (std::memcmp(entry.dev_mac, dev_mac, sizeof(mac_address_t)) == 0 &&
+                std::memcmp(entry.ruid, ruid, sizeof(mac_address_t)) == 0 &&
+                std::memcmp(entry.bssid, bssid, sizeof(mac_address_t)) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     int m_nb_pipe_rd;
     int m_nb_pipe_wr;
     uint32_t m_nb_evt_id;
