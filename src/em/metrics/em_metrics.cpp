@@ -79,7 +79,7 @@ int em_metrics_t::handle_assoc_sta_link_metrics_tlv(unsigned char *buff,
 
     for (i = 0; i < sta_metrics->num_bssids; i++) {
         metrics = &sta_metrics->assoc_link_metrics[i];
-        sta = dm->find_sta(sta_metrics->sta_mac, metrics->bssid);
+        sta = dm->find_sta_by_reported_mac(sta_metrics->sta_mac, metrics->bssid);
         if (sta == NULL) {
             continue;
         }
@@ -146,7 +146,7 @@ int em_metrics_t::handle_assoc_sta_ext_link_metrics_tlv(unsigned char *buff, uns
 
     for (i = 0; i < sta_metrics->num_bssids; i++) {
         metrics	= &sta_metrics->assoc_ext_link_metrics[i];
-        sta = dm->find_sta(sta_metrics->sta_mac, metrics->bssid);
+        sta = dm->find_sta_by_reported_mac(sta_metrics->sta_mac, metrics->bssid);
         if (sta == NULL) {
             continue;
         }
@@ -1642,6 +1642,19 @@ int em_metrics_t::send_ap_metrics_response(em_cmd_t *cmd)
     return static_cast<int>(msg.get_len());
 }
 
+/* STA_MAC of the Associated STA Link Metrics (17.2.24) and Extended Link Metrics (17.2.62) TLVs.
+ * For an MLD client this is the Affiliated STA MAC on the BSS, not the Client MLD MAC, which
+ * stays in m_sta_info.id. Non-MLD clients have no link_mac and use their STA MAC. */
+static const unsigned char *link_metrics_sta_mac(const dm_sta_t *const sta)
+{
+    static const mac_address_t zero_mac = { 0 };
+
+    if (memcmp(sta->m_sta_info.link_mac, zero_mac, sizeof(mac_address_t)) != 0) {
+        return sta->m_sta_info.link_mac;
+    }
+    return sta->m_sta_info.id;
+}
+
 short em_metrics_t::create_assoc_sta_link_metrics_tlv(unsigned char *buff, mac_address_t sta_mac, const dm_sta_t *const sta)
 {
     size_t len = 0;
@@ -1659,7 +1672,7 @@ short em_metrics_t::create_assoc_sta_link_metrics_tlv(unsigned char *buff, mac_a
     else {
         metrics	= &assoc_sta_metrics->assoc_link_metrics[0];
         if ((memcmp(sta->m_sta_info.id, sta_mac, sizeof(mac_address_t)) == 0)) {
-            memcpy(&assoc_sta_metrics->sta_mac, &sta->m_sta_info.id, sizeof(assoc_sta_metrics->sta_mac));
+            memcpy(&assoc_sta_metrics->sta_mac, link_metrics_sta_mac(sta), sizeof(assoc_sta_metrics->sta_mac));
             len += sizeof(assoc_sta_metrics->sta_mac);
 
             assoc_sta_metrics->num_bssids = 1;
@@ -1701,7 +1714,7 @@ short em_metrics_t::create_assoc_ext_sta_link_metrics_tlv(unsigned char *buff, m
     else {
         metrics	= &assoc_sta_metrics->assoc_ext_link_metrics[0];
         if ((memcmp(sta->m_sta_info.id, sta_mac, sizeof(mac_address_t)) == 0)) {
-            memcpy(assoc_sta_metrics->sta_mac, sta->m_sta_info.id, sizeof(assoc_sta_metrics->sta_mac));
+            memcpy(assoc_sta_metrics->sta_mac, link_metrics_sta_mac(sta), sizeof(assoc_sta_metrics->sta_mac));
             len += sizeof(assoc_sta_metrics->sta_mac);
 
             assoc_sta_metrics->num_bssids = 1;

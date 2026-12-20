@@ -3190,6 +3190,36 @@ dm_sta_t *dm_easy_mesh_t::find_sta(mac_address_t sta_mac, bssid_t bssid)
     return NULL;
 }
 
+dm_sta_t *dm_easy_mesh_t::find_sta_by_reported_mac(mac_address_t sta_mac, bssid_t bssid)
+{
+    dm_sta_t *sta = find_sta(sta_mac, bssid);
+    mac_address_t mld_mac;
+    bool found = false;
+
+    if (sta != NULL) {
+        return sta;
+    }
+
+    /* sta_mac may be the Affiliated STA MAC of an MLD client: resolve it to the Client MLD MAC.
+     * The MLD table is replaced by handle_sta_mld_update() on another thread. */
+    {
+        std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+        for (unsigned int i = 0; !found && i < m_num_assoc_sta_mld && i < EM_MAX_ASSOC_STA_MLD; i++) {
+            em_assoc_sta_mld_info_t *info = m_assoc_sta_mld[i].get_assoc_sta_mld_info();
+            for (unsigned int j = 0; j < info->num_affiliated_sta && j < EM_MAX_AP_MLD; j++) {
+                if ((memcmp(info->affiliated_sta[j].link_addr, sta_mac, sizeof(mac_address_t)) == 0) &&
+                        (memcmp(info->affiliated_sta[j].bssid, bssid, sizeof(mac_address_t)) == 0)) {
+                    memcpy(mld_mac, info->mac_addr, sizeof(mac_address_t));
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    return found ? find_sta(mld_mac, bssid) : NULL;
+}
+
 dm_sta_t *dm_easy_mesh_t::find_sta(mac_address_t sta_mac)
 {
     for (unsigned int i = 0; i < get_num_bss(); i++) {
