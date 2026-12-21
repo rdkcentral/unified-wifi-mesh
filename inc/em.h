@@ -38,6 +38,7 @@
 
 #include <set>
 #include <string>
+#include <vector>
 
 enum peer_1905_security_status {
 	PEER_1905_SECURITY_NOT_STARTED = 0,
@@ -438,6 +439,16 @@ public:
 	 * and does mean that the connection was successful and the bSTA is associated to the BSS.
 	 */
 	bool bsta_connect_bss(const std::string& ssid, const std::string passphrase, bssid_t bssid);
+
+	/**
+	 * @brief Provisions the idle backhaul STAs with controller credentials, without starting a connection.
+	 *
+	 * @param[in] akms Security of the backhaul BSS of radio @p ruid, applied to the backhaul STA of that radio only.
+	 *
+	 * @returns true if the configuration was handed to OneWifi, false otherwise.
+	 */
+	bool bsta_set_credentials(const std::string& ssid, const std::string& passphrase,
+	                          const std::vector<std::string>& akms, const unsigned char *ruid);
 
 	/**
 	 * @brief Triggers a station scan on all channels
