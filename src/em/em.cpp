@@ -46,6 +46,7 @@
 #include <openssl/dh.h>
 #include <sys/types.h>
 #include <ifaddrs.h>
+#include <vector>
 #include "em.h"
 #include "em_cmd.h"
 #include "em_cmd_exec.h"
@@ -1008,6 +1009,85 @@ bool em_t::bsta_connect_bss(const std::string& ssid, const std::string passphras
     return res == 1;
 }
 
+bool em_t::bsta_set_credentials(const std::string& ssid, const std::string& passphrase,
+        const std::vector<std::string>& akms, const unsigned char *ruid)
+{
+    std::vector<em_bss_info_t *> bsta_list;
+    for (unsigned int i = 0; i < m_data_model->get_num_bss(); i++) {
+        em_bss_info_t *bss = m_data_model->get_bss_info(i);
+        if ((bss != NULL) && (bss->id.haul_type == em_haul_type_backhaul) && (bss->vap_mode == em_vap_mode_sta)) {
+            bsta_list.push_back(bss);
+        }
+    }
+
+    if (bsta_list.empty()) {
+        em_printfout("No backhaul bSTA found to provision\n");
+        return false;
+    }
+
+    // 6 GHz only allows WPA3-Personal, OneWifi would reject the whole subdoc otherwise
+    bool take_akms = (!akms.empty() && (ruid != NULL) && (akms.size() <= EM_MAX_AKMS));
+    if (take_akms) {
+        dm_radio_t *radio = m_data_model->get_radio(ruid);
+        if ((radio != NULL) && (radio->get_radio_info()->band == em_freq_band_6) &&
+                !((akms.size() == 1) && (akms[0] == "sae"))) {
+            em_printfout("Not taking over security of a non WPA3-Personal BSS for the 6 GHz bSTA");
+            take_akms = false;
+        }
+    }
+
+    // Previous values, restored if OneWifi refuses the update
+    struct sOldCred {
+        em_bss_info_t *bss;
+        ssid_t ssid;
+        em_short_string_t pass;
+        unsigned char num_akms;
+        em_short_string_t akm[EM_MAX_AKMS];
+    };
+    std::vector<sOldCred> old_creds;
+
+    for (em_bss_info_t *bss : bsta_list) {
+        bool set_akms = take_akms && (memcmp(bss->ruid.mac, ruid, sizeof(mac_address_t)) == 0);
+
+        // Always resend: the data model does not tell whether OneWifi applied an earlier update
+        sOldCred old = {};
+        old.bss = bss;
+        snprintf(old.ssid, sizeof(old.ssid), "%s", bss->ssid);
+        snprintf(old.pass, sizeof(old.pass), "%s", bss->mesh_sta_passphrase);
+        old.num_akms = bss->num_fronthaul_akms;
+        memcpy(old.akm, bss->fronthaul_akm, sizeof(old.akm));
+        old_creds.push_back(old);
+
+        snprintf(bss->ssid, sizeof(bss->ssid), "%s", ssid.c_str());
+        snprintf(bss->mesh_sta_passphrase, sizeof(bss->mesh_sta_passphrase), "%s", passphrase.c_str());
+
+        if (set_akms) {
+            // OneWifi's translation derives the security mode from the AKMs
+            bss->num_fronthaul_akms = static_cast<unsigned char> (akms.size());
+            for (unsigned int i = 0; i < EM_MAX_AKMS; i++) {
+                if (i < akms.size()) {
+                    snprintf(bss->fronthaul_akm[i], sizeof(bss->fronthaul_akm[i]), "%s", akms[i].c_str());
+                } else {
+                    bss->fronthaul_akm[i][0] = '\0';
+                }
+            }
+        }
+    }
+
+    em_printfout("Provisioning %zu backhaul bSTA(s) with ssid '%s'", old_creds.size(), ssid.c_str());
+    int res = m_mgr->refresh_onewifi_subdoc("MESH STA CONFIG", webconfig_subdoc_type_mesh_backhaul_sta);
+    if (res != 1) {
+        for (const sOldCred &old : old_creds) {
+            snprintf(old.bss->ssid, sizeof(old.bss->ssid), "%s", old.ssid);
+            snprintf(old.bss->mesh_sta_passphrase, sizeof(old.bss->mesh_sta_passphrase), "%s", old.pass);
+            old.bss->num_fronthaul_akms = old.num_akms;
+            memcpy(old.bss->fronthaul_akm, old.akm, sizeof(old.akm));
+        }
+        return false;
+    }
+    return true;
+}
+
 bool em_t::trigger_sta_scan()
 {
     em_bss_info_t *bsta_info = m_data_model->get_bsta_bss_info();
@@ -1195,7 +1275,9 @@ short em_t::create_ap_cap_tlv(unsigned char *buff)
     ap_cap->unassociated_client_link_metrics_non_op_channels = radio_info->unassociated_sta_link_mterics_nonopclass_inclusion_policy;
     ap_cap->unassociated_client_link_metrics_op_channels =  radio_info->unassociated_sta_link_mterics_opclass_inclusion_policy;
     ap_cap->rcpi_steering = radio_info->support_rcpi_steering;
-    // ap_cap->reserved - Future implementation
+    // backhaul STA can be provisioned with a WSC M8
+    ap_cap->m8_bsta_reconfiguration = 1;
+    ap_cap->reserved = 0;
     len = sizeof(em_ap_capability_t);
     return len;
 }

@@ -3020,6 +3020,7 @@ typedef struct {
     bool    unassociated_sta_link_mterics_opclass_inclusion_policy;
     bool    unassociated_sta_link_mterics_nonopclass_inclusion_policy;
     bool    support_rcpi_steering;
+    bool    support_m8_bsta_reconfiguration;
     em_long_string_t    chip_vendor;
     bool    ap_metrics_wifi6;
     int     transmit_power_limit;
