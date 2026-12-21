@@ -616,6 +616,10 @@ uint32_t em_crypto_t::platform_cipher_decrypt(const EVP_CIPHER *cipher_type, uin
 #endif
         return 0;
     }
+    // Final block plaintext is written to buf, append it to the output
+    if (len > 0) {
+        memcpy(data + plen, buf, len);
+    }
     plen += len;
 
     // For non-wrap ciphers, len should be 0 after final

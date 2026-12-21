@@ -41,6 +41,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <mutex>
 #include <openssl/rand.h>
 #include <openssl/evp.h>
 #include <openssl/dh.h>
@@ -1012,6 +1013,17 @@ bool em_t::bsta_connect_bss(const std::string& ssid, const std::string passphras
 bool em_t::bsta_set_credentials(const std::string& ssid, const std::string& passphrase,
         const std::vector<std::string>& akms, const unsigned char *ruid)
 {
+    // Radios provision from their own threads, keep snapshot/update/refresh/rollback atomic
+    static std::mutex s_bsta_cred_mutex;
+    std::lock_guard<std::mutex> lock(s_bsta_cred_mutex);
+
+    em_bss_info_t bss_fields;
+    if ((ssid.size() >= sizeof(bss_fields.ssid)) || (passphrase.size() >= sizeof(bss_fields.mesh_sta_passphrase))) {
+        em_printfout("Backhaul STA credentials do not fit the data model (ssid %zu, passphrase %zu)",
+            ssid.size(), passphrase.size());
+        return false;
+    }
+
     std::vector<em_bss_info_t *> bsta_list;
     for (unsigned int i = 0; i < m_data_model->get_num_bss(); i++) {
         em_bss_info_t *bss = m_data_model->get_bss_info(i);
