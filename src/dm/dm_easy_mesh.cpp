@@ -2356,16 +2356,33 @@ int dm_easy_mesh_t::name_from_mac_address(const mac_address_t *mac, char *ifname
     return (found == true) ? 0:-1;
 }
 
+webconfig_subdoc_data_t *dm_easy_mesh_t::alloc_wifi_data()
+{
+    if (m_wifi_data == nullptr) {
+        m_wifi_data = static_cast<webconfig_subdoc_data_t*>(calloc(1, sizeof(webconfig_subdoc_data_t)));
+        if (m_wifi_data == nullptr) {
+            em_printfout("Error: Failed to allocate %zu bytes for webconfig data", sizeof(webconfig_subdoc_data_t));
+        }
+    }
+
+    return m_wifi_data;
+}
+
 rdk_wifi_radio_t *dm_easy_mesh_t::get_radio_data(em_interface_t *interface)
 {
 	unsigned int i;
 	rdk_wifi_radio_t *radio;
 
+	if (interface == nullptr) {
+		em_printfout("Error: interface is not initialized");
+		return nullptr;
+	}
+
 	if ( m_wifi_data == nullptr )
-        {
-              printf("%s:%d: m_wifi_data is not initialized \n",__func__,__LINE__);
-              return nullptr;
-        }
+	{
+		em_printfout("Error: m_wifi_data is not initialized");
+		return nullptr;
+	}
 
 	for (i = 0; i < m_wifi_data->u.decoded.num_radios; i++) {
 		radio = &m_wifi_data->u.decoded.radios[i];
@@ -2403,7 +2420,7 @@ dm_radio_cap_t *dm_easy_mesh_t::get_radio_cap(mac_address_t mac)
 {
     unsigned int i = 0;
 
-    for (i = 0; i < m_num_radios; i++) {
+    for (i = 0; i < get_num_radios(); i++) {
         if (memcmp(m_radio_cap[i].m_radio_cap_info.ruid.mac, mac, sizeof(mac_address_t)) == 0) {
             return &m_radio_cap[i];
         }
@@ -2467,7 +2484,7 @@ void dm_easy_mesh_t::print_config()
     em_printfout("Manufacturer:%s\tManufacturere Model:%s\tSoftwareVersion:%s\n",
             get_manufacturer(), get_manufacturer_model(), get_software_version());
 
-    for (i = 0; i < m_num_net_ssids; i++) {
+    for (i = 0; i < get_num_network_ssid(); i++) {
         em_printfout("Data Model SSID[%d]: %s\n", i, m_network_ssid[i].m_network_ssid_info.ssid);
     }
 
@@ -2479,18 +2496,18 @@ void dm_easy_mesh_t::print_config()
     }
 
     em_printfout("No of BSS=%d No of Radios=%d", m_num_bss, m_num_radios);
-    for (i = 0; i < m_num_bss; i++) {
+    for (i = 0; i < get_num_bss(); i++) {
         em_printfout("Radio Mac : %s and BSSID : %s", util::mac_to_string(get_bss(i)->get_bss_info()->ruid.mac).c_str(),
             util::mac_to_string(get_bss(i)->get_bss_info()->bssid.mac).c_str());
     }
 
-    for (i = 0;i < m_num_radios; i++) {
+    for (i = 0; i < get_num_radios(); i++) {
         transmit_power_limit = m_radio[i].get_radio_info()->transmit_power_limit;
         em_printfout("Radio Mac: %s, Band: %d, TransmitPowerLimit: %d", util::mac_to_string(m_radio[i].get_radio_info()->intf.mac).c_str(),
             m_radio[i].get_radio_info()->band, transmit_power_limit);
     }
 
-    for(i = 0; i < m_num_radios; i++) {
+    for (i = 0; i < get_num_radios(); i++) {
         em_printfout("Cap Radio[%d]: %s, num_role:%d and su_beam:%d",  i, util::mac_to_string(m_radio_cap[i].get_radio_cap_info()->ruid.mac).c_str(),
             m_radio_cap[i].get_radio_cap_info()->wifi6_cap.num_role,
             m_radio_cap[i].get_radio_cap_info()->wifi6_cap.roles[0].role_tail.su_beam_former);
@@ -2554,11 +2571,11 @@ void dm_easy_mesh_t::print_config()
             m_radio_cap[i].get_radio_cap_info()->ch_scan.min_scan_interval,
             m_radio_cap[i].get_radio_cap_info()->ch_scan.scan_impact
         );
-        for (size_t k = 0; k < m_radio_cap[i].get_radio_cap_info()->ch_scan.op_classes_num; k++) {
+        for (size_t k = 0; k < m_radio_cap[i].get_radio_cap_info()->ch_scan.op_classes_num && (k < EM_MAX_OPCLASS); k++) {
             const em_scan_cap_op_class_info_t *oc = &m_radio_cap[i].get_radio_cap_info()->ch_scan.op_classes[k];
             char ch_buf[256] = {0};
             int  ch_buf_pos  = 0;
-            for (unsigned char ci = 0; ci < oc->num && ch_buf_pos < static_cast<int>(sizeof(ch_buf)) - 5; ci++) {
+            for (unsigned char ci = 0; ci < oc->num && (ci < EM_MAX_CHANNELS_IN_LIST) && ch_buf_pos < static_cast<int>(sizeof(ch_buf)) - 5; ci++) {
                 ch_buf_pos += snprintf(ch_buf + ch_buf_pos, sizeof(ch_buf) - static_cast<size_t>(ch_buf_pos),
                                        "%d ", oc->channels.channel[ci]);
             }
@@ -3110,6 +3127,30 @@ bool dm_easy_mesh_t::has_at_least_one_associated_sta()
     }
 
     return false;
+}
+
+bool dm_easy_mesh_t::has_capable_op_class(const mac_address_t ruid, unsigned char op_class)
+{
+    for (unsigned int i = 0; i < m_num_opclass; i++) {
+        em_op_class_info_t *oci = &m_op_class[i].m_op_class_info;
+        if ((oci->id.type == em_op_class_type_capability) && (oci->op_class == op_class) &&
+                (memcmp(oci->id.ruid, ruid, sizeof(mac_address_t)) == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+unsigned int dm_easy_mesh_t::get_unassoc_sta_metrics(const mac_address_t ruid, em_unassoc_sta_metric_entry_t *entries[], unsigned int max)
+{
+    unsigned int count = 0;
+
+    for (unsigned int i = 0; (i < m_num_unassoc_sta_metrics) && (count < max); i++) {
+        if (has_capable_op_class(ruid, m_unassoc_sta_metrics[i].op_class)) {
+            entries[count++] = &m_unassoc_sta_metrics[i];
+        }
+    }
+    return count;
 }
 
 bool dm_easy_mesh_t::is_sta_associated(bssid_t bssid, mac_address_t sta_mac)
@@ -4559,6 +4600,7 @@ int dm_easy_mesh_t::init()
 {
     unsigned int i;
     m_num_assoc_sta_mld = 0;
+    m_num_unassoc_sta_metrics = 0;
     m_network.init();
     m_device.init();
     m_ieee_1905_security.init();
@@ -4581,7 +4623,6 @@ int dm_easy_mesh_t::init()
     m_sta_assoc_map = hash_map_create();
     m_sta_dassoc_map = hash_map_create();
     m_ap_mld_map = hash_map_create();
-    m_wifi_data = static_cast<webconfig_subdoc_data_t*> (malloc(sizeof(webconfig_subdoc_data_t)));
     memset(&m_db_cfg_param, 0, sizeof(em_db_cfg_param_t));
 
     // Initialize MLO policy for both fronthaul and backhaul
@@ -4624,6 +4665,7 @@ void dm_easy_mesh_t::reset()
         }
     }
     m_num_assoc_sta_mld = 0;
+    m_num_unassoc_sta_metrics = 0;
     m_db_cfg_param.db_cfg_type = db_cfg_type_none;
     m_colocated = false;
     m_is_ctlr = false;
@@ -4664,6 +4706,7 @@ dm_easy_mesh_t::dm_easy_mesh_t()
     m_num_bss = 0;
     m_num_net_ssids = 0;
     m_num_assoc_sta_mld = 0;
+    m_num_unassoc_sta_metrics = 0;
     m_db_cfg_param.db_cfg_type = db_cfg_type_none;
     m_colocated = false;
     m_is_ctlr = false;
