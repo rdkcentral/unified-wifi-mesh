@@ -216,15 +216,27 @@ static int parse_wsc_cred_attrs(const unsigned char *plain, int plain_len, unsig
         unsigned short id = ntohs(attr->id);
 
         if (static_cast<unsigned int> (remaining) < sizeof(data_elem_attr_t) + attr_len) {
-            break;
+            em_printfout("Truncated WSC attribute 0x%04x in encrypted settings", id);
+            return -1;
         }
 
         if (id == attr_id_vendor_ext) {
-            if ((attr_len >= EM_VENDOR_OUI_SIZE + 3u) &&
-                (memcmp(attr->val, wfa_multi_ap_vendor_oui, EM_VENDOR_OUI_SIZE) == 0) &&
-                (attr->val[EM_VENDOR_OUI_SIZE] == EM_MULTI_AP_EXT_SUBELEM_ID) &&
-                (attr->val[EM_VENDOR_OUI_SIZE + 1] == EM_MULTI_AP_EXT_SUBELEM_LEN)) {
-                *bss_type = attr->val[EM_VENDOR_OUI_SIZE + 2];
+            if ((attr_len >= EM_VENDOR_OUI_SIZE) &&
+                (memcmp(attr->val, wfa_multi_ap_vendor_oui, EM_VENDOR_OUI_SIZE) == 0)) {
+                // WFA vendor extension: length delimited subelements follow the OUI
+                unsigned int off = EM_VENDOR_OUI_SIZE;
+                while (off + 2 <= attr_len) {
+                    unsigned int sub_id = attr->val[off];
+                    unsigned int sub_len = attr->val[off + 1];
+                    if (off + 2 + sub_len > attr_len) {
+                        break;
+                    }
+                    if ((sub_id == EM_MULTI_AP_EXT_SUBELEM_ID) && (sub_len == EM_MULTI_AP_EXT_SUBELEM_LEN)) {
+                        *bss_type = attr->val[off + 2];
+                        break;
+                    }
+                    off += 2 + sub_len;
+                }
             }
         } else if (id == attr_id_auth_type) {
             if (attr_len == sizeof(unsigned short)) {
@@ -246,7 +258,7 @@ static int parse_wsc_cred_attrs(const unsigned char *plain, int plain_len, unsig
         pos += sizeof(data_elem_attr_t) + attr_len;
     }
 
-    return 0;
+    return (*auth_type != 0) ? 0 : -1;
 }
 
 /* Translate WPS RF Band to 1905 AutoFreq Band */
@@ -5192,7 +5204,9 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
     // CORE_AIR_0017: only stores the credentials, OneWifi connects when there is no Ethernet backhaul
     // A co-located agent has no backhaul STA to provision, its controller is on this device
     em_interface_name_t ctrl_ifname;
-    bool ctrl_is_local = (dm_easy_mesh_t::name_from_mac_address(&hdr->src, ctrl_ifname) == 0);
+    // The AL MAC may have no kernel interface, so compare with the agent AL MAC as well
+    bool ctrl_is_local = (memcmp(&hdr->src, get_data_model()->get_agent_al_interface_mac(), sizeof(mac_address_t)) == 0) ||
+            (dm_easy_mesh_t::name_from_mac_address(&hdr->src, ctrl_ifname) == 0);
 
     if (m_bsta_cred.valid && !ctrl_is_local) {
         std::vector<std::string> bsta_akms;
@@ -5301,6 +5315,11 @@ int em_configuration_t::handle_wsc_m8(unsigned char *buff, unsigned int len)
 
     if (!(bss_type & EM_MULTI_AP_EXT_BSS_BSTA) || (bss_type & EM_MULTI_AP_EXT_BSS_TEARDOWN) || (ssid[0] == '\0')) {
         em_printfout("M8 does not carry backhaul STA credentials (bss_type 0x%02x)", bss_type);
+        return -1;
+    }
+
+    if ((auth_type == EM_AUTH_OPEN) || (pass[0] == '\0')) {
+        em_printfout("M8 backhaul STA credentials are open or carry no Network Key (auth type 0x%04x)", auth_type);
         return -1;
     }
 
@@ -5427,7 +5446,8 @@ int em_configuration_t::handle_encrypted_settings(unsigned int wsc_tlv_count, m2
                     bsta_pass, sizeof(bsta_pass)) == 0) &&
                     ((bss_type & (EM_MULTI_AP_EXT_BSS_BACKHAUL | EM_MULTI_AP_EXT_BSS_BSTA)) ==
                      (EM_MULTI_AP_EXT_BSS_BACKHAUL | EM_MULTI_AP_EXT_BSS_BSTA)) &&
-                    !(bss_type & EM_MULTI_AP_EXT_BSS_TEARDOWN) && (bsta_ssid[0] != '\0')) {
+                    !(bss_type & EM_MULTI_AP_EXT_BSS_TEARDOWN) && (bsta_ssid[0] != '\0') &&
+                    (bsta_auth != EM_AUTH_OPEN) && (bsta_pass[0] != '\0')) {
                 em_printfout("Backhaul M2 [%d] marks the backhaul STA, ssid '%s'", wsc_index, bsta_ssid);
                 m_bsta_cred.valid = true;
                 m_bsta_cred.auth_type = bsta_auth;

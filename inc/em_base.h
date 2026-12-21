@@ -371,6 +371,10 @@ static const mac_address_t EM_GLOBAL_MAC_ADDRESS = {0xff, 0xff, 0xff, 0xff, 0xff
 #define WIFI_SET_DISCONN_SCAN_NONE_STATE      "Device.WiFi.EM.SetDisconnScanNoneState"
 #endif
 
+#ifndef WIFI_EM_SET_ETH_BH_STATUS
+#define WIFI_EM_SET_ETH_BH_STATUS             "Device.WiFi.EM.SetEthBackhaulStatus"
+#endif
+
 #ifndef WIFI_EM_BACKHAUL_STEER
 #define WIFI_EM_BACKHAUL_STEER                "Device.WiFi.EM.BackhaulSteer"
 #endif

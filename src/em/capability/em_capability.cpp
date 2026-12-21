@@ -1912,6 +1912,8 @@ int em_capability_t::handle_ap_cap_report(unsigned char *buff, unsigned int len)
         }
     }
 
+    int m8_bsta_reconf = -1; // -1: AP Capability TLV not seen
+
     while (tmp_len > 0) {
         if (tmp_len < sizeof(em_tlv_t)) {
             em_printfout("Error: Truncated AP Capability Report TLV header");
@@ -1946,7 +1948,7 @@ int em_capability_t::handle_ap_cap_report(unsigned char *buff, unsigned int len)
             radio_info->unassociated_sta_link_mterics_nonopclass_inclusion_policy = ap_cap->unassociated_client_link_metrics_non_op_channels;
             radio_info->unassociated_sta_link_mterics_opclass_inclusion_policy = ap_cap->unassociated_client_link_metrics_op_channels;
             radio_info->support_rcpi_steering = ap_cap->rcpi_steering;
-            store_m8_bsta_reconfiguration(dm, ap_cap->m8_bsta_reconfiguration != 0);
+            m8_bsta_reconf = (ap_cap->m8_bsta_reconfiguration != 0) ? 1 : 0;
         } else if (tlv->type == em_tlv_type_ap_radio_basic_cap){
             em_printfout("Received AP Radio Basic Capability TLV");
             handle_ap_radio_basic_cap(tlv->value, htons(tlv->len));
@@ -2208,6 +2210,11 @@ int em_capability_t::handle_ap_cap_report(unsigned char *buff, unsigned int len)
         }
         tmp_len -= static_cast<unsigned int> (sizeof(em_tlv_t) + htons(tlv->len));
         tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+    }
+
+    // Radios added by later AP Radio Basic Capability TLVs start zeroed, apply once all exist
+    if (m8_bsta_reconf >= 0) {
+        store_m8_bsta_reconfiguration(dm, m8_bsta_reconf != 0);
     }
 
     /*if (em_msg_t(em_msg_type_ap_cap_rprt, em_profile_type_3, buff, len).validate(errors) == 0) {
