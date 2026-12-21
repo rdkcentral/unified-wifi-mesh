@@ -54,44 +54,58 @@ extern AlServiceAccessPoint* g_sap;
 
 void em_mgr_t::io_process(em_bus_event_type_t type, char *data, unsigned int len, em_cmd_params_t *params)
 {
-    em_event_t *evt;
-    em_bus_event_t *bevt;
+    if (len > EM_MAX_EVENT_DATA_LEN || (len > 0 && data == NULL)) {
+        em_printfout("%s: invalid payload (len=%u)", __func__, len);
+        return;
+    }
 
-    evt = static_cast<em_event_t *>(malloc(sizeof(em_event_t) + EM_MAX_EVENT_DATA_LEN));
+    em_event_t *evt = static_cast<em_event_t *>(malloc(sizeof(em_event_t) + EM_MAX_EVENT_DATA_LEN));
+    if (evt == NULL) {
+        em_printfout("%s: failed to allocate event", __func__);
+        return;
+    }
+
+    em_bus_event_t *bevt = &evt->u.bevt;
     evt->type = em_event_type_bus;
-    bevt = &evt->u.bevt;
     bevt->type = type;
     bevt->data_len = len;
 
-	if (data != NULL) {
-    	memcpy(bevt->u.subdoc.buff, data, len);
-	}
+    if (len > 0) {
+        memcpy(bevt->u.subdoc.buff, data, len);
+    }
 
-	if (params != NULL) {
-		memcpy(&bevt->params, params, sizeof(em_cmd_params_t));
-	}
+    if (params != NULL) {
+        memcpy(&bevt->params, params, sizeof(em_cmd_params_t));
+    }
 
     push_to_queue(evt);
 }
 
 void em_mgr_t::io_process(em_bus_event_type_t type, unsigned char *data, unsigned int len, em_cmd_params_t *params)
 {
-    em_event_t *evt;
-    em_bus_event_t *bevt;
+    if (len > EM_MAX_EVENT_DATA_LEN || (len > 0 && data == NULL)) {
+        em_printfout("%s: invalid payload (len=%u)", __func__, len);
+        return;
+    }
 
-    evt = static_cast<em_event_t *>(malloc(sizeof(em_event_t) + EM_MAX_EVENT_DATA_LEN));
+    em_event_t *evt = static_cast<em_event_t *>(malloc(sizeof(em_event_t) + EM_MAX_EVENT_DATA_LEN));
+    if (evt == NULL) {
+        em_printfout("%s: failed to allocate event", __func__);
+        return;
+    }
+
+    em_bus_event_t *bevt = &evt->u.bevt;
     evt->type = em_event_type_bus;
-    bevt = &evt->u.bevt;
     bevt->type = type;
     bevt->data_len = len;
 
-	if (data != NULL) {
-    	memcpy(bevt->u.raw_buff, data, len);
-	}
+    if (len > 0) {
+        memcpy(bevt->u.raw_buff, data, len);
+    }
 
-	if (params != NULL) {
-		memcpy(&bevt->params, params, sizeof(em_cmd_params_t));
-	}
+    if (params != NULL) {
+        memcpy(&bevt->params, params, sizeof(em_cmd_params_t));
+    }
 
     push_to_queue(evt);
 }
