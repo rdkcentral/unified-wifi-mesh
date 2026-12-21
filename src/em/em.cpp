@@ -1019,7 +1019,10 @@ bool em_t::trigger_sta_scan()
     em_scan_params_t scan_params;
     memset(&scan_params, 0, sizeof(em_scan_params_t));
     scan_params.num_op_classes = 0; // Will perform full scan
-    memcpy(scan_params.ruid, bsta_info->ruid.mac, sizeof(mac_address_t));
+    // The scan is requested on the bSTA interface (its MAC), not the radio MAC
+    memcpy(scan_params.ruid, bsta_info->sta_mac, sizeof(mac_address_t));
+    em_printfout("Scanning on bSTA mac=%s (radio %s)", util::mac_to_string(bsta_info->sta_mac).c_str(),
+        util::mac_to_string(bsta_info->ruid.mac).c_str());
     if (!m_mgr->send_scan_request(&scan_params, true, true)){
         em_printfout("Failed to start scan for building channel list");
         return false;
