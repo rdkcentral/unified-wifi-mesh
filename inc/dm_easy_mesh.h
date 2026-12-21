@@ -1361,6 +1361,14 @@ public:
 	em_bss_info_t* get_bsta_bss_info();
 
 	/**!
+	 * @brief Retrieves an enabled backhaul bSTA on the radio whose band contains the frequency.
+	 *
+	 * @param[in] freq_mhz Frequency in MHz.
+	 * @returns The matching bSTA BSS, or NULL if none is found.
+	 */
+	em_bss_info_t* get_bsta_bss_info_for_freq(unsigned int freq_mhz);
+
+	/**!
 	 * @brief Retrieves the enabled bSTA BSS that is associated to an upstream AP (non-zero BSSID).
 	 *        Falls back to get_bsta_bss_info() when none is associated.
 	 *

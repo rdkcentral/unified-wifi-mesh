@@ -3010,6 +3010,37 @@ em_bss_info_t* dm_easy_mesh_t::get_bsta_bss_info()
     return NULL;
 }
 
+em_bss_info_t* dm_easy_mesh_t::get_bsta_bss_info_for_freq(unsigned int freq_mhz)
+{
+    em_freq_band_t band;
+    if (freq_mhz >= 2400 && freq_mhz < 2500) {
+        band = em_freq_band_24;
+    } else if (freq_mhz >= 5000 && freq_mhz < 5900) {
+        band = em_freq_band_5;
+    } else if (freq_mhz >= 5925 && freq_mhz <= 7125) {
+        band = em_freq_band_6;
+    } else {
+        return NULL;
+    }
+
+    for (unsigned int i = 0; i < m_num_bss; i++) {
+        em_bss_info_t *bsta_info = this->get_bss_info(i);
+        if (!bsta_info) continue;
+        if (bsta_info->id.haul_type != em_haul_type_backhaul || bsta_info->vap_mode != em_vap_mode_sta) {
+            continue;
+        }
+        auto radio = this->get_radio(bsta_info->ruid.mac);
+        if (!radio || !radio->m_radio_info.enabled || !bsta_info->enabled) {
+            continue;
+        }
+        if (radio->m_radio_info.band != band) {
+            continue;
+        }
+        return bsta_info;
+    }
+    return NULL;
+}
+
 em_bss_info_t* dm_easy_mesh_t::get_associated_bsta_bss_info()
 {
     for (unsigned int i = 0; i < m_num_bss; i++) {

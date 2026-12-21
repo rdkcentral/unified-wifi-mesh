@@ -1983,8 +1983,18 @@ bool em_agent_t::send_backhaul_action_frame(uint8_t dest_mac[ETH_ALEN], uint8_t 
 
 
     const em_bss_info_t *bss_info = m_data_model.get_backhaul_bss_info();
-    em_printfout("Sending backhaul station action frame on frequency %d", frequency);
-    EM_ASSERT_NOT_NULL(bss_info, false, "No backhaul bsta info found");
+    em_t *al_node = get_al_node();
+    if (al_node != NULL && al_node->get_is_dpp_onboarding()) {
+        // Off-channel DPP action frames must use a bSTA on the target frequency's band.
+        bss_info = m_data_model.get_bsta_bss_info_for_freq(frequency);
+        if (bss_info == NULL) {
+            em_printfout("No bSTA for the band of frequency %u, not sending", frequency);
+            return false;
+        }
+    }
+    EM_ASSERT_NOT_NULL(bss_info, false, "No backhaul bss/bsta info found");
+    em_printfout("Sending backhaul %s action frame on VAP %u frequency %u",
+                 (bss_info->vap_mode == em_vap_mode_sta) ? "STA" : "AP", bss_info->vap_index, frequency);
 
     return send_action_frame(dest_mac, action_frame, action_frame_len, bss_info->vap_index, frequency, wait_time_ms);
 }
@@ -3322,20 +3332,22 @@ bool em_agent_t::try_start_dpp_onboarding()  {
         return false;
     }
 
-#if 0
-    em_bss_info_t* bsta_info = m_data_model.get_bsta_bss_info(); 
-    uint8_t* enrollee_mac = bsta_info->ruid.mac;
-#else
-    // TODO: Temporarily using the backhaul BSS info for enrollee MAC
-    // instead of the BSTA until off-channel action frames can be sent from a station.
-    em_bss_info_t* bss_info = m_data_model.get_backhaul_bss_info();
-    uint8_t* enrollee_mac = bss_info->bssid.mac;
-#endif
-
-    if (enrollee_mac == NULL || memcmp(enrollee_mac, ZERO_MAC_ADDR, ETH_ALEN) == 0) {
-        printf("%s:%d: Enrollee MAC address is not set, cannot start DPP onboarding\n", __func__, __LINE__);
+    // Prefer the 5 GHz bSTA for DPP onboarding; otherwise use any enabled backhaul bSTA.
+    em_bss_info_t* bss_info = m_data_model.get_bsta_bss_info_for_freq(5220);
+    if (bss_info == NULL) {
+        bss_info = m_data_model.get_bsta_bss_info();
+    }
+    if (bss_info == NULL) {
+        em_printfout("No enabled backhaul STA BSS found, cannot start DPP onboarding");
         return false;
     }
+    if (memcmp(bss_info->sta_mac, ZERO_MAC_ADDR, ETH_ALEN) == 0) {
+        em_printfout("Backhaul STA VAP %u has no valid STA MAC, cannot start DPP onboarding",
+                     bss_info->vap_index);
+        return false;
+    }
+    uint8_t* enrollee_mac = bss_info->sta_mac;
+    em_printfout("DPP Enrollee uses backhaul STA VAP %u", bss_info->vap_index);
 
     em_printf("Starting DPP onboarding for enrollee MAC: " MACSTRFMT " (RUID: " MACSTRFMT ")",
               MAC2STR(enrollee_mac), MAC2STR(bss_info->ruid.mac));

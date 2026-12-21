@@ -881,6 +881,16 @@ public:
 	static bool generate_dpp_boot_data(ec_data_t *boot_data, mac_addr_t al_mac,
                                        em_op_class_info_t *op_class_info = NULL);
 
+	/**
+	 * @brief Preferred channels advertised in the DPP URI channel list.
+	 */
+	static constexpr unsigned int DPP_URI_PREFERRED_FREQS[] = { 2437, 5220, 5745 };
+
+	/**
+	 * @brief Checks whether stored bootstrapping data is current for the supplied Enrollee MAC.
+	 */
+	static bool is_stored_boot_data_current(const ec_data_t *boot_data, const mac_addr_t al_mac);
+
     
 	/**
 	 * @brief Get the DPP bootstrapping data from "somewhere".
