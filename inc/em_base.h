@@ -2570,7 +2570,7 @@ typedef enum {
 
 typedef enum {
     em_vap_mode_ap,
-	em_vap_mode_sta
+    em_vap_mode_sta,
 } em_vap_mode_t;
 
 typedef struct {

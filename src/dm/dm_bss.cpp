@@ -76,6 +76,10 @@ int dm_bss_t::decode(const cJSON *obj, void *parent_id)
         snprintf(m_bss_info.timestamp, sizeof(m_bss_info.timestamp), "%s", cJSON_GetStringValue(tmp));
     }
 
+    if ((tmp = cJSON_GetObjectItem(obj, "VapMode")) != NULL) {
+        m_bss_info.vap_mode = static_cast<em_vap_mode_t>(tmp->valueint);
+    }
+
     if ((tmp = cJSON_GetObjectItem(obj, "UnicastBytesReceived")) != NULL) {
         m_bss_info.unicast_bytes_rcvd = static_cast<unsigned int> (tmp->valuedouble);
     }
