@@ -84,7 +84,7 @@ void em_net_node_t::set_node_array_value(em_network_node_t *node, char *fmt)
 	em_long_string_t value;
 	char *tmp, *remain;
 	em_network_node_data_type_t arrType = em_network_node_data_type_invalid;
-
+    bool child_limit_reached = false;
 	if (node->type == em_network_node_data_type_array_str) {
 		arrType = em_network_node_data_type_string;
 	} else if (node->type == em_network_node_data_type_array_num) {
@@ -115,6 +115,11 @@ void em_net_node_t::set_node_array_value(em_network_node_t *node, char *fmt)
 
 
 	while ((tmp = strstr(remain, ", ")) != NULL) {
+        if (node->num_children >= EM_MAX_DM_CHILDREN) {
+            fprintf(stderr, "%s:%d: maximum child count reached\n", __func__, __LINE__);
+            child_limit_reached = true;
+            break;
+        }
 		*tmp = 0;
 	
 		node->child[node->num_children] = static_cast<em_network_node_t *>(malloc(sizeof(em_network_node_t)));
@@ -131,9 +136,18 @@ void em_net_node_t::set_node_array_value(em_network_node_t *node, char *fmt)
 		remain = tmp + 2;	
 	}
 
+    if (child_limit_reached) {
+        return;
+    }
+
 	if ((tmp = strchr(remain, ']')) != NULL) {
 		*tmp = 0;
 	}
+
+    if (node->num_children >= EM_MAX_DM_CHILDREN) {
+        fprintf(stderr, "%s:%d: maximum child count reached\n", __func__, __LINE__);
+        return;
+    }
 
 	node->child[node->num_children] = static_cast<em_network_node_t *> (malloc(sizeof(em_network_node_t)));
 	memset(node->child[node->num_children], 0, sizeof(em_network_node_t));
@@ -479,6 +493,10 @@ int em_net_node_t::get_network_tree_node(cJSON *obj, em_network_node_t *root, un
     tmp_obj = child_obj;
 
     while (tmp_obj != NULL) {
+        if (root->num_children >= EM_MAX_DM_CHILDREN) {
+            fprintf(stderr, "%s:%d: maximum child count reached\n", __func__, __LINE__);
+            break;
+        }
 
         //TBD with details as this needs to be revisited
         sz = sizeof(em_network_node_t) * 2;
