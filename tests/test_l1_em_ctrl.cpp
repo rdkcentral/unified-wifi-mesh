@@ -3689,8 +3689,8 @@ TEST_F(em_ctrl_t_Test, get_all_em_for_al_mac_empty_map)
  */
 TEST_F(em_ctrl_t_Test, reset_listeners_empty_map) {
     std::cout << "Entering reset_listeners_empty_map test" << std::endl;
-    int highest_fd = ctrl.reset_listeners();
-    EXPECT_EQ(highest_fd, 0);
+    int highest_fd = ctrl.reset_listeners(false);
+    EXPECT_EQ(highest_fd, -1);
     std::cout << "Exiting reset_listeners_empty_map test" << std::endl;
 }
 /**
@@ -3731,8 +3731,8 @@ TEST_F(em_ctrl_t_Test, reset_listeners_only_non_al_nodes) {
     node2.media = em_media_type_ieee8023ab;
     em_t* n2 = ctrl.create_node(&node2, em_freq_band_5, &dm, false, em_profile_type_1, em_service_type_agent);
     ASSERT_NE(n2, nullptr);
-    int highest_fd = ctrl.reset_listeners();
-    EXPECT_EQ(highest_fd, 0);
+    int highest_fd = ctrl.reset_listeners(false);
+    EXPECT_EQ(highest_fd, -1);
     std::cout << "Exiting reset_listeners_only_non_al_nodes test" << std::endl;
 }
 /**
