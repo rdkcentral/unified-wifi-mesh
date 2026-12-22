@@ -371,6 +371,10 @@ static const mac_address_t EM_GLOBAL_MAC_ADDRESS = {0xff, 0xff, 0xff, 0xff, 0xff
 #define WIFI_SET_DISCONN_SCAN_NONE_STATE      "Device.WiFi.EM.SetDisconnScanNoneState"
 #endif
 
+#ifndef WIFI_EM_SET_ETH_BH_STATUS
+#define WIFI_EM_SET_ETH_BH_STATUS             "Device.WiFi.EM.SetEthBackhaulStatus"
+#endif
+
 #ifndef WIFI_EM_BACKHAUL_STEER
 #define WIFI_EM_BACKHAUL_STEER                "Device.WiFi.EM.BackhaulSteer"
 #endif
@@ -3020,6 +3024,7 @@ typedef struct {
     bool    unassociated_sta_link_mterics_opclass_inclusion_policy;
     bool    unassociated_sta_link_mterics_nonopclass_inclusion_policy;
     bool    support_rcpi_steering;
+    bool    support_m8_bsta_reconfiguration;
     em_long_string_t    chip_vendor;
     bool    ap_metrics_wifi6;
     int     transmit_power_limit;

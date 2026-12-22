@@ -33,6 +33,7 @@
 #include <sys/uio.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <cjson/cJSON.h>
@@ -1861,9 +1862,179 @@ void em_agent_t::handle_2s_tick()
     }
 }
 
+#define ETH_BACKHAUL_MAX_AGEING 9000
+
+static bool controller_reached_over_ethernet(const unsigned char *ctrl_mac)
+{
+    static const char *bridge = "brlan0";
+    char path[256];
+    struct {
+        unsigned char mac[6];
+        unsigned char port_no;
+        unsigned char is_local;
+        unsigned int ageing;
+        unsigned char port_hi;
+        unsigned char pad0;
+        unsigned short unused;
+    } entry;
+    int port = -1;
+
+    snprintf(path, sizeof(path), "/sys/class/net/%s/brforward", bridge);
+    FILE *fp = fopen(path, "r");
+    if (fp == NULL) {
+        return false;
+    }
+    while (fread(&entry, sizeof(entry), 1, fp) == 1) {
+        // ageing in 1/100 s
+        if ((memcmp(entry.mac, ctrl_mac, sizeof(entry.mac)) == 0) && !entry.is_local &&
+                (entry.ageing <= ETH_BACKHAUL_MAX_AGEING)) {
+            port = entry.port_no | (entry.port_hi << 8);
+            break;
+        }
+    }
+    fclose(fp);
+    if (port < 0) {
+        return false;
+    }
+
+    snprintf(path, sizeof(path), "/sys/class/net/%s/brif", bridge);
+    DIR *dir = opendir(path);
+    if (dir == NULL) {
+        return false;
+    }
+    bool ethernet = false;
+    struct dirent *de;
+    while ((de = readdir(dir)) != NULL) {
+        char buf[32] = {0};
+        if (de->d_name[0] == '.') {
+            continue;
+        }
+        snprintf(path, sizeof(path), "/sys/class/net/%s/brif/%s/port_no", bridge, de->d_name);
+        FILE *pf = fopen(path, "r");
+        if (pf == NULL) {
+            continue;
+        }
+        bool match = (fgets(buf, sizeof(buf), pf) != NULL) && (strtol(buf, NULL, 0) == port);
+        fclose(pf);
+        if (!match) {
+            continue;
+        }
+        snprintf(path, sizeof(path), "/sys/class/net/%s/carrier", de->d_name);
+        FILE *cf = fopen(path, "r");
+        bool carrier = (cf != NULL) && (fgets(buf, sizeof(buf), cf) != NULL) && (buf[0] == '1');
+        if (cf != NULL) {
+            fclose(cf);
+        }
+        snprintf(path, sizeof(path), "/sys/class/net/%s/phy80211", de->d_name);
+        ethernet = carrier && (access(path, F_OK) != 0);
+        break;
+    }
+    closedir(dir);
+    return ethernet;
+}
+
+void em_agent_t::process_backhaul_rediscovery()
+{
+    if (!m_rediscovery_pending) {
+        return;
+    }
+
+    // Wi-Fi backhaul: wait until a backhaul STA is associated
+    if ((m_eth_backhaul_status == 0) && (m_bsta_connected_mask.load() == 0)) {
+        return;
+    }
+
+    em_bus_event_t probe;
+    memset(&probe, 0, sizeof(probe));
+    probe.type = em_bus_event_type_dev_init;
+    if (m_orch->is_cmd_type_in_progress(&probe)) {
+        return;
+    }
+
+    wifi_bus_desc_t *desc = get_bus_descriptor();
+    raw_data_t data = {};
+    if ((desc == NULL) || (desc->bus_data_get_fn(&m_bus_hdl, WIFI_WEBCONFIG_INIT_DML_DATA, &data) != bus_error_success) ||
+            (data.raw_data.bytes == NULL)) {
+        em_printfout("Failed to read OneWifi data for rediscovery, retrying");
+        return;
+    }
+
+    em_printfout("Backhaul changed, restarting controller discovery");
+    io_process(em_bus_event_type_dev_init, reinterpret_cast<unsigned char *>(data.raw_data.bytes), data.raw_data_len);
+    free(data.raw_data.bytes);
+    m_rediscovery_pending = false;
+}
+
+int em_agent_t::sta_connection_cb(char *event_name, bus_data_prop_t *data, void *userData)
+{
+    unsigned int index = 0;
+
+    if ((event_name == NULL) || (data == NULL) || (data->value.raw_data.bytes == NULL) ||
+            (data->value.raw_data_len < sizeof(wifi_connection_status_t)) ||
+            (sscanf(event_name, "Device.WiFi.STA.%u.Connection.Status", &index) != 1) || (index == 0) || (index > 8)) {
+        return -1;
+    }
+
+    wifi_connection_status_t status;
+    memcpy(&status, data->value.raw_data.bytes, sizeof(status));
+    unsigned int bit = 1u << (index - 1);
+    if (status == wifi_connection_status_connected) {
+        g_agent.m_bsta_connected_mask.fetch_or(bit);
+    } else {
+        g_agent.m_bsta_connected_mask.fetch_and(~bit);
+    }
+    return 1;
+}
+
+void em_agent_t::update_eth_backhaul_status()
+{
+    const unsigned char *ctrl_mac = m_data_model.get_ctrl_al_interface_mac();
+    const unsigned char *own_mac = m_data_model.get_agent_al_interface_mac();
+    static const unsigned char zero_mac[6] = {0};
+
+    // A co-located controller shares the agent's AL MAC, and dev_init puts it in place of the
+    // controller until the next M2: only a different MAC is a real controller, keep the last one
+    if ((ctrl_mac != NULL) && (memcmp(ctrl_mac, zero_mac, sizeof(zero_mac)) != 0) &&
+            (memcmp(ctrl_mac, own_mac, sizeof(mac_address_t)) != 0)) {
+        memcpy(m_known_ctrl_mac, ctrl_mac, sizeof(m_known_ctrl_mac));
+    }
+
+    int status;
+    if (memcmp(m_known_ctrl_mac, zero_mac, sizeof(zero_mac)) == 0) {
+        if (m_eth_backhaul_status != -1) {
+            return;
+        }
+        status = 0;
+    } else {
+        status = controller_reached_over_ethernet(m_known_ctrl_mac) ? 1 : 0;
+    }
+    if (status == m_eth_backhaul_status) {
+        return;
+    }
+
+    wifi_bus_desc_t *desc = get_bus_descriptor();
+    if (desc == NULL) {
+        return;
+    }
+
+    raw_data_t data;
+    memset(&data, 0, sizeof(data));
+    data.data_type = bus_data_type_boolean;
+    data.raw_data.b = (status == 1);
+    data.raw_data_len = sizeof(bool);
+    if (desc->bus_set_fn(&m_bus_hdl, WIFI_EM_SET_ETH_BH_STATUS, &data) == 0) {
+        em_printfout("Ethernet backhaul status: %d", status);
+        m_rediscovery_pending = (m_eth_backhaul_status != -1);
+        m_eth_backhaul_status = status;
+    } else {
+        em_printfout("Failed to set Ethernet backhaul status %d", status);
+    }
+}
+
 void em_agent_t::handle_1s_tick()
 {
-
+    update_eth_backhaul_status();
+    process_backhaul_rediscovery();
 }
 
 void em_agent_t::handle_250ms_tick()
@@ -2178,6 +2349,14 @@ void em_agent_t::input_listener()
     if (desc->bus_event_subs_fn(&m_bus_hdl, "Device.WiFi.EM.BeaconReport", reinterpret_cast<void *>(&em_agent_t::beacon_report_cb), NULL, 0) != 0) {
         em_printfout("Error: bus get failed");
         return;
+    }
+
+    for (unsigned int i = 1; i <= EM_MAX_RADIO_PER_AGENT; i++) {
+        char sta_event[64];
+        snprintf(sta_event, sizeof(sta_event), "Device.WiFi.STA.%u.Connection.Status", i);
+        if (desc->bus_event_subs_fn(&m_bus_hdl, sta_event, reinterpret_cast<void *>(&em_agent_t::sta_connection_cb), nullptr, 0) != 0) {
+            em_printfout("Warning: Failed to subscribe to '%s'", sta_event);
+        }
     }
 
     if (desc->bus_event_subs_fn(&m_bus_hdl, "Device.WiFi.EM.AssociationStatus", reinterpret_cast<void *>(&em_agent_t::association_status_cb), nullptr, 0) != 0) {

@@ -182,6 +182,85 @@ static inline unsigned char get_bss_type_for_haul(em_haul_type_t haul_type)
     return (haul_type == em_haul_type_backhaul) ? EM_MULTI_AP_EXT_BSS_BACKHAUL : EM_MULTI_AP_EXT_BSS_FRONTHAUL;
 }
 
+/* Multi-AP IE value: EM+ backhaul M2 sets bit 6 + 7 (CORE_AIR_0017), M8 only bit 7 */
+static inline unsigned char get_multi_ap_ext_bss_type(em_haul_type_t haul_type, bool emplus_agent, bool m8)
+{
+    if (m8) {
+        return EM_MULTI_AP_EXT_BSS_BSTA;
+    }
+
+    unsigned char bss_type = get_bss_type_for_haul(haul_type);
+    if (emplus_agent && (haul_type == em_haul_type_backhaul)) {
+        bss_type = static_cast<unsigned char>(bss_type | EM_MULTI_AP_EXT_BSS_BSTA);
+    }
+    return bss_type;
+}
+
+static const unsigned char wfa_multi_ap_vendor_oui[EM_VENDOR_OUI_SIZE] = {0x00, 0x37, 0x2a};
+
+/* Extracts Multi-AP IE, auth type, SSID and network key from decrypted WSC encrypted settings */
+static int parse_wsc_cred_attrs(const unsigned char *plain, int plain_len, unsigned char *bss_type,
+        unsigned short *auth_type, char *ssid, size_t ssid_sz, char *pass, size_t pass_sz)
+{
+    int remaining = plain_len;
+    const unsigned char *pos = plain;
+
+    *bss_type = 0;
+    *auth_type = 0;
+    ssid[0] = '\0';
+    pass[0] = '\0';
+
+    while (remaining >= static_cast<int> (sizeof(data_elem_attr_t))) {
+        const data_elem_attr_t *attr = reinterpret_cast<const data_elem_attr_t *> (pos);
+        unsigned int attr_len = ntohs(attr->len);
+        unsigned short id = ntohs(attr->id);
+
+        if (static_cast<unsigned int> (remaining) < sizeof(data_elem_attr_t) + attr_len) {
+            em_printfout("Truncated WSC attribute 0x%04x in encrypted settings", id);
+            return -1;
+        }
+
+        if (id == attr_id_vendor_ext) {
+            if ((attr_len >= EM_VENDOR_OUI_SIZE) &&
+                (memcmp(attr->val, wfa_multi_ap_vendor_oui, EM_VENDOR_OUI_SIZE) == 0)) {
+                // WFA vendor extension: length delimited subelements follow the OUI
+                unsigned int off = EM_VENDOR_OUI_SIZE;
+                while (off + 2 <= attr_len) {
+                    unsigned int sub_id = attr->val[off];
+                    unsigned int sub_len = attr->val[off + 1];
+                    if (off + 2 + sub_len > attr_len) {
+                        break;
+                    }
+                    if ((sub_id == EM_MULTI_AP_EXT_SUBELEM_ID) && (sub_len == EM_MULTI_AP_EXT_SUBELEM_LEN)) {
+                        *bss_type = attr->val[off + 2];
+                        break;
+                    }
+                    off += 2 + sub_len;
+                }
+            }
+        } else if (id == attr_id_auth_type) {
+            if (attr_len == sizeof(unsigned short)) {
+                unsigned short auth;
+                memcpy(&auth, attr->val, sizeof(auth));
+                *auth_type = ntohs(auth);
+            }
+        } else if (id == attr_id_ssid) {
+            size_t n = (attr_len < ssid_sz - 1) ? attr_len : ssid_sz - 1;
+            memcpy(ssid, attr->val, n);
+            ssid[n] = '\0';
+        } else if (id == attr_id_network_key) {
+            size_t n = (attr_len < pass_sz - 1) ? attr_len : pass_sz - 1;
+            memcpy(pass, attr->val, n);
+            pass[n] = '\0';
+        }
+
+        remaining -= static_cast<int> (sizeof(data_elem_attr_t) + attr_len);
+        pos += sizeof(data_elem_attr_t) + attr_len;
+    }
+
+    return (*auth_type != 0) ? 0 : -1;
+}
+
 /* Translate WPS RF Band to 1905 AutoFreq Band */
 static int translate_from_rfband_to_band(uint8_t rfband)
 {
@@ -3249,6 +3328,58 @@ unsigned short em_configuration_t::create_m2_msg(unsigned char *buff, em_haul_ty
     return len;
 }
 
+unsigned short em_configuration_t::create_m8_msg(unsigned char *buff)
+{
+    unsigned char *tmp = buff;
+    unsigned short len = 0;
+    data_elem_attr_t *attr;
+    unsigned short size;
+    em_nonce_t nonce;
+    const unsigned char version2_ext[EM_VENDOR_OUI_SIZE + 3] = {0x00, 0x37, 0x2a, 0x00, 0x01, 0x20};
+
+    auto add_attr = [&](unsigned short id, const void *val, unsigned short sz) {
+        attr = reinterpret_cast<data_elem_attr_t *> (tmp);
+        attr->id = htons(id);
+        attr->len = htons(sz);
+        memcpy(attr->val, val, sz);
+        len = static_cast<unsigned short> (len + sizeof(data_elem_attr_t) + sz);
+        tmp += sizeof(data_elem_attr_t) + sz;
+    };
+
+    const unsigned char version = 0x10;
+    const unsigned char msg_type = em_wsc_msg_type_m8;
+
+    add_attr(attr_id_version, &version, 1);
+    add_attr(attr_id_msg_type, &msg_type, 1);
+    get_e_nonce(nonce);
+    add_attr(attr_id_enrollee_nonce, nonce, sizeof(em_nonce_t));
+    get_r_nonce(nonce);
+    add_attr(attr_id_registrar_nonce, nonce, sizeof(em_nonce_t));
+    add_attr(attr_id_public_key, get_r_public(), static_cast<unsigned short> (get_r_public_len()));
+    add_attr(attr_id_vendor_ext, version2_ext, sizeof(version2_ext));
+
+    attr = reinterpret_cast<data_elem_attr_t *> (tmp);
+    attr->id = htons(attr_id_encrypted_settings);
+    size = static_cast<unsigned short> (create_encrypted_settings(attr->val, em_haul_type_backhaul, true));
+    if (size == 0) {
+        return 0;
+    }
+    attr->len = htons(size);
+    len = static_cast<unsigned short> (len + sizeof(data_elem_attr_t) + size);
+    tmp += sizeof(data_elem_attr_t) + size;
+
+    m_m2_length = len;
+    memcpy(m_m2_msg, buff, m_m2_length);
+
+    attr = reinterpret_cast<data_elem_attr_t *> (tmp);
+    attr->id = htons(attr_id_authenticator);
+    size = static_cast<unsigned short> (create_authenticator(attr->val));
+    attr->len = htons(size);
+    len = static_cast<unsigned short> (len + sizeof(data_elem_attr_t) + size);
+
+    return len;
+}
+
 typedef enum
 {
     wifi_security_mode_wps_none = 0x0001, /**< No security. */
@@ -4309,6 +4440,22 @@ int em_configuration_t::create_autoconfig_wsc_m2_msg(unsigned char *buff, unsign
             dm->build_ap_mld_for_haul(static_cast<em_haul_type_t>(i), &m2_ap_mld_info[num_m2_ap_mld])) {
             num_m2_ap_mld++;
         }
+
+        // M8 for agents that signalled M8_bSTA_Reconfiguration; EM+ agents use Multi-AP IE bit 6 + 7
+        if ((i == em_haul_type_backhaul) && !peer_is_emplus_agent() &&
+                (radio->get_radio_info()->support_m8_bsta_reconfiguration)) {
+            tlv = reinterpret_cast<em_tlv_t *> (tmp);
+            tlv->type = em_tlv_type_wsc;
+            sz = create_m8_msg(tlv->value);
+            if (sz == 0) {
+                em_printfout("M8 for bSTA not created, skipping");
+            } else {
+                em_printfout("Added WSC M8 for backhaul STA provisioning");
+                tlv->len = htons(sz);
+                tmp += (sizeof(em_tlv_t) + sz);
+                len += static_cast<int> (sizeof(em_tlv_t) + sz);
+            }
+        }
     }
 
     if(is_m2_present == false) {
@@ -4919,6 +5066,29 @@ int em_configuration_t::handle_wsc_m1(unsigned char *buff, unsigned int len)
 
 }
 
+/* Message type attribute of a single WSC TLV payload (WSC attributes, no 1905 TLV header). */
+static em_wsc_msg_type_t get_wsc_tlv_msg_type(const unsigned char *value, unsigned int len)
+{
+    const unsigned char *pos = value;
+    unsigned int remaining = len;
+
+    while (remaining >= sizeof(data_elem_attr_t)) {
+        const data_elem_attr_t *attr = reinterpret_cast<const data_elem_attr_t *> (pos);
+        unsigned int attr_len = ntohs(attr->len);
+
+        if (remaining < sizeof(data_elem_attr_t) + attr_len) {
+            break;
+        }
+        if ((ntohs(attr->id) == attr_id_msg_type) && (attr_len >= 1)) {
+            return static_cast<em_wsc_msg_type_t> (attr->val[0]);
+        }
+        remaining -= static_cast<unsigned int> (sizeof(data_elem_attr_t) + attr_len);
+        pos += sizeof(data_elem_attr_t) + attr_len;
+    }
+
+    return em_wsc_msg_type_none;
+}
+
 int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned int len)
 {
     em_tlv_t *tlv;
@@ -4931,6 +5101,9 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
     em_raw_hdr_t *hdr = reinterpret_cast<em_raw_hdr_t *> (buff);
     em_tlv_t *ap_mld_tlv = NULL;
     m2ctrl_radioconfig radioconfig;
+
+    m_m8_msg_len = 0;
+    m_bsta_cred.valid = false;
 
     /* len must cover the fixed headers, or the subtraction below wraps and the TLV walk overruns. */
     if (len < static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t))) {
@@ -4958,6 +5131,15 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
             // Deferred until encrypted settings populate the SSID->haul map
             em_printfout("Found AP MLD details in message");
             ap_mld_tlv = tlv;
+        } else if ((tlv->type == em_tlv_type_wsc) && (get_wsc_tlv_msg_type(tlv->value, val_len) == em_wsc_msg_type_m8)) {
+            // decrypted after the M2s of this message, with the same keys
+            if (val_len <= sizeof(m_m8_msg)) {
+                memcpy(m_m8_msg, tlv->value, val_len);
+                m_m8_msg_len = val_len;
+                em_printfout("Received WSC M8, len: %u", val_len);
+            } else {
+                em_printfout("WSC M8 too long (%u), ignoring", val_len);
+            }
         } else if (tlv->type == em_tlv_type_wsc) {
             em_printfout("Handle wsc TLV, count: %d", wsc_tlv_count);
             //Storing m2 address and length in static variable;
@@ -5005,11 +5187,39 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
         handle_ap_mld_config_tlv(ap_mld_tlv->value, ntohs(ap_mld_tlv->len));
     }
 
+    // M8 takes precedence over the Multi-AP IE of the M2
+    if (m_m8_msg_len != 0) {
+        if (handle_wsc_m8(m_m8_msg, m_m8_msg_len) != 0) {
+            em_printfout("Failed to handle WSC M8, backhaul STA is not provisioned from it");
+        }
+        m_m8_msg_len = 0;
+    }
+
     if (em_get_ext_hooks()->intercept_agent_event(static_cast<em_t *> (this), em_bus_event_type_m2ctrl_configuration,
             reinterpret_cast<unsigned char *> (&radioconfig), sizeof(radioconfig)) == false) {
         get_mgr()->io_process(em_bus_event_type_m2ctrl_configuration, reinterpret_cast<unsigned char *> (&radioconfig), sizeof(radioconfig));
         set_state(em_state_agent_owconfig_pending);
     }
+
+    // CORE_AIR_0017: only stores the credentials, OneWifi connects when there is no Ethernet backhaul
+    // A co-located agent has no backhaul STA to provision, its controller is on this device
+    em_interface_name_t ctrl_ifname;
+    // The AL MAC may have no kernel interface, so compare with the agent AL MAC as well
+    bool ctrl_is_local = (memcmp(&hdr->src, get_data_model()->get_agent_al_interface_mac(), sizeof(mac_address_t)) == 0) ||
+            (dm_easy_mesh_t::name_from_mac_address(&hdr->src, ctrl_ifname) == 0);
+
+    if (m_bsta_cred.valid && !ctrl_is_local) {
+        std::vector<std::string> bsta_akms;
+        if (m_bsta_cred.auth_type != 0) {
+            bsta_akms = convert_wps_authtype_to_akm_strings(m_bsta_cred.auth_type);
+        }
+        if (!static_cast<em_t *> (this)->bsta_set_credentials(m_bsta_cred.ssid, m_bsta_cred.pass, bsta_akms, get_radio_interface_mac())) {
+            em_printfout("Failed to provision backhaul STA with ssid '%s'", m_bsta_cred.ssid);
+        }
+    }
+    m_bsta_cred.valid = false;
+    m_bsta_cred.auth_type = 0;
+    memset(m_bsta_cred.pass, 0, sizeof(m_bsta_cred.pass));
 
     dm = get_data_model();
     //Commit controller mac address
@@ -5027,6 +5237,98 @@ int em_configuration_t::handle_autoconfig_wsc_m2(unsigned char *buff, unsigned i
 #endif
         }
     }
+    return 0;
+}
+
+int em_configuration_t::handle_wsc_m8(unsigned char *buff, unsigned int len)
+{
+    data_elem_attr_t *attr = reinterpret_cast<data_elem_attr_t *> (buff);
+    unsigned int remaining = len;
+    unsigned char enc[MAX_EM_BUFF_SZ];
+    unsigned int enc_len = 0;
+    unsigned char bss_type = 0;
+    unsigned short auth_type = 0;
+    char ssid[sizeof(m_bsta_cred.ssid)];
+    char pass[sizeof(m_bsta_cred.pass)];
+    uint32_t plain_len;
+
+    em_printfout("Parsing m8 message, len: %u", len);
+
+    while (remaining >= sizeof(data_elem_attr_t)) {
+        unsigned int attr_len = ntohs(attr->len);
+        unsigned short id = ntohs(attr->id);
+
+        if (remaining < sizeof(data_elem_attr_t) + attr_len) {
+            em_printfout("Truncated WSC attribute 0x%04x in M8", id);
+            return -1;
+        }
+
+        if (id == attr_id_msg_type) {
+            if ((attr_len < 1) || (attr->val[0] != em_wsc_msg_type_m8)) {
+                return -1;
+            }
+        } else if (id == attr_id_registrar_nonce) {
+            if (attr_len != sizeof(em_nonce_t)) {
+                em_printfout("Invalid Registrar Nonce length %u in M8", attr_len);
+                return -1;
+            }
+            set_r_nonce(attr->val, attr_len);
+        } else if (id == attr_id_public_key) {
+            if (attr_len != DH_KEY_SZ) {
+                em_printfout("Invalid Public Key length %u in M8", attr_len);
+                return -1;
+            }
+            set_r_public(attr->val, attr_len);
+        } else if (id == attr_id_encrypted_settings) {
+            if (attr_len > sizeof(enc)) {
+                em_printfout("M8 encrypted settings too long (%u)", attr_len);
+                return -1;
+            }
+            memcpy(enc, attr->val, attr_len);
+            enc_len = attr_len;
+        }
+
+        remaining -= static_cast<unsigned int> (sizeof(data_elem_attr_t) + attr_len);
+        attr = reinterpret_cast<data_elem_attr_t *> (reinterpret_cast<unsigned char *> (attr) + sizeof(data_elem_attr_t) + attr_len);
+    }
+
+    if (enc_len <= AES_BLOCK_SIZE) {
+        em_printfout("No encrypted settings in M8");
+        return -1;
+    }
+
+    if (compute_keys(get_r_public(), static_cast<short unsigned int> (get_r_public_len()), get_e_private(), static_cast<short unsigned int> (get_e_private_len())) != 1) {
+        em_printfout("Keys computation failed for M8");
+        return -1;
+    }
+
+    if ((plain_len = em_crypto_t::platform_aes_128_cbc_decrypt(m_key_wrap_key, enc, enc + AES_BLOCK_SIZE,
+            enc_len - AES_BLOCK_SIZE)) == 0) {
+        em_printfout("Platform decrypt failed for M8");
+        return -1;
+    }
+
+    if (parse_wsc_cred_attrs(enc + AES_BLOCK_SIZE, static_cast<int> (plain_len), &bss_type, &auth_type, ssid, sizeof(ssid), pass, sizeof(pass)) != 0) {
+        em_printfout("Malformed M8 encrypted settings");
+        return -1;
+    }
+
+    if (!(bss_type & EM_MULTI_AP_EXT_BSS_BSTA) || (bss_type & EM_MULTI_AP_EXT_BSS_TEARDOWN) || (ssid[0] == '\0')) {
+        em_printfout("M8 does not carry backhaul STA credentials (bss_type 0x%02x)", bss_type);
+        return -1;
+    }
+
+    if ((auth_type == EM_AUTH_OPEN) || (pass[0] == '\0')) {
+        em_printfout("M8 backhaul STA credentials are open or carry no Network Key (auth type 0x%04x)", auth_type);
+        return -1;
+    }
+
+    em_printfout("M8 provisions backhaul STA with ssid '%s' auth type 0x%04x", ssid, auth_type);
+    m_bsta_cred.valid = true;
+    m_bsta_cred.auth_type = auth_type;
+    snprintf(m_bsta_cred.ssid, sizeof(m_bsta_cred.ssid), "%s", ssid);
+    snprintf(m_bsta_cred.pass, sizeof(m_bsta_cred.pass), "%s", pass);
+
     return 0;
 }
 
@@ -5058,6 +5360,7 @@ int em_configuration_t::handle_encrypted_settings(unsigned int wsc_tlv_count, m2
             em_printfout("Platform decrypt failed for wsc_tlv:%d", wsc_index);
             return -1;
         }
+        int tmp_plain_len = plain_len;
 
         attr = reinterpret_cast<data_elem_attr_t *> (plain);
         tmp_len = plain_len;
@@ -5131,6 +5434,27 @@ int em_configuration_t::handle_encrypted_settings(unsigned int wsc_tlv_count, m2
             attr = reinterpret_cast<data_elem_attr_t *> (reinterpret_cast<unsigned char *>(attr) + sizeof(data_elem_attr_t) + htons(attr->len));
         }
         radioconfig.noofbssconfig++;
+
+        // CORE_AIR_0017: Multi-AP IE bit 6 + 7 on the backhaul M2
+        {
+            unsigned char bss_type = 0;
+            unsigned short bsta_auth = 0;
+            char bsta_ssid[sizeof(m_bsta_cred.ssid)];
+            char bsta_pass[sizeof(m_bsta_cred.pass)];
+
+            if ((parse_wsc_cred_attrs(plain, tmp_plain_len, &bss_type, &bsta_auth, bsta_ssid, sizeof(bsta_ssid),
+                    bsta_pass, sizeof(bsta_pass)) == 0) &&
+                    ((bss_type & (EM_MULTI_AP_EXT_BSS_BACKHAUL | EM_MULTI_AP_EXT_BSS_BSTA)) ==
+                     (EM_MULTI_AP_EXT_BSS_BACKHAUL | EM_MULTI_AP_EXT_BSS_BSTA)) &&
+                    !(bss_type & EM_MULTI_AP_EXT_BSS_TEARDOWN) && (bsta_ssid[0] != '\0') &&
+                    (bsta_auth != EM_AUTH_OPEN) && (bsta_pass[0] != '\0')) {
+                em_printfout("Backhaul M2 [%d] marks the backhaul STA, ssid '%s'", wsc_index, bsta_ssid);
+                m_bsta_cred.valid = true;
+                m_bsta_cred.auth_type = bsta_auth;
+                snprintf(m_bsta_cred.ssid, sizeof(m_bsta_cred.ssid), "%s", bsta_ssid);
+                snprintf(m_bsta_cred.pass, sizeof(m_bsta_cred.pass), "%s", bsta_pass);
+            }
+        }
     }
 
     em_printfout("##num bss configuration=%d", radioconfig.noofbssconfig);
@@ -6038,7 +6362,17 @@ int em_configuration_t::handle_agent_list_msg(uint8_t *buff, unsigned int len, u
     return 0;
 }
 
-int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_type_t haul_type)
+bool em_configuration_t::peer_is_emplus_agent()
+{
+    if (get_service_type() != em_service_type_ctrl) {
+        return false;
+    }
+
+    dm_easy_mesh_t *agent_dm = get_mgr()->get_data_model(GLOBAL_NET_ID, get_peer_mac());
+    return (agent_dm != NULL) && (agent_dm->get_device_info()->is_emplus_agent != 0);
+}
+
+int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_type_t haul_type, bool m8)
 {
     data_elem_attr_t *attr;
     short len = 0;
@@ -6108,7 +6442,7 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     memcpy(reinterpret_cast<char *> (attr->val), wfa_vendor_oui_local, EM_VENDOR_OUI_SIZE);
     attr->val[EM_VENDOR_OUI_SIZE] = static_cast<unsigned char> (EM_MULTI_AP_EXT_SUBELEM_ID); // Multi-AP subelement id
     attr->val[EM_VENDOR_OUI_SIZE + 1] = static_cast<unsigned char> (EM_MULTI_AP_EXT_SUBELEM_LEN);
-    attr->val[EM_VENDOR_OUI_SIZE + 2] = static_cast<unsigned char> (get_bss_type_for_haul(haul_type));
+    attr->val[EM_VENDOR_OUI_SIZE + 2] = get_multi_ap_ext_bss_type(haul_type, peer_is_emplus_agent(), m8);
 
     len += static_cast<short> (sizeof(data_elem_attr_t) + size);
     tmp += (sizeof(data_elem_attr_t) + size);
@@ -7176,6 +7510,8 @@ em_configuration_t::em_configuration_t() :
     m_m2_authenticator_len{},
     m_m2_encrypted_settings{},
     m_m2_encrypted_settings_len{},
+    m_m8_msg{},
+    m_bsta_cred{},
     m_crypto{},
     m_auth_key{},
     m_key_wrap_key{},

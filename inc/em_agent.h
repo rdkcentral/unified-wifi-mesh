@@ -29,6 +29,7 @@
 #include "bus.h"
 
 #include <string>
+#include <atomic>
 
 #ifdef AL_SAP
 #define DATA_SOCKET_PATH "/tmp/al_data_socket"
@@ -429,6 +430,11 @@ public:
 	 */
 	bool ethernet_onboarding = false;
 
+	int m_eth_backhaul_status = -1;
+	mac_address_t m_known_ctrl_mac = {0};
+	bool m_rediscovery_pending = false;
+	std::atomic<unsigned int> m_bsta_connected_mask{0};
+
 	/**!
 	 * @brief Listens for input events and processes them accordingly.
 	 *
@@ -521,6 +527,15 @@ public:
 	 * @note This only works when OneWifi is in the disconnected steady state.
 	 */
 	bool set_disconnected_scan_none_state() override;
+
+	/** @brief Tells OneWifi whether the controller is reached over Ethernet, on change only. */
+	void update_eth_backhaul_status();
+
+	/** @brief After a backhaul change, restarts controller discovery (dev_init) once the new link is up. */
+	void process_backhaul_rediscovery();
+
+	/** @brief OneWifi backhaul STA connection status event, tracks which backhaul STAs are connected. */
+	static int sta_connection_cb(char *event_name, bus_data_prop_t *data, void *userData);
 
 	/**
 	 * @brief Send a scan request to OneWifi

@@ -1106,6 +1106,9 @@ class em_configuration_t {
 	 * @note Ensure that the buffer is properly allocated and the haul type is valid before calling this function.
 	 */
 	unsigned short create_m2_msg(unsigned char *buff, em_haul_type_t haul_type);
+
+	/** @brief Creates the WSC M8 carrying the backhaul STA credentials (EasyMesh 5.2.5). */
+	unsigned short create_m8_msg(unsigned char *buff);
     
 	virtual unsigned short create_traffic_separation_policy_tlv(unsigned char *buff) = 0;
     
@@ -1690,6 +1693,18 @@ private:
     unsigned char m_m2_encrypted_settings[em_haul_type_max][MAX_EM_BUFF_SZ];
     unsigned int m_m2_encrypted_settings_len[em_haul_type_max];
 
+    /* WSC M8 of the AP-Autoconfiguration WSC message being handled */
+    unsigned char m_m8_msg[MAX_EM_BUFF_SZ];
+    unsigned int m_m8_msg_len = 0;
+
+    /* Backhaul STA credentials from the controller (M2 Multi-AP IE bit 6 + 7, or M8) */
+    struct {
+        bool valid = false;
+        unsigned short auth_type = 0;
+        char ssid[sizeof(em_long_string_t)] = {0};
+        char pass[sizeof(em_long_string_t)] = {0};
+    } m_bsta_cred;
+
 public:
 
 	/* Parse a received AKM Suite Capabilities TLV and store per-BSS AKMs derived
@@ -1831,6 +1846,9 @@ public:
 	 * before calling this function.
 	 */
 	int handle_encrypted_settings(unsigned int wsc_tlv_count, m2ctrl_radioconfig& radioconfig);
+
+	/** @brief Decrypts a WSC M8 into m_bsta_cred, after the M2 of the same message was handled. */
+	int handle_wsc_m8(unsigned char *buff, unsigned int len);
     
 	/**!
 	 * @brief Creates encrypted settings based on the provided buffer and haul type.
@@ -1846,7 +1864,10 @@ public:
 	 *
 	 * @note Ensure that the buffer is properly allocated before calling this function.
 	 */
-	int create_encrypted_settings(unsigned char *buff, em_haul_type_t haul_type);
+	int create_encrypted_settings(unsigned char *buff, em_haul_type_t haul_type, bool m8 = false);
+
+	/** @brief Controller side: is the peer agent an EM+ agent. */
+	bool peer_is_emplus_agent();
     
 	/**!
 	 * @brief Creates an authenticator using the provided buffer.
