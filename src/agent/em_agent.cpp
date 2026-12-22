@@ -171,34 +171,33 @@ void em_agent_t::handle_dev_init(em_bus_event_t *evt)
        return;
     }
 
-    // Iterate through all of the BSSs and subscribe to receive management action frames
+    // Subscribe to both possible role-specific VAP classes because an onboarding enrollee later
+    // becomes a proxy agent in the same process. The receive callback enforces the active role.
     for (unsigned int bss_idx = 0; bss_idx < m_data_model.m_num_bss; bss_idx++) {
         auto bss_info = m_data_model.get_bss_info(bss_idx);
+        if (bss_info == NULL) {
+            continue;
+        }
         unsigned int vap_index = bss_info->vap_index; // The actual OneWifi VAP index
 
-// TODO: TEMP CODE: 
-//  Since HE-BUS can only subscribe to one index path at a time, we will only be subscribing to the backhaul BSSs
-//  Once HE-BUS supports multiple index paths or is no-longer used, this can be removed...
-        if (bss_info->id.haul_type != em_haul_type_backhaul) {
-            continue; // Only subscribe for backhaul BSSs
+        bool is_dpp_vap =
+            (bss_info->id.haul_type == em_haul_type_backhaul &&
+             bss_info->vap_mode == em_vap_mode_sta) ||
+            (bss_info->id.haul_type == em_haul_type_fronthaul &&
+             bss_info->vap_mode == em_vap_mode_ap);
+        if (!is_dpp_vap) {
+            continue;
         }
-        // TODO: Will need to come back to once Mediatek supports sending off-channel action frames in STA mode
-        if (bss_info->vap_mode != em_vap_mode_ap) {
-            continue; // Only subscribe for AP mode
-        }
-// END: TEMP CODE
-
 
         std::string path = "Device.WiFi.AccessPoint." + std::to_string(vap_index + 1) + ".RawFrame.Mgmt.Action.Rx";
         if (desc->bus_event_subs_fn(&m_bus_hdl, path.c_str(), reinterpret_cast<void *>(&em_agent_t::mgmt_action_frame_cb), NULL, 0) != 0) {
             em_printfout("Subscription failed for path %s", path.c_str());
             continue;
         }
-        em_printfout("Subscribed to receive management action frames for VAP %d", vap_index);
-
-        // TEMP CODE:
-        break;
-        // END TEMP CODE
+        em_printfout("Subscribed to receive management action frames for %s VAP %d",
+                     bss_info->vap_mode == em_vap_mode_sta
+                         ? "DPP enrollee bSTA" : "DPP proxy fronthaul AP",
+                     vap_index);
     }
 
     if (do_start_dpp_onboarding) {
@@ -724,7 +723,7 @@ void em_agent_t::handle_recv_gas_frame(em_bus_event_t *evt)
         printf("Received GAS action frame with broadcast destination MAC address\n");
     } else {
         // Dest MAC is not necsessarily the same as the radio node's MAC address, so we need to look it up
-        em_bss_info_t* dest_bss = m_data_model.get_bss_info_with_mac(mgmt_frame->da);
+        em_bss_info_t* dest_bss = find_bss_for_rx_da(mgmt_frame->da);
         if (dest_bss == NULL) {
             em_printfout("No BSS found for dest mac %s\n", dest_mac_str.c_str());
             return;
@@ -808,8 +807,27 @@ void em_agent_t::handle_recv_gas_frame(em_bus_event_t *evt)
     }
 }
 
+em_bss_info_t *em_agent_t::find_bss_for_rx_da(mac_address_t da)
+{
+    em_bss_info_t *bss = m_data_model.get_bss_info_with_mac(da);
+    if (bss != NULL) {
+        return bss;
+    }
+    for (unsigned int i = 0; i < m_data_model.m_num_bss; i++) {
+        em_bss_info_t *b = m_data_model.get_bss_info(i);
+        if (b != NULL && b->vap_mode == em_vap_mode_sta && memcmp(b->sta_mac, da, ETH_ALEN) == 0) {
+            return b;
+        }
+    }
+    return NULL;
+}
+
 void em_agent_t::handle_recv_wfa_action_frame(em_bus_event_t *evt)
 {
+    if (!evt || evt->data_len < sizeof(wifi_frame_t)) {
+        em_printfout("Missing or truncated Wi-Fi frame metadata");
+        return;
+    }
     uint8_t* mgmt_frame_buff = reinterpret_cast<uint8_t*>(evt->u.raw_buff);
     size_t frame_len = evt->data_len;
     unsigned int recv_freq = 0;
@@ -852,7 +870,7 @@ void em_agent_t::handle_recv_wfa_action_frame(em_bus_event_t *evt)
         em_printfout("Received WFA action frame with broadcast destination MAC address");
     } else {
         // Dest MAC is not necsessarily the same as the radio node's MAC address, so we need to look it up
-        em_bss_info_t* dest_bss = m_data_model.get_bss_info_with_mac(mgmt_frame->da);
+        em_bss_info_t* dest_bss = find_bss_for_rx_da(mgmt_frame->da);
         if (dest_bss == NULL) {
             em_printfout("No BSS found for dest mac %s", dest_mac_str.c_str());
             return;
@@ -877,8 +895,9 @@ void em_agent_t::handle_recv_wfa_action_frame(em_bus_event_t *evt)
         em_printfout("Received DPP action frame");
         em_t* al_node = get_al_node();
 
-        if (al_node != NULL) {
-            if (!al_node->get_ec_mgr().handle_recv_ec_action_frame(ec_frame, full_action_frame_len, mgmt_frame->sa, recv_freq)) {
+        if (al_node != NULL && al_node->m_ec_manager) {
+            bool handled = al_node->get_ec_mgr().handle_recv_ec_action_frame(ec_frame, full_action_frame_len, mgmt_frame->sa, recv_freq);
+            if (!handled) {
                 em_printfout("EC manager failed to handle action frame!");
             }
             return;
@@ -1963,10 +1982,26 @@ bool em_agent_t::refresh_current_radio_data(const unsigned char *ruid)
 bool em_agent_t::send_backhaul_action_frame(uint8_t dest_mac[ETH_ALEN], uint8_t *action_frame, size_t action_frame_len, unsigned int frequency, unsigned int wait_time_ms) {
 
 
-    const em_bss_info_t *bss_info = m_data_model.get_backhaul_bss_info();
-    em_printfout("Sending backhaul station action frame on frequency %d", frequency);
-    EM_ASSERT_NOT_NULL(bss_info, false, "No backhaul bsta info found");
+    const em_bss_info_t *bss_info = NULL;
+    em_t *al_node = get_al_node();
+    bool is_enrollee = (al_node != NULL && al_node->get_is_dpp_onboarding());
 
+    if (is_enrollee) {
+        // DPP Enrollee: off-channel TX only works from the bSTA of the frequency's band
+        // (e.g. ch 44/149 -> 5 GHz bSTA wifi1.3, ch 6 -> 2.4 GHz bSTA wifi0.3).
+        bss_info = m_data_model.get_bsta_bss_info_for_freq(frequency);
+        if (bss_info == NULL) {
+            return false;
+        }
+    } else if (frequency != 0) {
+        // Proxy Agent exchanges use the fronthaul AP on the enrollee's receive band.
+        bss_info = m_data_model.get_fronthaul_ap_bss_info_for_freq(frequency);
+    } else {
+        bss_info = m_data_model.get_fronthaul_ap_bss_info();
+    }
+    EM_ASSERT_NOT_NULL(bss_info, false,
+        is_enrollee ? "No bSTA VAP available for DPP enrollee transmission"
+                    : "No fronthaul AP VAP available for DPP proxy transmission");
     return send_action_frame(dest_mac, action_frame, action_frame_len, bss_info->vap_index, frequency, wait_time_ms);
 }
 
@@ -2483,10 +2518,38 @@ int em_agent_t::beacon_report_cb(char *event_name, bus_data_prop_t *data, void *
 int em_agent_t::mgmt_action_frame_cb(char *event_name, bus_data_prop_t *data, void *userData)
 {
     (void)userData;
-    em_printfout("Received Frame data for event [%s] and data of len: %d",event_name, data->value.raw_data_len);
 
     EM_ASSERT_MSG_TRUE(data != NULL && data->value.raw_data.bytes != NULL && data->value.raw_data_len > 0, -1,
                    "Invalid data in mgmt_action_frame_cb");
+
+    unsigned int vap_instance = 0;
+    if (event_name == nullptr ||
+        sscanf(event_name, "Device.WiFi.AccessPoint.%u.", &vap_instance) != 1 ||
+        vap_instance == 0) {
+        em_printfout("Invalid management action frame event path");
+        return -1;
+    }
+
+    em_t *al_node = g_agent.get_al_node();
+    bool is_enrollee = (al_node != nullptr && al_node->get_is_dpp_onboarding());
+    em_bss_info_t *rx_bss = nullptr;
+    for (unsigned int i = 0; i < g_agent.m_data_model.m_num_bss; i++) {
+        em_bss_info_t *candidate = g_agent.m_data_model.get_bss_info(i);
+        if (candidate != nullptr && candidate->vap_index + 1 == vap_instance) {
+            rx_bss = candidate;
+            break;
+        }
+    }
+
+    bool is_expected_vap = rx_bss != nullptr &&
+        (is_enrollee
+            ? (rx_bss->id.haul_type == em_haul_type_backhaul &&
+               rx_bss->vap_mode == em_vap_mode_sta)
+            : (rx_bss->id.haul_type == em_haul_type_fronthaul &&
+               rx_bss->vap_mode == em_vap_mode_ap));
+    if (!is_expected_vap) {
+        return 0;
+    }
 
     uint8_t* mgmt_frame_data = reinterpret_cast<uint8_t *>(data->value.raw_data.bytes);
     unsigned int mgmt_hdr_len = data->value.raw_data_len;
