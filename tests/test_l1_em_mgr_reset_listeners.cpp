@@ -152,7 +152,7 @@ protected:
     }
     int run() {
         snapshot();
-        int highest = mgr.reset_listeners();
+        int highest = mgr.reset_listeners(false);
         expect_neighbours_untouched();
         return highest;
     }
@@ -160,13 +160,13 @@ protected:
 
 TEST_F(em_mgr_reset_listeners_Test, NegativeDescriptorIsExcluded) {
     add_em(mgr, "al-1", -1, true);
-    EXPECT_EQ(run(), 0);
+    EXPECT_EQ(run(), -1);
     EXPECT_EQ(bits_set(), 0);
 }
 
 TEST_F(em_mgr_reset_listeners_Test, DescriptorEqualToFdSetsizeIsExcluded) {
     add_em(mgr, "al-1", FD_SETSIZE, true);
-    EXPECT_EQ(run(), 0);
+    EXPECT_EQ(run(), -1);
     EXPECT_EQ(bits_set(), 0);
 }
 
@@ -175,7 +175,7 @@ TEST_F(em_mgr_reset_listeners_Test, DescriptorsFarOutsideTheSetAreExcluded) {
     add_em(mgr, "al-2", 100000, true);
     add_em(mgr, "al-3", INT_MAX, true);
     add_em(mgr, "al-4", INT_MIN, true);
-    EXPECT_EQ(run(), 0);
+    EXPECT_EQ(run(), -1);
     EXPECT_EQ(bits_set(), 0);
 }
 
