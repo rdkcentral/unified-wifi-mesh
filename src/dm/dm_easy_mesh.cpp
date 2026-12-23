@@ -119,6 +119,7 @@ dm_easy_mesh_t& dm_easy_mesh_t::operator = (dm_easy_mesh_t const& obj)
         }
     }
 
+
     if (obj.m_policy_map != NULL && m_policy_map != NULL) {
         dm_policy_t *policy = static_cast<dm_policy_t *> (hash_map_get_first(obj.m_policy_map));
         while (policy != NULL) {
@@ -127,9 +128,30 @@ dm_easy_mesh_t& dm_easy_mesh_t::operator = (dm_easy_mesh_t const& obj)
         }
     }
 
-    m_num_ap_mld = obj.m_num_ap_mld;
-    for (unsigned int i = 0; i < EM_MAX_AP_MLD; i++) {
-        m_ap_mld[i] = obj.m_ap_mld[i];
+    // Replace AP MLD map contents with a deep copy from obj
+    if (m_ap_mld_map == NULL) {
+        m_ap_mld_map = hash_map_create();
+    } else {
+        dm_ap_mld_t *ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_first(m_ap_mld_map));
+        while (ap_mld != NULL) {
+            dm_ap_mld_t *next = static_cast<dm_ap_mld_t *> (hash_map_get_next(m_ap_mld_map, ap_mld));
+            em_long_string_t key;
+            dm_easy_mesh_t::get_ap_mld_key(get_agent_al_interface_mac(), ap_mld->m_ap_mld_info.haul_type, key, sizeof(key));
+            delete static_cast<dm_ap_mld_t *> (hash_map_remove(m_ap_mld_map, key));
+            ap_mld = next;
+        }
+    }
+
+    if (obj.m_ap_mld_map != NULL && m_ap_mld_map != NULL) {
+        dm_ap_mld_t *ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_first(obj.m_ap_mld_map));
+        em_long_string_t key;
+        while (ap_mld != NULL) {
+            dm_ap_mld_t *copy = new dm_ap_mld_t(*ap_mld);
+            dm_easy_mesh_t::get_ap_mld_key(get_agent_al_interface_mac(),
+                copy->m_ap_mld_info.haul_type, key, sizeof(key));
+            hash_map_put(m_ap_mld_map, strdup(key), copy);
+            ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_next(obj.m_ap_mld_map, ap_mld));
+        }
     }
 
     m_num_assoc_sta_mld = obj.m_num_assoc_sta_mld;
@@ -137,6 +159,8 @@ dm_easy_mesh_t& dm_easy_mesh_t::operator = (dm_easy_mesh_t const& obj)
         m_assoc_sta_mld[i] = obj.m_assoc_sta_mld[i];
     }
 
+    m_bsta_mld_present = obj.m_bsta_mld_present;
+    m_bsta_mld.m_bsta_mld_info = obj.m_bsta_mld.m_bsta_mld_info;
 
     for (unsigned int i = 0; i < EM_MLO_POLICY_HAUL_COUNT; i++) {
         m_mlo_policy[i] = obj.m_mlo_policy[i];
@@ -306,16 +330,28 @@ int dm_easy_mesh_t::commit_config(dm_easy_mesh_t& dm, em_commit_target_t target)
 			}
 		}
 
-		em_printfout("Number of AP MLDs to commit : %d", dm.m_num_ap_mld);
-		for (i = 0; i < dm.m_num_ap_mld; i++) {
-			em_ap_mld_info_t *src_mld_info = dm.m_ap_mld[i].get_ap_mld_info();
-			if (src_mld_info->num_affiliated_ap > 0) {
-				update_ap_mld_info(src_mld_info);
-			} else {
-				em_printfout("Skipping MLD[%d] as no affiliated APs found", i);
+		em_printfout("Number of AP MLDs to commit : %d", dm.get_num_ap_mld());
+		if (dm.m_ap_mld_map != NULL) {
+			unsigned int mld_idx = 0;
+			dm_ap_mld_t *src_ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_first(dm.m_ap_mld_map));
+			while (src_ap_mld != NULL) {
+				em_ap_mld_info_t *src_mld_info = src_ap_mld->get_ap_mld_info();
+				if (src_mld_info->num_affiliated_ap > 0) {
+					update_ap_mld_info(src_mld_info);
+				} else {
+					em_printfout("Skipping MLD[%d] as no affiliated APs found", mld_idx);
+				}
+				mld_idx++;
+				src_ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_next(dm.m_ap_mld_map, src_ap_mld));
 			}
 		}
 
+        em_printfout("BSTA MLD present: %d", dm.m_bsta_mld_present);
+        if (dm.m_bsta_mld_present) {
+            update_bsta_mld_info(&dm.m_bsta_mld.m_bsta_mld_info);
+        } else {
+            em_printfout("No BSTA MLD info present");
+        }
 	}
     return false;
 }
@@ -921,7 +957,8 @@ int dm_easy_mesh_t::decode_config_reset(em_subdoc_info_t *subdoc, const char *ke
 		for (i = 0; i < static_cast<unsigned int> (cJSON_GetArraySize(preference_list_obj)); i++) {
 			preference_obj = cJSON_GetArrayItem(preference_list_obj, static_cast<int> (i));
 
-			if ((obj = cJSON_GetObjectItem(preference_obj, "rpi")) != NULL) {
+			if ((m_num_preferences < EM_MAX_PLATFORMS) &&
+					((obj = cJSON_GetObjectItem(preference_obj, "rpi")) != NULL)) {
 				strncpy(m_preference[m_num_preferences].platform, "rpi", strlen("rpi") + 1);
 				if (strncmp(cJSON_GetStringValue(obj), "eth", strlen("eth")) == 0) {
 					m_preference[m_num_preferences].media = em_media_type_ieee8023ab;
@@ -931,7 +968,8 @@ int dm_easy_mesh_t::decode_config_reset(em_subdoc_info_t *subdoc, const char *ke
 				m_num_preferences++;
 			} 
 
-			if ((obj = cJSON_GetObjectItem(preference_obj, "sim")) != NULL) {
+			if ((m_num_preferences < EM_MAX_PLATFORMS) &&
+					((obj = cJSON_GetObjectItem(preference_obj, "sim")) != NULL)) {
 				strncpy(m_preference[m_num_preferences].platform, "sim", strlen("sim") + 1);
 				if (strncmp(cJSON_GetStringValue(obj), "ens", strlen("ens")) == 0) {
 					m_preference[m_num_preferences].media = em_media_type_ieee8023ab;
@@ -939,7 +977,8 @@ int dm_easy_mesh_t::decode_config_reset(em_subdoc_info_t *subdoc, const char *ke
 				m_num_preferences++;
 			}
 
-			if ((obj = cJSON_GetObjectItem(preference_obj, "bpi")) != NULL) {
+			if ((m_num_preferences < EM_MAX_PLATFORMS) &&
+					((obj = cJSON_GetObjectItem(preference_obj, "bpi")) != NULL)) {
                                 strncpy(m_preference[m_num_preferences].platform, "bpi", strlen("bpi") + 1);
                                 if (strncmp(cJSON_GetStringValue(obj), "erouter", strlen("erouter")) == 0) {
                                         m_preference[m_num_preferences].media = em_media_type_ieee8023ab;
@@ -2329,16 +2368,33 @@ int dm_easy_mesh_t::name_from_mac_address(const mac_address_t *mac, char *ifname
     return (found == true) ? 0:-1;
 }
 
+webconfig_subdoc_data_t *dm_easy_mesh_t::alloc_wifi_data()
+{
+    if (m_wifi_data == nullptr) {
+        m_wifi_data = static_cast<webconfig_subdoc_data_t*>(calloc(1, sizeof(webconfig_subdoc_data_t)));
+        if (m_wifi_data == nullptr) {
+            em_printfout("Error: Failed to allocate %zu bytes for webconfig data", sizeof(webconfig_subdoc_data_t));
+        }
+    }
+
+    return m_wifi_data;
+}
+
 rdk_wifi_radio_t *dm_easy_mesh_t::get_radio_data(em_interface_t *interface)
 {
 	unsigned int i;
 	rdk_wifi_radio_t *radio;
 
+	if (interface == nullptr) {
+		em_printfout("Error: interface is not initialized");
+		return nullptr;
+	}
+
 	if ( m_wifi_data == nullptr )
-        {
-              printf("%s:%d: m_wifi_data is not initialized \n",__func__,__LINE__);
-              return nullptr;
-        }
+	{
+		em_printfout("Error: m_wifi_data is not initialized");
+		return nullptr;
+	}
 
 	for (i = 0; i < m_wifi_data->u.decoded.num_radios; i++) {
 		radio = &m_wifi_data->u.decoded.radios[i];
@@ -2376,7 +2432,7 @@ dm_radio_cap_t *dm_easy_mesh_t::get_radio_cap(mac_address_t mac)
 {
     unsigned int i = 0;
 
-    for (i = 0; i < m_num_radios; i++) {
+    for (i = 0; i < get_num_radios(); i++) {
         if (memcmp(m_radio_cap[i].m_radio_cap_info.ruid.mac, mac, sizeof(mac_address_t)) == 0) {
             return &m_radio_cap[i];
         }
@@ -2440,7 +2496,7 @@ void dm_easy_mesh_t::print_config()
     em_printfout("Manufacturer:%s\tManufacturere Model:%s\tSoftwareVersion:%s\n",
             get_manufacturer(), get_manufacturer_model(), get_software_version());
 
-    for (i = 0; i < m_num_net_ssids; i++) {
+    for (i = 0; i < get_num_network_ssid(); i++) {
         em_printfout("Data Model SSID[%d]: %s\n", i, m_network_ssid[i].m_network_ssid_info.ssid);
     }
 
@@ -2452,18 +2508,18 @@ void dm_easy_mesh_t::print_config()
     }
 
     em_printfout("No of BSS=%d No of Radios=%d", m_num_bss, m_num_radios);
-    for (i = 0; i < m_num_bss; i++) {
+    for (i = 0; i < get_num_bss(); i++) {
         em_printfout("Radio Mac : %s and BSSID : %s", util::mac_to_string(get_bss(i)->get_bss_info()->ruid.mac).c_str(),
             util::mac_to_string(get_bss(i)->get_bss_info()->bssid.mac).c_str());
     }
 
-    for (i = 0;i < m_num_radios; i++) {
+    for (i = 0; i < get_num_radios(); i++) {
         transmit_power_limit = m_radio[i].get_radio_info()->transmit_power_limit;
         em_printfout("Radio Mac: %s, Band: %d, TransmitPowerLimit: %d", util::mac_to_string(m_radio[i].get_radio_info()->intf.mac).c_str(),
             m_radio[i].get_radio_info()->band, transmit_power_limit);
     }
 
-    for(i = 0; i < m_num_radios; i++) {
+    for (i = 0; i < get_num_radios(); i++) {
         em_printfout("Cap Radio[%d]: %s, num_role:%d and su_beam:%d",  i, util::mac_to_string(m_radio_cap[i].get_radio_cap_info()->ruid.mac).c_str(),
             m_radio_cap[i].get_radio_cap_info()->wifi6_cap.num_role,
             m_radio_cap[i].get_radio_cap_info()->wifi6_cap.roles[0].role_tail.su_beam_former);
@@ -2527,11 +2583,11 @@ void dm_easy_mesh_t::print_config()
             m_radio_cap[i].get_radio_cap_info()->ch_scan.min_scan_interval,
             m_radio_cap[i].get_radio_cap_info()->ch_scan.scan_impact
         );
-        for (size_t k = 0; k < m_radio_cap[i].get_radio_cap_info()->ch_scan.op_classes_num; k++) {
+        for (size_t k = 0; k < m_radio_cap[i].get_radio_cap_info()->ch_scan.op_classes_num && (k < EM_MAX_OPCLASS); k++) {
             const em_scan_cap_op_class_info_t *oc = &m_radio_cap[i].get_radio_cap_info()->ch_scan.op_classes[k];
             char ch_buf[256] = {0};
             int  ch_buf_pos  = 0;
-            for (unsigned char ci = 0; ci < oc->num && ch_buf_pos < static_cast<int>(sizeof(ch_buf)) - 5; ci++) {
+            for (unsigned char ci = 0; ci < oc->num && (ci < EM_MAX_CHANNELS_IN_LIST) && ch_buf_pos < static_cast<int>(sizeof(ch_buf)) - 5; ci++) {
                 ch_buf_pos += snprintf(ch_buf + ch_buf_pos, sizeof(ch_buf) - static_cast<size_t>(ch_buf_pos),
                                        "%d ", oc->channels.channel[ci]);
             }
@@ -2553,9 +2609,20 @@ bool dm_easy_mesh_t::operator==(dm_easy_mesh_t const& obj)
     }
     ret += this->m_num_radios == obj.m_num_radios;
     ret += this->m_num_opclass == obj.m_num_opclass;
-    ret += this->m_num_ap_mld != obj.m_num_ap_mld;
-    for (unsigned int i = 0; i < this->m_num_ap_mld && i < EM_MAX_AP_MLD; i++) {
-        ret += !(this->m_ap_mld[i] == obj.m_ap_mld[i]);
+    {
+        unsigned int this_num = (this->m_ap_mld_map != NULL) ? hash_map_count(this->m_ap_mld_map) : 0;
+        unsigned int obj_num = (obj.m_ap_mld_map != NULL) ? hash_map_count(obj.m_ap_mld_map) : 0;
+        ret += this_num != obj_num;
+        if ((this_num == obj_num) && (this_num > 0)) {
+            em_long_string_t key;
+            dm_ap_mld_t *ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_first(this->m_ap_mld_map));
+            while (ap_mld != NULL) {
+                dm_easy_mesh_t::get_ap_mld_key(get_agent_al_interface_mac(), ap_mld->m_ap_mld_info.haul_type, key, sizeof(key));
+                dm_ap_mld_t *obj_ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get(obj.m_ap_mld_map, key));
+                ret += (obj_ap_mld == NULL) || !(*ap_mld == *obj_ap_mld);
+                ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_next(this->m_ap_mld_map, ap_mld));
+            }
+        }
     }
     for (unsigned int i = 0; i < EM_MAX_BSSS; i++) {
         ret += memcmp(&this->m_bss[i], &obj.m_bss[i], sizeof(dm_bss_t));
@@ -3074,6 +3141,30 @@ bool dm_easy_mesh_t::has_at_least_one_associated_sta()
     return false;
 }
 
+bool dm_easy_mesh_t::has_capable_op_class(const mac_address_t ruid, unsigned char op_class)
+{
+    for (unsigned int i = 0; i < m_num_opclass; i++) {
+        em_op_class_info_t *oci = &m_op_class[i].m_op_class_info;
+        if ((oci->id.type == em_op_class_type_capability) && (oci->op_class == op_class) &&
+                (memcmp(oci->id.ruid, ruid, sizeof(mac_address_t)) == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+unsigned int dm_easy_mesh_t::get_unassoc_sta_metrics(const mac_address_t ruid, em_unassoc_sta_metric_entry_t *entries[], unsigned int max)
+{
+    unsigned int count = 0;
+
+    for (unsigned int i = 0; (i < m_num_unassoc_sta_metrics) && (count < max); i++) {
+        if (has_capable_op_class(ruid, m_unassoc_sta_metrics[i].op_class)) {
+            entries[count++] = &m_unassoc_sta_metrics[i];
+        }
+    }
+    return count;
+}
+
 bool dm_easy_mesh_t::is_sta_associated(bssid_t bssid, mac_address_t sta_mac)
 {
     dm_sta_t *sta = find_sta(sta_mac, bssid);
@@ -3374,6 +3465,20 @@ void dm_easy_mesh_t::deinit()
 	    m_policy_map = NULL;
     }
 
+    //destroy elements of m_ap_mld_map
+    if (m_ap_mld_map != NULL) {
+        dm_ap_mld_t *ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_first(m_ap_mld_map));
+        while (ap_mld != NULL) {
+            dm_ap_mld_t *tmp_ap_mld = ap_mld;
+            ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_next(m_ap_mld_map, ap_mld));
+
+            dm_easy_mesh_t::get_ap_mld_key(get_agent_al_interface_mac(), tmp_ap_mld->m_ap_mld_info.haul_type, key, sizeof(key));
+            delete static_cast<dm_ap_mld_t *> (hash_map_remove(m_ap_mld_map, key));
+        }
+        hash_map_destroy(m_ap_mld_map);
+        m_ap_mld_map = NULL;
+    }
+
     if (m_sta_assoc_map != NULL) {
         sta = static_cast<dm_sta_t *> (hash_map_get_first(m_sta_assoc_map));
         while (sta != NULL)
@@ -3654,38 +3759,82 @@ const em_mlo_policy_t *dm_easy_mesh_t::get_mlo_policy(em_haul_type_t haul) const
 
 em_ap_mld_info_t *dm_easy_mesh_t::get_ap_mld_frm_haul_type(em_haul_type_t haul_type)
 {
-    unsigned int i;
+    dm_ap_mld_t *dm_ap_mld;
 
     if (haul_type >= em_haul_type_max) {
         return NULL;
     }
 
-    for (i = 0; i < m_num_ap_mld; i++) {
-        if (m_ap_mld[i].m_ap_mld_info.haul_type == haul_type) {
-            return &m_ap_mld[i].m_ap_mld_info;
-        }
+    // AP MLD map is keyed by AL MAC + haul type
+    dm_ap_mld = get_ap_mld(get_agent_al_interface_mac(), haul_type);
+
+    return (dm_ap_mld != NULL) ? &dm_ap_mld->m_ap_mld_info : NULL;
+}
+
+unsigned int dm_easy_mesh_t::get_num_ap_mld(void *dm)
+{
+    if (dm == NULL) {
+        return 0;
     }
 
-    return NULL;
+    return static_cast<dm_easy_mesh_t *>(dm)->get_num_ap_mld();
+}
+
+void dm_easy_mesh_t::get_ap_mld_key(mac_address_t al_mac, em_haul_type_t haul_type, char *key, size_t sz)
+{
+    if (key == NULL || sz == 0) {
+        return;
+    }
+
+    mac_addr_str_t al_mac_str;
+    em_string_t haul_str;
+    if (al_mac == NULL || haul_type < em_haul_type_fronthaul || haul_type >= em_haul_type_max) {
+        key[0] = '\0';
+        return;
+    }
+    dm_easy_mesh_t::macbytes_to_string(al_mac, al_mac_str);
+    dm_network_ssid_t::haul_type_to_string(haul_type, haul_str);
+    snprintf(key, sz, "%s@%s", al_mac_str, haul_str);
+}
+
+dm_ap_mld_t *dm_easy_mesh_t::get_ap_mld(mac_address_t al_mac, em_haul_type_t haul_type)
+{
+    em_long_string_t key;
+
+    if (m_ap_mld_map == NULL || al_mac == NULL) {
+        return NULL;
+    }
+
+    get_ap_mld_key(al_mac, haul_type, key, sizeof(key));
+    return static_cast<dm_ap_mld_t *>(hash_map_get(m_ap_mld_map, key));
+}
+
+void dm_easy_mesh_t::update_ap_mld_info(void *dm, em_ap_mld_info_t *ap_mld_info)
+{
+    if (dm == NULL || ap_mld_info == NULL) {
+        em_printfout("Invalid argument: dm or ap_mld_info is NULL");
+        return;
+    }
+
+    static_cast<dm_easy_mesh_t *>(dm)->update_ap_mld_info(ap_mld_info);
 }
 
 bool dm_easy_mesh_t::is_ap_mld_mac(const mac_address_t mac)
 {
-    const em_ap_mld_info_t *ap_mld_info = NULL;
-    unsigned int i;
+    dm_ap_mld_t *dm_ap_mld;
+    const em_ap_mld_info_t *ap_mld_info;
 
-    if (mac == NULL) {
+    if ((mac == NULL) || (m_ap_mld_map == NULL)) {
         return false;
     }
 
-    for (i = 0; i < m_num_ap_mld; i++) {
-        ap_mld_info = &m_ap_mld[i].m_ap_mld_info;
-        if (!ap_mld_info->mac_addr_valid) {
-            continue;
-        }
-        if (memcmp(ap_mld_info->mac_addr, mac, sizeof(mac_address_t)) == 0) {
+    dm_ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_first(m_ap_mld_map));
+    while (dm_ap_mld != NULL) {
+        ap_mld_info = &dm_ap_mld->m_ap_mld_info;
+        if (ap_mld_info->mac_addr_valid && (memcmp(ap_mld_info->mac_addr, mac, sizeof(mac_address_t)) == 0)) {
             return true;
         }
+        dm_ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_next(m_ap_mld_map, dm_ap_mld));
     }
 
     return false;
@@ -3775,7 +3924,7 @@ uint8_t dm_easy_mesh_t::get_supported_mlo_modes(em_haul_type_t haul, bool bsta)
     return (num_checked == 0) ? 0 : common_modes;
 }
 
-bool dm_easy_mesh_t::update_ap_mld_for_haul(em_haul_type_t haul)
+bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t *out_ap_mld_info)
 {
     const em_mlo_policy_t *policy;
     const em_network_ssid_info_t *net_ssid_info;
@@ -3787,7 +3936,7 @@ bool dm_easy_mesh_t::update_ap_mld_for_haul(em_haul_type_t haul)
     dm_radio_t *dm_radio;
     em_affiliated_ap_info_t *aff_ap;
 
-    if (get_num_radios() == 0) {
+    if ((out_ap_mld_info == NULL) || (get_num_radios() == 0)) {
         return false;
     }
 
@@ -3799,19 +3948,16 @@ bool dm_easy_mesh_t::update_ap_mld_for_haul(em_haul_type_t haul)
     net_ssid_info = get_network_ssid_info_by_haul_type(haul);
     if ((net_ssid_info == NULL) || (strlen(net_ssid_info->ssid) == 0)) {
         em_printfout("Skipping AP MLD policy for haul=%d due to missing SSID", haul);
-        remove_ap_mld_info_by_haul_type(haul);
         return false;
     }
 
     if (policy == NULL) {
         em_printfout("No MLO policy found for haul=%d; skipping AP MLD TLV participation", haul);
-        remove_ap_mld_info_by_haul_type(haul);
         return false;
     }
 
     if (!policy->use_mld_tlv) {
         em_printfout("AP MLD disabled for haul=%d", haul);
-        remove_ap_mld_info_by_haul_type(haul);
         return false;
     }
 
@@ -3880,37 +4026,125 @@ bool dm_easy_mesh_t::update_ap_mld_for_haul(em_haul_type_t haul)
         haul, ap_mld_info.str, ap_mld_info.nstr, ap_mld_info.emlsr, ap_mld_info.emlmr,
         ap_mld_info.num_affiliated_ap, net_ssid_info->ssid);
 
-    update_ap_mld_info(&ap_mld_info);
+    memcpy(out_ap_mld_info, &ap_mld_info, sizeof(em_ap_mld_info_t));
+    return true;
+}
+
+bool dm_easy_mesh_t::update_bsta_mld_config(em_bsta_mld_info_t& config)
+{
+    const em_bsta_mld_info_t *bsta_mld_info = NULL;
+    const em_device_info_t *device;
+    dm_radio_t *radio;
+    dm_radio_cap_t *radio_cap;
+    const em_wifi7_mlo_cap_support_tlv_t *mlo_cap_support;
+    em_affiliated_bsta_info_t *affiliated_bsta;
+    em_bsta_mld_info_t candidate = {};
+    uint8_t supported_modes = EM_MLO_MODE_STR | EM_MLO_MODE_NSTR |
+        EM_MLO_MODE_EMLSR | EM_MLO_MODE_EMLMR;
+    uint8_t radio_modes;
+    const mac_address_t zero_mac = {0};
+    unsigned int i, j;
+
+    if (get_colocated()) {
+        em_printfout("Skipping BSTA MLD configuration for colocated device");
+        return false;
+    }
+
+    if (is_bsta_mld_present() && get_bsta_mld_info().num_affiliated_bsta > 0) {
+        bsta_mld_info = &get_bsta_mld_info();
+        if (bsta_mld_info->num_affiliated_bsta > EM_MAX_BSTA_AFFILIATES) {
+            em_printfout("Invalid reported BSTA MLD affiliate count: %u",
+                bsta_mld_info->num_affiliated_bsta);
+            return false;
+        }
+        candidate = *bsta_mld_info;
+        candidate.num_affiliated_bsta = 0;
+        memset(candidate.affiliated_bsta, 0, sizeof(candidate.affiliated_bsta));
+    }
+
+    device = get_device_info();
+    if (device->max_nummlds == 0 || device->bstamld_maxlinks == 0) {
+        em_printfout("Device has no reported BSTA MLD/link capacity");
+        return false;
+    }
+
+    for (i = 0; i < get_num_radios() &&
+            candidate.num_affiliated_bsta < EM_MAX_BSTA_AFFILIATES &&
+            candidate.num_affiliated_bsta < device->bstamld_maxlinks; i++) {
+        if (!is_mlo_link_enabled_for_haul(em_haul_type_backhaul, i)) {
+            continue;
+        }
+        radio = get_radio(i);
+        if (radio == NULL ||
+            memcmp(radio->m_radio_info.intf.mac, zero_mac, sizeof(mac_address_t)) == 0) {
+            continue;
+        }
+        radio_cap = get_radio_cap(radio->m_radio_info.intf.mac);
+        if (radio_cap == NULL) {
+            em_printfout("No BSTA capability for radio %u; skipping", i);
+            continue;
+        }
+        mlo_cap_support = &radio_cap->get_radio_cap_info()->wifi7_cap.mlo_cap_support;
+        radio_modes = (mlo_cap_support->bsta_str_support ? EM_MLO_MODE_STR : 0) |
+            (mlo_cap_support->bsta_nstr_support ? EM_MLO_MODE_NSTR : 0) |
+            (mlo_cap_support->bsta_emlsr_support ? EM_MLO_MODE_EMLSR : 0) |
+            (mlo_cap_support->bsta_emlmr_support ? EM_MLO_MODE_EMLMR : 0);
+        if (radio_modes == 0) {
+            continue;
+        }
+        affiliated_bsta = &candidate.affiliated_bsta[candidate.num_affiliated_bsta++];
+        memcpy(affiliated_bsta->ruid.mac, radio->m_radio_info.intf.mac,
+            sizeof(mac_address_t));
+        for (j = 0; bsta_mld_info != NULL && j < bsta_mld_info->num_affiliated_bsta; j++) {
+            if (memcmp(bsta_mld_info->affiliated_bsta[j].ruid.mac,
+                    radio->m_radio_info.intf.mac, sizeof(mac_address_t)) == 0) {
+                *affiliated_bsta = bsta_mld_info->affiliated_bsta[j];
+                break;
+            }
+        }
+        supported_modes &= radio_modes;
+    }
+
+    if (candidate.num_affiliated_bsta == 0 || supported_modes == 0) {
+        em_printfout("No BSTA-capable affiliates with common MLO modes");
+        return false;
+    }
+
+    candidate.str = (supported_modes & EM_MLO_MODE_STR) != 0;
+    candidate.nstr = (supported_modes & EM_MLO_MODE_NSTR) != 0;
+    candidate.emlsr = (supported_modes & EM_MLO_MODE_EMLSR) != 0;
+    candidate.emlmr = (supported_modes & EM_MLO_MODE_EMLMR) != 0;
+
+    config = candidate;
+
     return true;
 }
 
 bool dm_easy_mesh_t::resolve_ap_mld_to_fallback_ruid(const mac_address_t ap_mld_mac, mac_address_t fallback_ruid)
 {
-    em_ap_mld_info_t *ap_mld_info = NULL;
-    unsigned int i, j;
+    dm_ap_mld_t *dm_ap_mld;
+    em_ap_mld_info_t *ap_mld_info;
+    unsigned int j;
 
-    if ((ap_mld_mac == NULL) || (fallback_ruid == NULL)) {
+    if ((ap_mld_mac == NULL) || (fallback_ruid == NULL) || (m_ap_mld_map == NULL)) {
         return false;
     }
 
-    for (i = 0; i < m_num_ap_mld; i++) {
-        ap_mld_info = &m_ap_mld[i].m_ap_mld_info;
-        if (!ap_mld_info->mac_addr_valid) {
-            continue;
-        }
-        if (memcmp(ap_mld_info->mac_addr, ap_mld_mac, sizeof(mac_address_t)) != 0) {
-            continue;
-        }
-
-        // Use the first valid affiliated AP's RUID as fallback.
-        for (j = 0; j < ap_mld_info->num_affiliated_ap; j++) {
-            if (!ap_mld_info->affiliated_ap[j].mac_addr_valid) {
-                continue;
+    dm_ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_first(m_ap_mld_map));
+    while (dm_ap_mld != NULL) {
+        ap_mld_info = &dm_ap_mld->m_ap_mld_info;
+        if (ap_mld_info->mac_addr_valid && (memcmp(ap_mld_info->mac_addr, ap_mld_mac, sizeof(mac_address_t)) == 0)) {
+            // Use the first valid affiliated AP's RUID as fallback.
+            for (j = 0; j < ap_mld_info->num_affiliated_ap; j++) {
+                if (!ap_mld_info->affiliated_ap[j].mac_addr_valid) {
+                    continue;
+                }
+                memcpy(fallback_ruid, ap_mld_info->affiliated_ap[j].ruid.mac, sizeof(mac_address_t));
+                return true;
             }
-            memcpy(fallback_ruid, ap_mld_info->affiliated_ap[j].ruid.mac, sizeof(mac_address_t));
-            return true;
+            return false;
         }
-        return false;
+        dm_ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_next(m_ap_mld_map, dm_ap_mld));
     }
 
     return false;
@@ -3918,46 +4152,50 @@ bool dm_easy_mesh_t::resolve_ap_mld_to_fallback_ruid(const mac_address_t ap_mld_
 
 void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
 {
+    dm_ap_mld_t *dm_ap_mld;
     em_ap_mld_info_t *target_mld;
-    em_ap_mld_info_t *candidate;
     em_affiliated_ap_info_t *input_ap;
     em_affiliated_ap_info_t *target_aff_ap;
+    em_long_string_t key;
     bool aff_ap_found;
-    unsigned int i, j, k;
+    unsigned int j, k;
 
-    if (ap_mld_info->haul_type >= em_haul_type_max) {
-        em_printfout("%s: Invalid AP MLD haul type=%d", __func__, ap_mld_info->haul_type);
+    if (ap_mld_info == NULL) {
+        em_printfout("Null ap_mld_info");
         return;
     }
 
-    target_mld = NULL;
-    // AP MLD entries are identified exclusively by haul type.
-    for (i = 0; i < m_num_ap_mld; i++) {
-        candidate = &m_ap_mld[i].m_ap_mld_info;
-
-        if (candidate->haul_type == ap_mld_info->haul_type) {
-            target_mld = candidate;
-            em_printfout("Found existing AP MLD by haul=%d at index=%u",
-                ap_mld_info->haul_type, i);
-            break;
-        }
+    if (ap_mld_info->haul_type >= em_haul_type_max) {
+        em_printfout("Invalid AP MLD haul type=%d", ap_mld_info->haul_type);
+        return;
     }
 
-    // If not found, create new entry
-    if (!target_mld) {
-        if (m_num_ap_mld >= EM_MAX_AP_MLD) {
+    if (m_ap_mld_map == NULL) {
+        em_printfout("AP-mld map is null");
+        return;
+    }
+
+    // AP MLD entries are identified by haul type, keyed per owning agent (AL MAC + haul type).
+    dm_easy_mesh_t::get_ap_mld_key(get_agent_al_interface_mac(), ap_mld_info->haul_type, key, sizeof(key));
+    em_printfout("AP MLD hashmap key=%s", key);
+    dm_ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get(m_ap_mld_map, key));
+    if (dm_ap_mld != NULL) {
+        em_printfout("Found existing MLD for key %s", key);
+    } else {
+        if (hash_map_count(m_ap_mld_map) >= EM_MAX_AP_MLD) {
             em_printfout("Max MLD entries reached");
             return;
         }
 
-        target_mld = &m_ap_mld[m_num_ap_mld].m_ap_mld_info;
-        memset(target_mld, 0, sizeof(em_ap_mld_info_t));
-        em_printfout("Created new MLD at index %d", m_num_ap_mld);
-        m_num_ap_mld++;
+        dm_ap_mld = new dm_ap_mld_t();
+        hash_map_put(m_ap_mld_map, strdup(key), dm_ap_mld);
+        em_printfout("Created new MLD for key %s", key);
     }
 
+    target_mld = &dm_ap_mld->m_ap_mld_info;
+
     if (memcmp(target_mld, ap_mld_info, sizeof(*target_mld)) == 0) {
-        em_printfout("AP-MLD information is unchanged");
+        em_printfout("AP-MLD information is unchanged for key %s", key);
         return;
     }
 
@@ -3980,6 +4218,9 @@ void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
     target_mld->emlsr = ap_mld_info->emlsr;
     target_mld->emlmr = ap_mld_info->emlmr;
 
+    em_printfout("Processing %d affiliated APs for MLD key=%s (existing count=%d)",
+        ap_mld_info->num_affiliated_ap, key, target_mld->num_affiliated_ap);
+
     // Loop through all affiliated APs
     for (j = 0; j < ap_mld_info->num_affiliated_ap; j++) {
         input_ap = &ap_mld_info->affiliated_ap[j];
@@ -3992,7 +4233,7 @@ void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
                 if (memcmp(target_mld->affiliated_ap[k].mac_addr, input_ap->mac_addr, sizeof(mac_address_t)) == 0) {
                     target_aff_ap = &target_mld->affiliated_ap[k];
                     aff_ap_found = true;
-                    em_printfout("Found existing affiliated AP by link MAC at index %d", k);
+                    em_printfout("Found existing affiliated AP by link MAC: input index=%u existing index=%u", j, k);
                     break;
                 }
             } else {
@@ -4001,7 +4242,7 @@ void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
                 if (memcmp(target_mld->affiliated_ap[k].ruid.mac, input_ap->ruid.mac, sizeof(mac_address_t)) == 0) {
                     target_aff_ap = &target_mld->affiliated_ap[k];
                     aff_ap_found = true;
-                    em_printfout("Found existing affiliated AP by RUID at index %d", k);
+                    em_printfout("Found existing affiliated AP by RUID: input index=%u existing index=%u", j, k);
                     break;
                 }
             }
@@ -4009,13 +4250,13 @@ void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
 
         if (!aff_ap_found) {
             if (target_mld->num_affiliated_ap >= EM_MAX_AP_MLD) {
-                em_printfout("Max affiliated APs reached for MLD");
+                em_printfout("Max affiliated APs reached for MLD key=%s; dropping input index=%u", key, j);
                 continue;
             }
 
             target_aff_ap = &target_mld->affiliated_ap[target_mld->num_affiliated_ap];
             memset(target_aff_ap, 0, sizeof(em_affiliated_ap_info_t));
-            em_printfout("Added new affiliated AP at index %d",target_mld->num_affiliated_ap);
+            em_printfout("Added new affiliated AP: input index=%u target index=%d", j, target_mld->num_affiliated_ap);
             target_mld->num_affiliated_ap++;
         }
 
@@ -4034,14 +4275,50 @@ void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
         }
     }
 
-    em_printfout("Updated MLD with %d affiliated APs", target_mld->num_affiliated_ap);
-
+    em_printfout("Updated MLD key=%s (haul_type=%d ssid=%s) with %d affiliated APs", key,
+         target_mld->haul_type, target_mld->ssid, target_mld->num_affiliated_ap);
 }
+
 
 void dm_easy_mesh_t::update_bsta_mld_info(em_bsta_mld_info_t *bsta_mld_info)
 {
-    // TODO: Implement BMLD info update logic
-    em_printfout("Enter");
+    em_bsta_mld_info_t *current;
+    const em_affiliated_bsta_info_t *affiliated;
+    unsigned int i;
+
+    if (bsta_mld_info == NULL) {
+        em_printfout("[update_bsta_mld_info] incoming data is NULL");
+        return;
+    }
+
+    if (bsta_mld_info->num_affiliated_bsta > EM_MAX_BSTA_AFFILIATES) {
+        em_printfout("[update_bsta_mld_info] invalid affiliated BSTA count: %u",
+            bsta_mld_info->num_affiliated_bsta);
+        return;
+    }
+
+    current = &m_bsta_mld.m_bsta_mld_info;
+    *current = *bsta_mld_info;
+    m_bsta_mld_present = true;
+
+    em_printfout("BSTA MLD updated: MAC=%s (valid=%d) AP_MLD_MAC=%s (valid=%d) "
+        "STR=%d NSTR=%d EMLSR=%d EMLMR=%d affiliates=%u",
+        util::mac_to_string(current->mac_addr).c_str(), current->mac_addr_valid,
+        util::mac_to_string(current->ap_mld_mac_addr).c_str(), current->ap_mld_mac_addr_valid,
+        current->str, current->nstr, current->emlsr, current->emlmr,
+        current->num_affiliated_bsta);
+    for (i = 0; i < current->num_affiliated_bsta; i++) {
+        affiliated = &current->affiliated_bsta[i];
+        em_printfout("BSTA MLD affiliate[%u]: RUID=%s MAC=%s (valid=%d)", i,
+            util::mac_to_string(affiliated->ruid.mac).c_str(),
+            util::mac_to_string(affiliated->mac_addr).c_str(), affiliated->mac_addr_valid);
+    }
+}
+
+void dm_easy_mesh_t::clear_bsta_mld_info()
+{
+    m_bsta_mld.m_bsta_mld_info = {};
+    m_bsta_mld_present = false;
 }
 
 void dm_easy_mesh_t::update_assoc_sta_mld_info(em_assoc_sta_mld_info_t *assoc_sta_mld_info)
@@ -4113,34 +4390,33 @@ void dm_easy_mesh_t::update_assoc_sta_mld_info(em_assoc_sta_mld_info_t *assoc_st
     }
 }
 
-void dm_easy_mesh_t::remove_ap_mld_info_by_haul_type(em_haul_type_t haul_type)
+void dm_easy_mesh_t::apply_ap_mld_update(em_ap_mld_info_t *ap_mld_info)
 {
-    unsigned int found_idx = m_num_ap_mld;
-    unsigned int i;
+    em_affiliated_ap_info_t *affiliated_ap_info;
+    dm_bss_t *dm_bss;
+    unsigned int j;
 
-    if (haul_type >= em_haul_type_max) {
+    if (ap_mld_info == NULL) {
         return;
     }
 
-    for (i = 0; i < m_num_ap_mld; i++) {
-        if (m_ap_mld[i].m_ap_mld_info.haul_type == haul_type) {
-            found_idx = i;
-            break;
+    update_ap_mld_info(ap_mld_info);
+
+    for (j = 0; j < ap_mld_info->num_affiliated_ap; j++) {
+        affiliated_ap_info = &ap_mld_info->affiliated_ap[j];
+        dm_bss = get_bss(affiliated_ap_info->ruid.mac, affiliated_ap_info->mac_addr);
+        if (dm_bss == NULL) {
+            continue;
+        }
+
+        if ((ap_mld_info->str == 0) && (ap_mld_info->nstr == 0) &&
+            (ap_mld_info->emlsr == 0) && (ap_mld_info->emlmr == 0)) {
+            em_printfout("AP-MLD STR, NSTR, EMLSR, EMLMR are zero, updating MLD MAC to zero");
+            memset(dm_bss->m_bss_info.mld_mac, 0, sizeof(mac_address_t));
+        } else if (ap_mld_info->mac_addr_valid) {
+            memcpy(dm_bss->m_bss_info.mld_mac, ap_mld_info->mac_addr, sizeof(mac_address_t));
         }
     }
-
-    if (found_idx == m_num_ap_mld) {
-        return; // not found
-    }
-
-    // Compact the array: shift entries after found_idx one position left.
-    for (i = found_idx; i < m_num_ap_mld - 1; i++) {
-        m_ap_mld[i] = m_ap_mld[i + 1];
-    }
-
-    // Zero out the vacated last slot and decrement count.
-    m_ap_mld[m_num_ap_mld - 1].init();
-    m_num_ap_mld--;
 }
 
 void dm_easy_mesh_t::replace_assoc_sta_mld_info(const em_assoc_sta_mld_info_t &assoc_sta_mld_info)
@@ -4461,6 +4737,8 @@ int dm_easy_mesh_t::init()
 {
     unsigned int i;
     m_num_assoc_sta_mld = 0;
+    m_num_unassoc_sta_metrics = 0;
+    m_bsta_mld_present = false;
     m_network.init();
     m_device.init();
     m_ieee_1905_security.init();
@@ -4482,7 +4760,7 @@ int dm_easy_mesh_t::init()
     m_sta_map = hash_map_create();
     m_sta_assoc_map = hash_map_create();
     m_sta_dassoc_map = hash_map_create();
-    m_wifi_data = static_cast<webconfig_subdoc_data_t*> (malloc(sizeof(webconfig_subdoc_data_t)));
+    m_ap_mld_map = hash_map_create();
     memset(&m_db_cfg_param, 0, sizeof(em_db_cfg_param_t));
 
     // Initialize MLO policy for both fronthaul and backhaul
@@ -4514,8 +4792,19 @@ void dm_easy_mesh_t::reset()
         }
     }
     m_num_bss = 0;
-    m_num_ap_mld = 0;
+    if (m_ap_mld_map != NULL) {
+        dm_ap_mld_t *ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_first(m_ap_mld_map));
+        while (ap_mld != NULL) {
+            dm_ap_mld_t *tmp_ap_mld = ap_mld;
+            ap_mld = static_cast<dm_ap_mld_t *> (hash_map_get_next(m_ap_mld_map, ap_mld));
+            em_long_string_t ap_mld_key;
+            dm_easy_mesh_t::get_ap_mld_key(get_agent_al_interface_mac(), tmp_ap_mld->m_ap_mld_info.haul_type, ap_mld_key, sizeof(ap_mld_key));
+            delete static_cast<dm_ap_mld_t *> (hash_map_remove(m_ap_mld_map, ap_mld_key));
+        }
+    }
     m_num_assoc_sta_mld = 0;
+    m_num_unassoc_sta_metrics = 0;
+    m_bsta_mld_present = false;
     m_db_cfg_param.db_cfg_type = db_cfg_type_none;
     m_colocated = false;
     m_is_ctlr = false;
@@ -4554,9 +4843,9 @@ dm_easy_mesh_t::dm_easy_mesh_t()
     m_num_radios = 0;
     m_num_opclass = 0;
     m_num_bss = 0;
-    m_num_ap_mld = 0;
     m_num_net_ssids = 0;
     m_num_assoc_sta_mld = 0;
+    m_num_unassoc_sta_metrics = 0;
     m_db_cfg_param.db_cfg_type = db_cfg_type_none;
     m_colocated = false;
     m_is_ctlr = false;
