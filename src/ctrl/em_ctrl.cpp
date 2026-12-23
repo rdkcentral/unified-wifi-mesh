@@ -433,6 +433,27 @@ void em_ctrl_t::handle_ap_mld_update(em_bus_event_t *evt)
     }
 }
 
+void em_ctrl_t::handle_bsta_mld_update(em_bus_event_t *evt)
+{
+    em_bus_event_type_bsta_mld_update_params_t update;
+
+    if (evt->data_len != sizeof(update)) {
+        em_printfout("Invalid BSTA MLD update length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&update, evt->u.raw_buff, sizeof(update));
+    dm_easy_mesh_t *dm = get_data_model(GLOBAL_NET_ID, update.dev);
+    if (dm == NULL) {
+        em_printfout("Discarding BSTA MLD update for removed device");
+        return;
+    }
+    if (update.clear) {
+        dm->clear_bsta_mld_info();
+    } else {
+        dm->update_bsta_mld_info(&update.info);
+    }
+}
+
 void em_ctrl_t::handle_set_radio(em_bus_event_t *evt)
 {
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
@@ -1328,6 +1349,10 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
 
         case em_bus_event_type_ap_mld_update:
             handle_ap_mld_update(evt);
+            break;
+
+        case em_bus_event_type_bsta_mld_update:
+            handle_bsta_mld_update(evt);
             break;
 
         case em_bus_event_type_topo_publish:
