@@ -63,6 +63,7 @@ public:
     dm_radio_t *get_dm_radio(dm_easy_mesh_t *dm, char *instance, bool is_num);
     dm_sta_t *get_dm_bh_sta(dm_easy_mesh_t *dm, dm_radio_t *radio);
     const char* get_table_instance(const char *src, char *instance, size_t max_len, bool *is_num);
+    static bool is_valid_instance_token(const char *instance, bool is_num);
 
     bus_error_t network_get(char *event_name, raw_data_t *p_data);
     static bus_error_t network_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
@@ -134,8 +135,10 @@ public:
     char* get_vht_caps_str(em_ap_vht_cap_t *vht, char *buf, size_t buf_len);
     char* get_sta_ht_caps_str(char *ht_cap_hex, char *buf, size_t buf_len);
     char* get_sta_vht_caps_str(char *vht_cap_hex, char *buf, size_t buf_len);
-    bool find_sta_he_caps(em_sta_info_t *si, const unsigned char **mac_caps, const unsigned char **phy_caps);
+    bool find_sta_he_caps(em_sta_info_t *si, const unsigned char **mac_caps, const unsigned char **phy_caps, unsigned int *he_len = NULL);
+    char* get_sta_he_mcsnss_str(em_sta_info_t *si, char *buf, size_t buf_len);
     bool sta_wifi6_cap_value(em_sta_info_t *si, const char *param, bool *out);
+    static std::string get_sta_measurement_report_str(const em_sta_info_t *si);
     char* get_capop_nonoper_str(em_op_class_info_t *oci, char *buf, size_t buf_len);
     char* get_supported_standards_str(wifi_ieee80211Variant_t variant, char *buf, size_t buf_size);
     bus_error_t rcaps_get(char* event_name, raw_data_t* p_data);
@@ -173,6 +176,12 @@ public:
     static bus_error_t sta_tget_params(dm_easy_mesh_t *dm, const char *root, em_bss_info_t *bi, bus_data_prop_t **property);
     static bus_error_t sta_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
+    bus_error_t unassocsta_get(char *event_name, raw_data_t *p_data);
+    bus_error_t unassocsta_tget(char *event_name, raw_data_t *p_data);
+    static bus_error_t unassocsta_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t unassocsta_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t unassocsta_tget_params(dm_easy_mesh_t *dm, const char *root, em_radio_info_t *ri, bus_data_prop_t **property);
+
     dm_ap_mld_t *get_dm_ap_mld(dm_easy_mesh_t *dm, char *instance, bool is_num);
     bus_error_t apmld_get(char *event_name, raw_data_t *p_data);
     bus_error_t apmld_tget(char *event_name, raw_data_t *p_data);
@@ -189,6 +198,12 @@ public:
     static bus_error_t affap_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t affap_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     static bus_error_t affap_tget_params(dm_easy_mesh_t *dm, const char *root, em_ap_mld_info_t *ami, bus_data_prop_t **property);
+
+    bus_error_t ethif_get(char *event_name, raw_data_t *p_data);
+    bus_error_t ethif_tget(char *event_name, raw_data_t *p_data);
+    static bus_error_t ethif_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t ethif_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    static bus_error_t ethif_tget_params(const char *root, dm_easy_mesh_t *dm, bus_data_prop_t **property, unsigned int if_idx = 0, int sub = 0, unsigned int nb_idx = 0);
 
     dm_assoc_sta_mld_t *get_dm_sta_mld(dm_easy_mesh_t *dm, em_ap_mld_info_t *ami, char *instance, bool is_num);
     bus_error_t stamld_get(char *event_name, raw_data_t *p_data);
@@ -852,6 +867,16 @@ public:
 	 * this function.
 	 */
 	int analyze_beacon_metrics_query(em_bus_event_t *evt, em_cmd_t *pcmd[]);
+
+	/**!
+	 * @brief Analyzes the backhaul steering command.
+	 *
+	 * @param[in] evt Pointer to the event structure containing the backhaul steering command.
+	 * @param[in] cmd Array of command structures to be populated.
+	 *
+	 * @returns int Number of commands created, 0 if no change needed.
+	 */
+	int analyze_backhaul_steer(em_bus_event_t *evt, em_cmd_t *cmd[]);
 
 	/**!
 	 * @brief Resets the configuration to its default state.
