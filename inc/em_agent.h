@@ -44,12 +44,18 @@ class em_agent_t : public em_mgr_t {
     em_orch_agent_t *m_orch;
     dm_easy_mesh_agent_t m_data_model;
     em_short_string_t   m_data_model_path;
+    bool m_eth_notif_pending = false;
     em_cmd_agent_t  *m_agent_cmd;
-	em_simulator_t	m_simulator;
-	bool m_assoc_clients_synced = false;
-	/* Orders the list read from OneWifi against the lists it publishes meanwhile */
-	pthread_mutex_t m_sta_list_mutex = PTHREAD_MUTEX_INITIALIZER;
-	unsigned int m_sta_list_events = 0;
+    em_simulator_t	m_simulator;
+    bool m_assoc_clients_synced = false;
+    /* Orders the list read from OneWifi against the lists it publishes meanwhile */
+    pthread_mutex_t m_sta_list_mutex = PTHREAD_MUTEX_INITIALIZER;
+    unsigned int m_sta_list_events = 0;
+    bool m_eth_backhaul_state_known = false;
+    bool m_eth_backhaul_active = false;
+    bool m_eth_backhaul_delivery_pending = false;
+    void handle_backhaul_change(em_bus_event_t *evt);
+    int publish_backhaul_status();
 
 	
 	/**!
@@ -383,6 +389,16 @@ class em_agent_t : public em_mgr_t {
         * @retval Non-zero error code on failure.
         */
        static int unassoc_sta_link_metrics_cb(char *event_name, bus_data_prop_t  *data, void *userData);
+
+	/**!
+	 * @brief Handles a backhaul steering request from the controller.
+	 *
+	 * Forwards the steering parameters to OneWifi so the backhaul
+	 * STA can connect to the target BSSID.
+	 *
+	 * @param[in] evt Pointer to the bus event carrying em_bh_steering_req_t data.
+	 */
+	void handle_backhaul_steer(em_bus_event_t *evt);
 
 	/**
 	 * @brief Send an action frame
@@ -796,6 +812,7 @@ public:
 	 * calling this function.
 	 */
 	void handle_m2ctrl_configuration(em_bus_event_t *evt);
+	void handle_ap_mld_update(em_bus_event_t *evt);
     
 	/**!
 	 * @brief Handles the channel preference query event.

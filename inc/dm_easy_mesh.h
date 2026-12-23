@@ -55,9 +55,10 @@ class dm_easy_mesh_t {
     bool m_is_ctlr = false;
     // Guards station maps and associated-STA-MLD rows shared between manager and radio threads.
     std::mutex m_sta_map_mutex;
+    // Decoded webconfig data (radios); owned by this object, freed in deinit()
+    webconfig_subdoc_data_t *m_wifi_data;
 
 public:
-    webconfig_subdoc_data_t *m_wifi_data;
 	unsigned int m_num_preferences;
 	em_interface_preference_t	m_preference[EM_MAX_PLATFORMS];
 	unsigned int	m_num_interfaces;
@@ -86,8 +87,8 @@ public:
     em_db_cfg_param_t	m_db_cfg_param;
     em_t *m_em;
     bool    m_colocated;
-    unsigned int    m_num_ap_mld;
-    dm_ap_mld_t     m_ap_mld[EM_MAX_AP_MLD];
+    // Key: AL MAC + haul type (see get_ap_mld_key()).
+    hash_map_t      *m_ap_mld_map = NULL;
     bool    m_bsta_mld_present;
     dm_bsta_mld_t   m_bsta_mld;
     unsigned int    m_num_assoc_sta_mld;
@@ -1142,7 +1143,7 @@ public:
 	 *
 	 * @returns The number of network SSIDs.
 	 */
-	unsigned int get_num_network_ssid() { return m_num_net_ssids; }
+	unsigned int get_num_network_ssid() { return (m_num_net_ssids > EM_MAX_NET_SSIDS) ? EM_MAX_NET_SSIDS : m_num_net_ssids; }
     
 	/**!
 	 * @brief Sets the number of network SSIDs.
@@ -1200,6 +1201,7 @@ public:
 
 	bool get_haul_type_from_ssid(const ssid_t ssid, em_haul_type_t *haul_type);
 
+
 	/**!
      * @brief Checks whether the given SSID matches.
      *
@@ -1249,7 +1251,7 @@ public:
 	 *
 	 * @returns The number of operational classes.
 	 */
-	unsigned int get_num_op_class() { return m_num_opclass; }
+	unsigned int get_num_op_class() { return (m_num_opclass > EM_MAX_OPCLASS) ? EM_MAX_OPCLASS : m_num_opclass; }
     
 	/**!
 	 * @brief Retrieves the number of operational classes.
@@ -1382,7 +1384,7 @@ public:
 	 *
 	 * @returns The number of BSS.
 	 */
-	unsigned int get_num_bss() { return m_num_bss; }
+	unsigned int get_num_bss() { return (m_num_bss > EM_MAX_BSSS) ? EM_MAX_BSSS : m_num_bss; }
     
 	/**!
 	 * @brief Retrieves the number of BSS (Basic Service Set) from the given Easy Mesh instance.
@@ -1584,9 +1586,9 @@ public:
 	/**!
 	 * @brief Retrieves the number of AP MLDs.
 	 *
-	 * @returns The number of AP MLDs.
+	 * @returns The number of AP MLDs currently stored in the AP MLD hash map.
 	 */
-	unsigned int get_num_ap_mld() { return m_num_ap_mld; }
+	unsigned int get_num_ap_mld() { return (m_ap_mld_map != NULL) ? hash_map_count(m_ap_mld_map) : 0; }
     
 	/**!
 	 * @brief Retrieves the number of AP MLDs.
@@ -1598,55 +1600,42 @@ public:
 	 *
 	 * @returns The number of AP MLDs.
 	 */
-	static unsigned int get_num_ap_mld(void *dm) { return (static_cast<dm_easy_mesh_t *>(dm))->get_num_ap_mld(); }
+	static unsigned int get_num_ap_mld(void *dm);
     
 	/**!
-	 * @brief Sets the number of AP MLD.
+	 * @brief Builds the AP MLD hash map key from the owning AL MAC and haul type.
 	 *
-	 * This function assigns the provided number to the member variable m_num_ap_mld.
-	 *
-	 * @param[in] num The number of AP MLD to set.
+	 * @param[in] al_mac The agent AL MAC address that owns this AP MLD.
+	 * @param[in] haul_type The haul type of this AP MLD's SSID.
+	 * @param[out] key Buffer to receive the key string.
+	 * @param[in] sz Size of the key buffer.
 	 */
-	void set_num_ap_mld(unsigned int num) { m_num_ap_mld = num; }
-    
+	static void get_ap_mld_key(mac_address_t al_mac, em_haul_type_t haul_type, char *key, size_t sz);
+
 	/**!
-	 * @brief Sets the number of AP MLDs in the EasyMesh configuration.
-	 *
-	 * This function updates the number of Access Point Multi-Link Devices (AP MLDs) in the EasyMesh configuration.
-	 *
-	 * @param[in] dm Pointer to the EasyMesh configuration object.
-	 * @param[in] num The number of AP MLDs to set.
-	 *
-	 * @note Ensure that the `dm` pointer is valid and points to a properly initialized EasyMesh configuration object.
+	 * @brief Retrieves an AP MLD by its owning AL MAC and haul type.
 	 */
-	static void set_num_ap_mld(void *dm, unsigned int num) { (static_cast<dm_easy_mesh_t *>(dm))->set_num_ap_mld(num); }
-    
+	dm_ap_mld_t *get_ap_mld(mac_address_t al_mac, em_haul_type_t haul_type);
+
 	/**!
-	 * @brief Retrieves the access point MLD (Multi-Link Device) at the specified index.
+	 * @brief Retrieves the first AP MLD in the AP MLD hash map.
 	 *
-	 * This function returns a pointer to the access point MLD structure located at the given index.
-	 *
-	 * @param[in] index The index of the access point MLD to retrieve.
-	 *
-	 * @returns A pointer to the `dm_ap_mld_t` structure at the specified index.
-	 *
-	 * @note Ensure that the index is within the valid range to avoid undefined behavior.
+	 * @returns A pointer to the first `dm_ap_mld_t` entry, or NULL if the map is empty/unallocated.
 	 */
-	dm_ap_mld_t *get_ap_mld(unsigned int index) { return &m_ap_mld[index]; }
-    
+	dm_ap_mld_t *get_first_ap_mld() {
+		return (m_ap_mld_map != NULL) ? static_cast<dm_ap_mld_t *> (hash_map_get_first(m_ap_mld_map)) : NULL;
+	}
+
 	/**!
-	 * @brief Retrieves a reference to the AP MLD at the specified index.
+	 * @brief Retrieves the AP MLD following the given one in the AP MLD hash map.
 	 *
-	 * This function returns a reference to the AP MLD (Access Point Multi-Link Device) object
-	 * located at the given index within the internal storage.
+	 * @param[in] ap_mld The current AP MLD entry, previously returned by get_first_ap_mld()/get_next_ap_mld().
 	 *
-	 * @param[in] index The index of the AP MLD to retrieve.
-	 *
-	 * @returns A reference to the AP MLD object at the specified index.
-	 *
-	 * @note Ensure that the index is within the valid range of stored AP MLDs to avoid undefined behavior.
+	 * @returns A pointer to the next `dm_ap_mld_t` entry, or NULL if there is none.
 	 */
-	dm_ap_mld_t& get_ap_mld_by_ref(unsigned int index) { return m_ap_mld[index]; }
+	dm_ap_mld_t *get_next_ap_mld(dm_ap_mld_t *ap_mld) {
+		return (m_ap_mld_map != NULL) ? static_cast<dm_ap_mld_t *> (hash_map_get_next(m_ap_mld_map, ap_mld)) : NULL;
+	}
 
 	/**!
 	 * @brief Checks if BSTA MLD is present.
@@ -1713,10 +1702,12 @@ public:
 	em_ap_mld_info_t *get_ap_mld_frm_haul_type(em_haul_type_t haul_type);
 	static em_ap_mld_info_t *get_ap_mld_frm_haul_type(void *dm, em_haul_type_t haul_type) { return (static_cast<dm_easy_mesh_t *>(dm))->get_ap_mld_frm_haul_type(haul_type); }
 
-	void remove_ap_mld_info_by_haul_type(em_haul_type_t haul_type);
-
 	void update_ap_mld_info(em_ap_mld_info_t *ap_mld_info);
-	static void update_ap_mld_info(void *dm, em_ap_mld_info_t *ap_mld_info) { (static_cast<dm_easy_mesh_t *>(dm))->update_ap_mld_info(ap_mld_info); }
+	static void update_ap_mld_info(void *dm, em_ap_mld_info_t *ap_mld_info);
+
+	// Applies an AP MLD from a received AP MLD Configuration TLV, including the BSS MLD MAC.
+	// Runs on the manager thread (em_bus_event_type_ap_mld_update).
+	void apply_ap_mld_update(em_ap_mld_info_t *ap_mld_info);
 
 	void update_bsta_mld_info(em_bsta_mld_info_t *bsta_mld_info);
 	static void update_bsta_mld_info(void *dm, em_bsta_mld_info_t *bsta_mld_info) { (static_cast<dm_easy_mesh_t *>(dm))->update_bsta_mld_info(bsta_mld_info); }
@@ -1741,7 +1732,8 @@ public:
 	bool resolve_ap_mld_to_fallback_ruid(const mac_address_t ap_mld_mac, mac_address_t fallback_ruid);
 	bool is_mlo_link_enabled_for_haul(em_haul_type_t haul_type, unsigned int radio_index);
 	uint8_t get_supported_mlo_modes(em_haul_type_t haul, bool bsta);
-	bool update_ap_mld_for_haul(em_haul_type_t haul);
+	// Builds the AP MLD configuration for a haul without updating the data model.
+	bool build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t *out_ap_mld_info);
 
 	em_radio_cap_info_t *get_radio_cap_info(unsigned int index);
 	static em_radio_cap_info_t *get_radio_cap_info(void *dm, unsigned int index) { return (static_cast<dm_easy_mesh_t *>(dm))->get_radio_cap_info(index); }
@@ -1838,17 +1830,37 @@ public:
 	static em_radio_info_t *get_radio_info(void *dm, unsigned int index) { return (static_cast<dm_easy_mesh_t *>(dm))->get_radio_info(index); }
     
 	/**!
+	 * @brief Allocates the webconfig data used by get_radio_data().
+	 *
+	 * If the data is already allocated, the existing buffer is returned unchanged.
+	 * The buffer is owned by this object and freed in deinit().
+	 *
+	 * @returns Pointer to the webconfig data.
+	 * @retval NULL if the allocation failed.
+	 */
+	webconfig_subdoc_data_t *alloc_wifi_data();
+
+	/**!
+	 * @brief Returns the webconfig data without allocating it.
+	 *
+	 * @returns Pointer to the webconfig data.
+	 * @retval NULL if alloc_wifi_data() has not been called.
+	 */
+	webconfig_subdoc_data_t *get_wifi_data() { return m_wifi_data; }
+
+	/**!
 	 * @brief Retrieves the radio data for a given interface.
 	 *
-	 * This function fetches the radio data associated with the specified
-	 * interface and returns a pointer to the radio data structure.
+	 * This function looks up the radio entry in the webconfig data whose name matches
+	 * the specified interface. It does not load data: call alloc_wifi_data() and fill
+	 * u.decoded.num_radios and u.decoded.radios[] first.
 	 *
 	 * @param[in] radio Pointer to the interface for which radio data is required.
 	 *
 	 * @returns Pointer to the radio data structure.
-	 * @retval NULL if the radio data could not be retrieved.
+	 * @retval NULL if the webconfig data is not allocated, no radio matches, or radio is NULL.
 	 *
-	 * @note Ensure that the radio interface is valid before calling this function.
+	 * @note The returned pointer refers to internal data; do not free it.
 	 */
 	rdk_wifi_radio_t    *get_radio_data(em_interface_t *radio);
     
@@ -2244,6 +2256,30 @@ public:
 	 *       known to the EasyMesh instance.
 	 */
 	bool is_sta_associated(bssid_t bssid, mac_address_t sta_mac);
+
+	/**!
+	 * @brief Checks whether a radio lists an operating class among its capable ones.
+	 *
+	 * @param[in] ruid The radio unique identifier.
+	 * @param[in] op_class The operating class to look for.
+	 *
+	 * @returns true if the radio is capable of the operating class, false otherwise.
+	 */
+	bool has_capable_op_class(const mac_address_t ruid, unsigned char op_class);
+
+	/**!
+	 * @brief Collects the Unassociated STA Link Metrics results of a radio.
+	 *
+	 * The response carries no radio ID, so a result belongs to the radio that is
+	 * capable of the measured operating class.
+	 *
+	 * @param[in] ruid The radio unique identifier.
+	 * @param[out] entries Pointers to the results of the radio.
+	 * @param[in] max The size of the entries array.
+	 *
+	 * @returns The number of entries filled.
+	 */
+	unsigned int get_unassoc_sta_metrics(const mac_address_t ruid, em_unassoc_sta_metric_entry_t *entries[], unsigned int max);
 
 	/**!
 	 * @brief Finds a station (STA) based on its MAC address and BSSID.
