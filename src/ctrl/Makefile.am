@@ -258,6 +258,7 @@ onewifi_em_ctrl_test_SOURCES = $(onewifi_em_ctrl_SOURCES) \
 	$(top_srcdir)/tests/test_l1_em_ctrl.cpp \
 	$(top_srcdir)/tests/test_l1_dm_easy_mesh_list.cpp \
 	$(top_srcdir)/tests/test_l1_akms_allowed.cpp \
+	$(top_srcdir)/tests/test_l1_em_mgr_create_node.cpp \
 	$(top_srcdir)/tests/test_l1_cmd_clientsteer.cpp \
 	$(top_srcdir)/tests/test_l1_analyze_remove_device.cpp \
 	$(top_srcdir)/tests/test_l1_cmd_steerwifibh.cpp \
