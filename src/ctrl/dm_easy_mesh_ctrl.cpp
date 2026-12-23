@@ -2321,13 +2321,10 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     const bus_data_prop_t *prop = NULL;
     char target[TR181_BSSID_MAX_LEN + 1] = { 0 };
     char requestmode[TR181_REQMODE_MAX_LEN + 1] = { 0 };
-    bool imminent = false, imminent_set = false;
-    bool bridged = false, bridged_set = false;
-    bool link = false, link_set = false;
-    int opportunity = -1;
-    int timer = -1;
-    int op_class = -1;
-    int channel = -1;
+    bool imminent = false, bridged = false, link = false;
+    int opportunity = -1, timer = 0;
+    int op_class = 0;
+    int channel = 0;
     em_subdoc_info_t *subdoc = NULL;
     unsigned char buff[sizeof(em_subdoc_info_t) + EM_IO_BUFF_SZ];
     cJSON *root = NULL, *json = NULL, *net_obj = NULL;
@@ -2352,7 +2349,7 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     if (param == NULL) {
         em_printfout("Invalid method name");
         if (output_params) {
-            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            *output_params = tr_181_t::tr181_set_status_output_prop("Error_Other");
         }
         return bus_error_invalid_input;
     }
@@ -2360,7 +2357,7 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     if (strcmp("ClientSteer()", param) != 0) {
         em_printfout("Invalid method");
         if (output_params) {
-            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            *output_params = tr_181_t::tr181_set_status_output_prop("Error_Other");
         }
         return bus_error_invalid_method;
     }
@@ -2369,7 +2366,7 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     if (!em_ctrl) {
         em_printfout("Controller not found");
         if (output_params) {
-            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            *output_params = tr_181_t::tr181_set_status_output_prop("Error_Other");
         }
         return bus_error_general;
     }
@@ -2395,7 +2392,7 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     if (dm == NULL) {
         em_printfout("Device not found");
         if (output_params) {
-            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            *output_params = tr_181_t::tr181_set_status_output_prop("Error_Other");
         }
         return bus_error_invalid_namespace;
     }
@@ -2414,7 +2411,7 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     if (radio == NULL) {
         em_printfout("Radio not found");
         if (output_params) {
-            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            *output_params = tr_181_t::tr181_set_status_output_prop("Error_Other");
         }
         return bus_error_invalid_namespace;
     }
@@ -2433,7 +2430,7 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     if (bss == NULL) {
         em_printfout("BSS not found");
         if (output_params) {
-            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            *output_params = tr_181_t::tr181_set_status_output_prop("Error_Other");
         }
         return bus_error_invalid_namespace;
     }
@@ -2452,7 +2449,7 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
     if (sta == NULL) {
         em_printfout("STA not found");
         if (output_params) {
-            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            *output_params = tr_181_t::tr181_set_status_output_prop("Error_Other");
         }
         return bus_error_invalid_namespace;
     }
@@ -2472,17 +2469,14 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
             if (!tr_181_t::tr181_get_prop_bool(prop, &imminent)) {
                 goto invalid;
             }
-            imminent_set = true;
         } else if (strcmp(prop->name, "BTMAbridged") == 0) {
             if (!tr_181_t::tr181_get_prop_bool(prop, &bridged)) {
                 goto invalid;
             }
-            bridged_set = true;
         } else if (strcmp(prop->name, "LinkRemovalImminent") == 0) {
             if (!tr_181_t::tr181_get_prop_bool(prop, &link)) {
                 goto invalid;
             }
-            link_set = true;
         } else if (strcmp(prop->name, "SteeringOpportunityWindow") == 0) {
             if (!tr_181_t::tr181_get_prop_int(prop, &opportunity)) {
                 goto invalid;
@@ -2503,24 +2497,31 @@ bus_error_t em_ctrl_t::cmd_clientsteer(const char *method_name, const bus_data_p
 invalid:
             em_printfout("Invalid parameter: %s", prop->name);
             if (output_params) {
-                *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+                *output_params = tr_181_t::tr181_set_status_output_prop("Error_Invalid_Input");
             }
             return bus_error_invalid_input;
         }
     }
-    /* Mandatory parameters: TargetBSSID, RequestMode, BTMDisassociationImminent, BTMAbridged,
-     *   BTMDisassociationTimer, TargetBSSOperatingClass, TargetBSSChannel and
+    /* Mandatory parameters: TargetBSSID, RequestMode,
+     *   BTMDisassociationTimer if RequestMode is Steering_Mandate and
      *   SteeringOpportunityWindow if RequestMode is Steering_Opportunity */
-    if (!target[0] || !requestmode[0] || !imminent_set || !bridged_set ||
-        timer < 0  || op_class < 0    || channel < 0   ||
-        (strcasecmp(requestmode, "Steering_Opportunity") == 0 && opportunity < 0)) {
-        em_printfout("Mandatory parameters missing");
+    if (!target[0] || !requestmode[0] ||
+        (strcmp(requestmode, "Steering_Mandate") == 0 && timer < 0) ||
+        (strcmp(requestmode, "Steering_Opportunity") == 0 && opportunity < 0)) {
+        em_printfout("Mandatory parameters missing or invalid");
         if (output_params) {
-            *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+            *output_params = tr_181_t::tr181_set_status_output_prop("Error_Invalid_Input");
         }
         return bus_error_invalid_input;
     }
 
+    if(!util::str_is_mac_address(target) || (strcmp(requestmode, "Steering_Opportunity") != 0 && strcmp(requestmode, "Steering_Mandate") != 0)) {
+        em_printfout("Invalid TargetBSSID or RequestMode");
+        if (output_params) {
+            *output_params = tr_181_t::tr181_set_status_output_prop("Error_Invalid_Input");
+        }
+        return bus_error_invalid_input;
+    }
     /* Prepare subdoc to be processed with command */
     subdoc = reinterpret_cast<em_subdoc_info_t *>(buff);
     memset(subdoc, 0, sizeof(em_subdoc_info_t));
@@ -2664,9 +2665,9 @@ invalid:
        request_mode of em_cmd_steer_params_t expects 0 or 1. So why using
        an extra object, instead of adding the number value? */
     em_steering_req_mode_t mode;
-    if (strcasecmp(requestmode, "Steering_Opportunity") == 0) {
+    if (strcmp(requestmode, "Steering_Opportunity") == 0) {
         mode = em_steering_req_mode_opportunity;
-    } else if (strcasecmp(requestmode, "Steering_Mandate") == 0) {
+    } else if (strcmp(requestmode, "Steering_Mandate") == 0) {
         mode = em_steering_req_mode_mandate;
     } else {
         em_printfout("Invalid request mode");
@@ -2684,11 +2685,9 @@ invalid:
         em_printfout("Add BTMAbridged failed");
         goto cleanup;
     }
-    if (link_set) {
-        if (!cJSON_AddBoolToObject(steer_obj, "LinkRemovalImminent", link)) {
-            em_printfout("Add LinkRemovalImminent failed");
-            goto cleanup;
-        }
+    if (!cJSON_AddBoolToObject(steer_obj, "LinkRemovalImminent", link)) {
+        em_printfout("Add LinkRemovalImminent failed");
+        goto cleanup;
     }
     if (opportunity > 0) {
         if (!cJSON_AddNumberToObject(steer_obj, "SteeringOpportunityWindow", opportunity)) {
@@ -2738,8 +2737,7 @@ invalid:
         cJSON_Delete(json_obj);
     } else {
         em_printfout("Invalid JSON in subdoc->buff");
-    }
-    */
+    }*/
 
     em_ctrl->io_process(em_bus_event_type_steer_sta, subdoc->buff, json_len);
     free(json_buff);
@@ -2754,7 +2752,7 @@ invalid:
 cleanup:
     cJSON_Delete(root);
     if (output_params) {
-        *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        *output_params = tr_181_t::tr181_set_status_output_prop("Error_Other");
     }
     return rc;
 }
@@ -4134,6 +4132,7 @@ int dm_easy_mesh_ctrl_t::analyze_sta_steer(em_cmd_steer_params_t &params, em_cmd
     int num = 0;
     em_cmd_t *tmp;
 
+    /* Steer first, then block STA on other same-SSID BSSIDs via Client Assoc Control */
     pcmd[num] = new em_cmd_sta_steer_t(params);
     tmp = pcmd[num];
     num++;
@@ -4253,7 +4252,7 @@ int dm_easy_mesh_ctrl_t::analyze_command_steer(em_bus_event_t *evt, em_cmd_t *cm
                     channel_obj = cJSON_GetObjectItem(steer_obj, "TargetBSSChannel");
                     steer_param.target_channel = static_cast<unsigned int> (cJSON_GetNumberValue(channel_obj));
 
-                    num += analyze_sta_steer(steer_param, cmd);
+                    num += analyze_sta_steer(steer_param, &cmd[num]);
                 }
             }
         }
