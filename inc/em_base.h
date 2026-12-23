@@ -231,6 +231,7 @@ static const mac_address_t EM_GLOBAL_MAC_ADDRESS = {0xff, 0xff, 0xff, 0xff, 0xff
 #define EM_MAX_HAUL_TYPES   8
 #define EM_MAX_OPCLASS  64
 #define EM_MAX_AP_MLD   64
+#define EM_MAX_BSTA_AFFILIATES  EM_MAX_BANDS
 #define EM_MAX_ASSOC_STA_MLD   64
 #define EM_MAX_PRE_SET_CHANNELS   6
 
@@ -369,6 +370,10 @@ static const mac_address_t EM_GLOBAL_MAC_ADDRESS = {0xff, 0xff, 0xff, 0xff, 0xff
 
 #ifndef WIFI_SET_DISCONN_SCAN_NONE_STATE
 #define WIFI_SET_DISCONN_SCAN_NONE_STATE      "Device.WiFi.EM.SetDisconnScanNoneState"
+#endif
+
+#ifndef WIFI_EM_BACKHAUL_STEER
+#define WIFI_EM_BACKHAUL_STEER                "Device.WiFi.EM.BackhaulSteer"
 #endif
 
 // Beacon CSA parsing
@@ -942,11 +947,68 @@ typedef enum {
     em_tlv_type_max
 } em_tlv_type_t;
 
+// Error Code TLV Reason_Code values
+typedef enum {
+    em_error_code_sta_associated_with_bss           = 0x01,
+    em_error_code_sta_not_associated_with_bss       = 0x02,
+    em_error_code_client_cap_report_failure         = 0x03,
+    em_error_code_bh_steer_rejected_channel         = 0x04,
+    em_error_code_bh_steer_signal_weak_or_not_found = 0x05,
+    em_error_code_bh_steer_rejected_by_target_bss   = 0x06,
+} em_error_code_reason_t;
+
 typedef enum {
     em_tlv_type_airties_device_info = 0x0003,
     em_tlv_type_device_metrics = 0x0004,
+    em_tlv_type_eth_interface = 0x000F,
+    em_tlv_type_eth_stats = 0x0010,
+    em_tlv_type_eth_non1905_neigh = 0x0011,
+    em_tlv_type_eth_1905_neigh = 0x0012,
     em_tlv_type_radio_capability = 0x0013,
 } em_vendor_airties_tlv_type_t;
+
+#define EM_MAX_ETH_PORTS 8
+#define EM_ETH_STATS_MCAST_PKTS_RX_PRESENT 0x0100
+#define EM_ETH_STATS_COUNTER_SZ 6
+
+typedef struct {
+    uint16_t supported_stats;
+    uint8_t  num_ports;
+} __attribute__((__packed__)) em_eth_stats_hdr_t;
+
+#define EM_ETH_IFNAME_LEN 64
+#define EM_MAX_ETH_1905_NEIGH 8
+#define EM_MAX_ETH_NON1905_NEIGH 32
+
+typedef struct {
+    uint8_t port_id;
+    uint8_t num_1905;
+    uint8_t num_non1905;
+    mac_address_t neigh_1905[EM_MAX_ETH_1905_NEIGH];
+    mac_address_t neigh_non1905[EM_MAX_ETH_NON1905_NEIGH];
+} __attribute__((__packed__)) em_eth_port_neigh_t;
+
+typedef struct {
+    uint8_t  port_id;
+    mac_address_t mac;
+    char     name[EM_ETH_IFNAME_LEN];
+    uint8_t  admin_up;
+    uint8_t  link_up;
+    uint8_t  full_duplex;
+    uint8_t  max_link_type;
+    uint8_t  cur_link_type;
+} em_eth_port_t;
+
+typedef struct {
+    uint8_t  port_id;
+    uint64_t bytes_sent;
+    uint64_t bytes_recv;
+    uint64_t packets_sent;
+    uint64_t packets_recv;
+    uint64_t tx_errors;
+    uint64_t rx_errors;
+    uint64_t mcast_packets_recv;
+} em_eth_stats_t;
 
 typedef enum {
     em_channel_pref_reason_unspecified = 0x00,
@@ -2374,6 +2436,7 @@ typedef enum {
     em_state_agent_client_cap_report,
     em_state_agent_sta_link_metrics_pending,
     em_state_agent_steer_btm_res_pending,
+    em_state_agent_bh_steer_pending,
     em_state_agent_link_quality_report_pending,
 
     em_state_ctrl_unconfigured = 0x100,
@@ -2409,6 +2472,8 @@ typedef enum {
     em_state_ctrl_topo_publish_pending,
     em_state_ctrl_unassoc_sta_link_metrics_pending,
     em_state_ctrl_client_assoc_ctrl_req_pending,
+    em_state_ctrl_bh_steer_pending,
+    em_state_ctrl_bh_steer_req_ack_rcvd,
 
     //common states
     em_state_beacon_report_pending,
@@ -2470,6 +2535,7 @@ typedef enum {
     em_cmd_type_unassoc_sta_result,
     em_cmd_type_vendor_data,
     em_cmd_type_client_assoc_ctrl_req,
+    em_cmd_type_backhaul_steer,
 
     em_cmd_type_max,
 } em_cmd_type_t;
@@ -2504,7 +2570,7 @@ typedef enum {
 
 typedef enum {
     em_vap_mode_ap,
-	em_vap_mode_sta
+    em_vap_mode_sta,
 } em_vap_mode_t;
 
 typedef struct {
@@ -2617,7 +2683,6 @@ typedef struct {
     unsigned char assoc_sta_reporting_int;
     unsigned char max_nummlds;
     unsigned char bstamld_maxlinks;
-    em_string_t   environment;
 
     em_small_string_t    primary_device_type;
     em_small_string_t    secondary_device_type;
@@ -2632,6 +2697,13 @@ typedef struct {
     unsigned char cpu_load;
     unsigned char cpu_temp;
     em_ext_device_info_t extended_info;
+    uint8_t num_eth_ports;
+    em_eth_port_t eth_ports[EM_MAX_ETH_PORTS];
+    uint8_t num_eth_stats;
+    em_eth_stats_t eth_stats[EM_MAX_ETH_PORTS];
+
+    uint8_t num_eth_neigh;
+    em_eth_port_neigh_t eth_neigh[EM_MAX_ETH_PORTS];
 } em_device_info_t;
 
 typedef struct {
@@ -2870,6 +2942,7 @@ typedef struct {
     bool  nstr;
     bool  emlsr;
     bool  emlmr;
+    // Haul type of this MLD's SSID; part of the AP MLD hash map key (AL MAC + haul type).
     em_haul_type_t  haul_type;
     unsigned char  num_affiliated_ap;
     em_affiliated_ap_info_t  affiliated_ap[EM_MAX_AP_MLD];
@@ -3219,6 +3292,11 @@ typedef enum {
     em_bus_event_type_topo_publish,
     em_bus_event_type_metrics_updated,
     em_bus_event_type_client_disassoc_stats,
+    em_bus_event_type_backhaul_change,
+    em_bus_event_type_ap_mld_update,
+    em_bus_event_type_bsta_mld_update,
+    em_bus_event_type_backhaul_steer,
+    em_bus_event_type_bh_steer_result,
 
     em_bus_event_type_max
 } em_bus_event_type_t;
@@ -3315,7 +3393,8 @@ typedef enum {
     dm_orch_type_unassoc_sta_link_req_query,
     dm_orch_type_unassoc_sta_result,
     dm_orch_type_client_assoc,
-    dm_orch_type_vendor_data
+    dm_orch_type_vendor_data,
+    dm_orch_type_backhaul_steer
 
 } dm_orch_type_t;
 
@@ -3419,6 +3498,18 @@ typedef struct {
 
 typedef struct {
     mac_address_t dev;
+    unsigned int num_ap_mld;
+    em_ap_mld_info_t info[em_haul_type_max];
+} em_bus_event_type_ap_mld_update_params_t;
+
+typedef struct {
+    mac_address_t dev;
+    bool clear;
+    em_bsta_mld_info_t info;
+} em_bus_event_type_bsta_mld_update_params_t;
+
+typedef struct {
+    mac_address_t dev;
 } em_bus_event_type_metrics_updated_params_t;
 
 typedef struct {
@@ -3450,6 +3541,24 @@ typedef struct {
     unsigned int 	target_op_class;
     unsigned int	target_channel;
 } em_cmd_steer_params_t;
+
+typedef struct {
+    mac_address_t al_mac;
+    mac_address_t sta_mac;
+    bssid_t       target_bssid;
+    unsigned int  op_class;
+    unsigned int  channel;
+    unsigned int  timeout;    /* milliseconds, from the SteerWiFiBackhaul() TimeOut argument */
+} em_cmd_backhaul_steer_params_t;
+
+typedef struct {
+    mac_address_t al_mac;
+    mac_address_t sta_mac;
+    bssid_t       target_bssid;
+    unsigned char result_code;
+    unsigned char has_error_code;
+    unsigned char error_reason;   /* em_error_code_reason_t, valid when has_error_code is set */
+} em_bh_steer_result_t;
 
 typedef struct {
     bssid_t	source;
@@ -3529,6 +3638,7 @@ typedef struct {
     union {
         em_cmd_args_t	args;
         em_cmd_steer_params_t	steer_params;
+        em_cmd_backhaul_steer_params_t backhaul_steer_params;
         em_cmd_btm_report_params_t  btm_report_params;
         em_cmd_disassoc_params_t	disassoc_params;
         em_cmd_client_assoc_params_t   client_assoc_params;
