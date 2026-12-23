@@ -55,9 +55,10 @@ class dm_easy_mesh_t {
     bool m_is_ctlr = false;
     // Guards station maps and associated-STA-MLD rows shared between manager and radio threads.
     std::mutex m_sta_map_mutex;
+    // Decoded webconfig data (radios); owned by this object, freed in deinit()
+    webconfig_subdoc_data_t *m_wifi_data;
 
 public:
-    webconfig_subdoc_data_t *m_wifi_data;
 	unsigned int m_num_preferences;
 	em_interface_preference_t	m_preference[EM_MAX_PLATFORMS];
 	unsigned int	m_num_interfaces;
@@ -88,7 +89,7 @@ public:
     bool    m_colocated;
     // Key: AL MAC + haul type (see get_ap_mld_key()).
     hash_map_t      *m_ap_mld_map = NULL;
-    bool    m_bsta_mld_present;
+    bool    m_bsta_mld_present = false;
     dm_bsta_mld_t   m_bsta_mld;
     unsigned int    m_num_assoc_sta_mld;
     dm_assoc_sta_mld_t m_assoc_sta_mld[EM_MAX_ASSOC_STA_MLD];
@@ -1142,7 +1143,7 @@ public:
 	 *
 	 * @returns The number of network SSIDs.
 	 */
-	unsigned int get_num_network_ssid() { return m_num_net_ssids; }
+	unsigned int get_num_network_ssid() { return (m_num_net_ssids > EM_MAX_NET_SSIDS) ? EM_MAX_NET_SSIDS : m_num_net_ssids; }
     
 	/**!
 	 * @brief Sets the number of network SSIDs.
@@ -1250,7 +1251,7 @@ public:
 	 *
 	 * @returns The number of operational classes.
 	 */
-	unsigned int get_num_op_class() { return m_num_opclass; }
+	unsigned int get_num_op_class() { return (m_num_opclass > EM_MAX_OPCLASS) ? EM_MAX_OPCLASS : m_num_opclass; }
     
 	/**!
 	 * @brief Retrieves the number of operational classes.
@@ -1383,7 +1384,7 @@ public:
 	 *
 	 * @returns The number of BSS.
 	 */
-	unsigned int get_num_bss() { return m_num_bss; }
+	unsigned int get_num_bss() { return (m_num_bss > EM_MAX_BSSS) ? EM_MAX_BSSS : m_num_bss; }
     
 	/**!
 	 * @brief Retrieves the number of BSS (Basic Service Set) from the given Easy Mesh instance.
@@ -1711,6 +1712,9 @@ public:
 	void update_bsta_mld_info(em_bsta_mld_info_t *bsta_mld_info);
 	static void update_bsta_mld_info(void *dm, em_bsta_mld_info_t *bsta_mld_info) { (static_cast<dm_easy_mesh_t *>(dm))->update_bsta_mld_info(bsta_mld_info); }
 
+	// Clears reported BSTA state on the manager thread.
+	void clear_bsta_mld_info();
+
 	void update_assoc_sta_mld_info(em_assoc_sta_mld_info_t *assoc_sta_mld_info);
 	static void update_assoc_sta_mld_info(void *dm, em_assoc_sta_mld_info_t *assoc_sta_mld_info) { (static_cast<dm_easy_mesh_t *>(dm))->update_assoc_sta_mld_info(assoc_sta_mld_info); }
 
@@ -1733,6 +1737,7 @@ public:
 	uint8_t get_supported_mlo_modes(em_haul_type_t haul, bool bsta);
 	// Builds the AP MLD configuration for a haul without updating the data model.
 	bool build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t *out_ap_mld_info);
+	bool update_bsta_mld_config(em_bsta_mld_info_t& config);
 
 	em_radio_cap_info_t *get_radio_cap_info(unsigned int index);
 	static em_radio_cap_info_t *get_radio_cap_info(void *dm, unsigned int index) { return (static_cast<dm_easy_mesh_t *>(dm))->get_radio_cap_info(index); }
@@ -1829,17 +1834,37 @@ public:
 	static em_radio_info_t *get_radio_info(void *dm, unsigned int index) { return (static_cast<dm_easy_mesh_t *>(dm))->get_radio_info(index); }
     
 	/**!
+	 * @brief Allocates the webconfig data used by get_radio_data().
+	 *
+	 * If the data is already allocated, the existing buffer is returned unchanged.
+	 * The buffer is owned by this object and freed in deinit().
+	 *
+	 * @returns Pointer to the webconfig data.
+	 * @retval NULL if the allocation failed.
+	 */
+	webconfig_subdoc_data_t *alloc_wifi_data();
+
+	/**!
+	 * @brief Returns the webconfig data without allocating it.
+	 *
+	 * @returns Pointer to the webconfig data.
+	 * @retval NULL if alloc_wifi_data() has not been called.
+	 */
+	webconfig_subdoc_data_t *get_wifi_data() { return m_wifi_data; }
+
+	/**!
 	 * @brief Retrieves the radio data for a given interface.
 	 *
-	 * This function fetches the radio data associated with the specified
-	 * interface and returns a pointer to the radio data structure.
+	 * This function looks up the radio entry in the webconfig data whose name matches
+	 * the specified interface. It does not load data: call alloc_wifi_data() and fill
+	 * u.decoded.num_radios and u.decoded.radios[] first.
 	 *
 	 * @param[in] radio Pointer to the interface for which radio data is required.
 	 *
 	 * @returns Pointer to the radio data structure.
-	 * @retval NULL if the radio data could not be retrieved.
+	 * @retval NULL if the webconfig data is not allocated, no radio matches, or radio is NULL.
 	 *
-	 * @note Ensure that the radio interface is valid before calling this function.
+	 * @note The returned pointer refers to internal data; do not free it.
 	 */
 	rdk_wifi_radio_t    *get_radio_data(em_interface_t *radio);
     
