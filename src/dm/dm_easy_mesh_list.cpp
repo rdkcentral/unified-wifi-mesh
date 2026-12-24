@@ -151,11 +151,15 @@ void dm_easy_mesh_list_t::put_network(const char *key, const dm_network_t *net)
 
     /* Normalize the persisted ID to the AL-SAP MAC before creating the controller model. */
     if ((dm = get_data_model(key, net_info->ctrl_id.mac)) == NULL) {
+        if (m_num_networks >= EM_MAX_NETWORKS) {
+            em_printfout("Max limit reached for networks (%d), cannot add net_id:[%s]", EM_MAX_NETWORKS, key);
+            return;
+        }
         em_printfout("Creating data model for net_id:[%s] controller id mac:[%s]", key, mac_str);
 		dm = create_data_model(key, &net_info->ctrl_id, em_profile_type_3, true);
 		pnet = dm->get_network();
         *pnet = network_data;
-		strncpy(m_network_list[m_num_networks], key, strlen(key));
+		snprintf(m_network_list[m_num_networks], sizeof(m_network_list[m_num_networks]), "%s", key);
 		m_num_networks++;
     } else {
         current_dm = static_cast<dm_easy_mesh_t *> (hash_map_get_first(m_list));
@@ -961,7 +965,7 @@ void dm_easy_mesh_list_t::remove_network_ssid(const char *key)
 void dm_easy_mesh_list_t::put_network_ssid(const char *key, const dm_network_ssid_t *net_ssid)
 {
     dm_network_ssid_t *pnet_ssid = NULL;
-    em_string_t net_id;
+    em_long_string_t net_id;
     em_long_string_t key_copy;
     dm_easy_mesh_t *dm;
     dm_network_t *net;
@@ -969,13 +973,13 @@ void dm_easy_mesh_list_t::put_network_ssid(const char *key, const dm_network_ssi
     unsigned int i;
     bool found = false;
 
-    strncpy(key_copy, key, strlen(key) + 1);
+    snprintf(key_copy, sizeof(key_copy), "%s", key);
 
     if ((ptr = strchr(key_copy, '@')) == NULL) {
         //printf("%s:%d: Corrupted id for network ssid\n", __func__, __LINE__);
         return;
     }
-    strncpy(net_id, ptr + 1, strlen(ptr));
+    snprintf(net_id, sizeof(net_id), "%s", ptr + 1);
     *ptr = 0;
 
     em_printfout("SSID_TRACE: put_network_ssid: key: %s, net_id: %s, ssid: %s", key, net_id, net_ssid->m_network_ssid_info.ssid);
