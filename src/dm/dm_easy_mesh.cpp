@@ -159,6 +159,8 @@ dm_easy_mesh_t& dm_easy_mesh_t::operator = (dm_easy_mesh_t const& obj)
         m_assoc_sta_mld[i] = obj.m_assoc_sta_mld[i];
     }
 
+    m_bsta_mld_present = obj.m_bsta_mld_present;
+    m_bsta_mld.m_bsta_mld_info = obj.m_bsta_mld.m_bsta_mld_info;
 
     for (unsigned int i = 0; i < EM_MLO_POLICY_HAUL_COUNT; i++) {
         m_mlo_policy[i] = obj.m_mlo_policy[i];
@@ -344,6 +346,12 @@ int dm_easy_mesh_t::commit_config(dm_easy_mesh_t& dm, em_commit_target_t target)
 			}
 		}
 
+        em_printfout("BSTA MLD present: %d", dm.m_bsta_mld_present);
+        if (dm.m_bsta_mld_present) {
+            update_bsta_mld_info(&dm.m_bsta_mld.m_bsta_mld_info);
+        } else {
+            em_printfout("No BSTA MLD info present");
+        }
 	}
     return false;
 }
@@ -542,7 +550,7 @@ int dm_easy_mesh_t::encode_config_reset(em_subdoc_info_t *subdoc, const char *ke
 		interface_obj = cJSON_CreateObject();
 		cJSON_AddItemToArray(interface_arr_obj, interface_obj);
 		dm_easy_mesh_t::macbytes_to_string(m_interfaces[i].mac, mac_str);
-		snprintf(interface_str, sizeof(em_long_string_t), "%s (%s)", mac_str, m_interfaces[i].name);
+		snprintf(interface_str, sizeof(em_long_string_t), "%s (%.*s)", mac_str, static_cast<int>(sizeof(m_interfaces[i].name)), m_interfaces[i].name);
 		cJSON_AddStringToObject(interface_obj, preference[i], interface_str);
 	}
 
@@ -559,7 +567,8 @@ int dm_easy_mesh_t::encode_config_reset(em_subdoc_info_t *subdoc, const char *ke
         return -1;
     }
 
-	for (i = 0; i < m_num_net_ssids; i++) {
+        unsigned int num_net_ssids = m_num_net_ssids > EM_MAX_NET_SSIDS ? EM_MAX_NET_SSIDS : m_num_net_ssids;
+	for (i = 0; i < num_net_ssids; i++) {
 		if ((ssid_obj = cJSON_CreateObject()) == NULL) {	
         	printf("%s:%d: Could not create ssid object\n", __func__, __LINE__);
         	cJSON_Delete(parent_obj);
@@ -948,7 +957,8 @@ int dm_easy_mesh_t::decode_config_reset(em_subdoc_info_t *subdoc, const char *ke
 		for (i = 0; i < static_cast<unsigned int> (cJSON_GetArraySize(preference_list_obj)); i++) {
 			preference_obj = cJSON_GetArrayItem(preference_list_obj, static_cast<int> (i));
 
-			if ((obj = cJSON_GetObjectItem(preference_obj, "rpi")) != NULL) {
+			if ((m_num_preferences < EM_MAX_PLATFORMS) &&
+					((obj = cJSON_GetObjectItem(preference_obj, "rpi")) != NULL)) {
 				strncpy(m_preference[m_num_preferences].platform, "rpi", strlen("rpi") + 1);
 				if (strncmp(cJSON_GetStringValue(obj), "eth", strlen("eth")) == 0) {
 					m_preference[m_num_preferences].media = em_media_type_ieee8023ab;
@@ -958,7 +968,8 @@ int dm_easy_mesh_t::decode_config_reset(em_subdoc_info_t *subdoc, const char *ke
 				m_num_preferences++;
 			} 
 
-			if ((obj = cJSON_GetObjectItem(preference_obj, "sim")) != NULL) {
+			if ((m_num_preferences < EM_MAX_PLATFORMS) &&
+					((obj = cJSON_GetObjectItem(preference_obj, "sim")) != NULL)) {
 				strncpy(m_preference[m_num_preferences].platform, "sim", strlen("sim") + 1);
 				if (strncmp(cJSON_GetStringValue(obj), "ens", strlen("ens")) == 0) {
 					m_preference[m_num_preferences].media = em_media_type_ieee8023ab;
@@ -966,7 +977,8 @@ int dm_easy_mesh_t::decode_config_reset(em_subdoc_info_t *subdoc, const char *ke
 				m_num_preferences++;
 			}
 
-			if ((obj = cJSON_GetObjectItem(preference_obj, "bpi")) != NULL) {
+			if ((m_num_preferences < EM_MAX_PLATFORMS) &&
+					((obj = cJSON_GetObjectItem(preference_obj, "bpi")) != NULL)) {
                                 strncpy(m_preference[m_num_preferences].platform, "bpi", strlen("bpi") + 1);
                                 if (strncmp(cJSON_GetStringValue(obj), "erouter", strlen("erouter")) == 0) {
                                         m_preference[m_num_preferences].media = em_media_type_ieee8023ab;
@@ -2098,6 +2110,9 @@ char *dm_easy_mesh_t::macbytes_to_string(mac_address_t mac, char* string)
 void dm_easy_mesh_t::string_to_macbytes(char *key, mac_address_t bmac)
 {
     unsigned char mac[6];
+    if (key == NULL || bmac == NULL) {
+        return;
+    }
     if(strlen(key) > MIN_MAC_LEN)
         sscanf(key, "%02hhx:%02hhx:%02hhx:%02hhx:%02hhx:%02hhx",
                 &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5]);
@@ -2484,7 +2499,7 @@ void dm_easy_mesh_t::print_config()
     em_printfout("Manufacturer:%s\tManufacturere Model:%s\tSoftwareVersion:%s\n",
             get_manufacturer(), get_manufacturer_model(), get_software_version());
 
-    for (i = 0; i < m_num_net_ssids; i++) {
+    for (i = 0; i < get_num_network_ssid(); i++) {
         em_printfout("Data Model SSID[%d]: %s\n", i, m_network_ssid[i].m_network_ssid_info.ssid);
     }
 
@@ -2496,18 +2511,18 @@ void dm_easy_mesh_t::print_config()
     }
 
     em_printfout("No of BSS=%d No of Radios=%d", m_num_bss, m_num_radios);
-    for (i = 0; i < m_num_bss; i++) {
+    for (i = 0; i < get_num_bss(); i++) {
         em_printfout("Radio Mac : %s and BSSID : %s", util::mac_to_string(get_bss(i)->get_bss_info()->ruid.mac).c_str(),
             util::mac_to_string(get_bss(i)->get_bss_info()->bssid.mac).c_str());
     }
 
-    for (i = 0;i < m_num_radios; i++) {
+    for (i = 0; i < get_num_radios(); i++) {
         transmit_power_limit = m_radio[i].get_radio_info()->transmit_power_limit;
         em_printfout("Radio Mac: %s, Band: %d, TransmitPowerLimit: %d", util::mac_to_string(m_radio[i].get_radio_info()->intf.mac).c_str(),
             m_radio[i].get_radio_info()->band, transmit_power_limit);
     }
 
-    for(i = 0; i < m_num_radios; i++) {
+    for (i = 0; i < get_num_radios(); i++) {
         em_printfout("Cap Radio[%d]: %s, num_role:%d and su_beam:%d",  i, util::mac_to_string(m_radio_cap[i].get_radio_cap_info()->ruid.mac).c_str(),
             m_radio_cap[i].get_radio_cap_info()->wifi6_cap.num_role,
             m_radio_cap[i].get_radio_cap_info()->wifi6_cap.roles[0].role_tail.su_beam_former);
@@ -2571,11 +2586,11 @@ void dm_easy_mesh_t::print_config()
             m_radio_cap[i].get_radio_cap_info()->ch_scan.min_scan_interval,
             m_radio_cap[i].get_radio_cap_info()->ch_scan.scan_impact
         );
-        for (size_t k = 0; k < m_radio_cap[i].get_radio_cap_info()->ch_scan.op_classes_num; k++) {
+        for (size_t k = 0; k < m_radio_cap[i].get_radio_cap_info()->ch_scan.op_classes_num && (k < EM_MAX_OPCLASS); k++) {
             const em_scan_cap_op_class_info_t *oc = &m_radio_cap[i].get_radio_cap_info()->ch_scan.op_classes[k];
             char ch_buf[256] = {0};
             int  ch_buf_pos  = 0;
-            for (unsigned char ci = 0; ci < oc->num && ch_buf_pos < static_cast<int>(sizeof(ch_buf)) - 5; ci++) {
+            for (unsigned char ci = 0; ci < oc->num && (ci < EM_MAX_CHANNELS_IN_LIST) && ch_buf_pos < static_cast<int>(sizeof(ch_buf)) - 5; ci++) {
                 ch_buf_pos += snprintf(ch_buf + ch_buf_pos, sizeof(ch_buf) - static_cast<size_t>(ch_buf_pos),
                                        "%d ", oc->channels.channel[ci]);
             }
@@ -3173,6 +3188,36 @@ dm_sta_t *dm_easy_mesh_t::find_sta(mac_address_t sta_mac, bssid_t bssid)
     }
 
     return NULL;
+}
+
+dm_sta_t *dm_easy_mesh_t::find_sta_by_reported_mac(mac_address_t sta_mac, bssid_t bssid)
+{
+    dm_sta_t *sta = find_sta(sta_mac, bssid);
+    mac_address_t mld_mac;
+    bool found = false;
+
+    if (sta != NULL) {
+        return sta;
+    }
+
+    /* sta_mac may be the Affiliated STA MAC of an MLD client: resolve it to the Client MLD MAC.
+     * The MLD table is replaced by handle_sta_mld_update() on another thread. */
+    {
+        std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+        for (unsigned int i = 0; !found && i < m_num_assoc_sta_mld && i < EM_MAX_ASSOC_STA_MLD; i++) {
+            em_assoc_sta_mld_info_t *info = m_assoc_sta_mld[i].get_assoc_sta_mld_info();
+            for (unsigned int j = 0; j < info->num_affiliated_sta && j < EM_MAX_AP_MLD; j++) {
+                if ((memcmp(info->affiliated_sta[j].link_addr, sta_mac, sizeof(mac_address_t)) == 0) &&
+                        (memcmp(info->affiliated_sta[j].bssid, bssid, sizeof(mac_address_t)) == 0)) {
+                    memcpy(mld_mac, info->mac_addr, sizeof(mac_address_t));
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    return found ? find_sta(mld_mac, bssid) : NULL;
 }
 
 dm_sta_t *dm_easy_mesh_t::find_sta(mac_address_t sta_mac)
@@ -4018,6 +4063,96 @@ bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t
     return true;
 }
 
+bool dm_easy_mesh_t::update_bsta_mld_config(em_bsta_mld_info_t& config)
+{
+    const em_bsta_mld_info_t *bsta_mld_info = NULL;
+    const em_device_info_t *device;
+    dm_radio_t *radio;
+    dm_radio_cap_t *radio_cap;
+    const em_wifi7_mlo_cap_support_tlv_t *mlo_cap_support;
+    em_affiliated_bsta_info_t *affiliated_bsta;
+    em_bsta_mld_info_t candidate = {};
+    uint8_t supported_modes = EM_MLO_MODE_STR | EM_MLO_MODE_NSTR |
+        EM_MLO_MODE_EMLSR | EM_MLO_MODE_EMLMR;
+    uint8_t radio_modes;
+    const mac_address_t zero_mac = {0};
+    unsigned int i, j;
+
+    if (get_colocated()) {
+        em_printfout("Skipping BSTA MLD configuration for colocated device");
+        return false;
+    }
+
+    if (is_bsta_mld_present() && get_bsta_mld_info().num_affiliated_bsta > 0) {
+        bsta_mld_info = &get_bsta_mld_info();
+        if (bsta_mld_info->num_affiliated_bsta > EM_MAX_BSTA_AFFILIATES) {
+            em_printfout("Invalid reported BSTA MLD affiliate count: %u",
+                bsta_mld_info->num_affiliated_bsta);
+            return false;
+        }
+        candidate = *bsta_mld_info;
+        candidate.num_affiliated_bsta = 0;
+        memset(candidate.affiliated_bsta, 0, sizeof(candidate.affiliated_bsta));
+    }
+
+    device = get_device_info();
+    if (device->max_nummlds == 0 || device->bstamld_maxlinks == 0) {
+        em_printfout("Device has no reported BSTA MLD/link capacity");
+        return false;
+    }
+
+    for (i = 0; i < get_num_radios() &&
+            candidate.num_affiliated_bsta < EM_MAX_BSTA_AFFILIATES &&
+            candidate.num_affiliated_bsta < device->bstamld_maxlinks; i++) {
+        if (!is_mlo_link_enabled_for_haul(em_haul_type_backhaul, i)) {
+            continue;
+        }
+        radio = get_radio(i);
+        if (radio == NULL ||
+            memcmp(radio->m_radio_info.intf.mac, zero_mac, sizeof(mac_address_t)) == 0) {
+            continue;
+        }
+        radio_cap = get_radio_cap(radio->m_radio_info.intf.mac);
+        if (radio_cap == NULL) {
+            em_printfout("No BSTA capability for radio %u; skipping", i);
+            continue;
+        }
+        mlo_cap_support = &radio_cap->get_radio_cap_info()->wifi7_cap.mlo_cap_support;
+        radio_modes = (mlo_cap_support->bsta_str_support ? EM_MLO_MODE_STR : 0) |
+            (mlo_cap_support->bsta_nstr_support ? EM_MLO_MODE_NSTR : 0) |
+            (mlo_cap_support->bsta_emlsr_support ? EM_MLO_MODE_EMLSR : 0) |
+            (mlo_cap_support->bsta_emlmr_support ? EM_MLO_MODE_EMLMR : 0);
+        if (radio_modes == 0) {
+            continue;
+        }
+        affiliated_bsta = &candidate.affiliated_bsta[candidate.num_affiliated_bsta++];
+        memcpy(affiliated_bsta->ruid.mac, radio->m_radio_info.intf.mac,
+            sizeof(mac_address_t));
+        for (j = 0; bsta_mld_info != NULL && j < bsta_mld_info->num_affiliated_bsta; j++) {
+            if (memcmp(bsta_mld_info->affiliated_bsta[j].ruid.mac,
+                    radio->m_radio_info.intf.mac, sizeof(mac_address_t)) == 0) {
+                *affiliated_bsta = bsta_mld_info->affiliated_bsta[j];
+                break;
+            }
+        }
+        supported_modes &= radio_modes;
+    }
+
+    if (candidate.num_affiliated_bsta == 0 || supported_modes == 0) {
+        em_printfout("No BSTA-capable affiliates with common MLO modes");
+        return false;
+    }
+
+    candidate.str = (supported_modes & EM_MLO_MODE_STR) != 0;
+    candidate.nstr = (supported_modes & EM_MLO_MODE_NSTR) != 0;
+    candidate.emlsr = (supported_modes & EM_MLO_MODE_EMLSR) != 0;
+    candidate.emlmr = (supported_modes & EM_MLO_MODE_EMLMR) != 0;
+
+    config = candidate;
+
+    return true;
+}
+
 bool dm_easy_mesh_t::resolve_ap_mld_to_fallback_ruid(const mac_address_t ap_mld_mac, mac_address_t fallback_ruid)
 {
     dm_ap_mld_t *dm_ap_mld;
@@ -4180,8 +4315,43 @@ void dm_easy_mesh_t::update_ap_mld_info(em_ap_mld_info_t *ap_mld_info)
 
 void dm_easy_mesh_t::update_bsta_mld_info(em_bsta_mld_info_t *bsta_mld_info)
 {
-    // TODO: Implement BMLD info update logic
-    em_printfout("Enter");
+    em_bsta_mld_info_t *current;
+    const em_affiliated_bsta_info_t *affiliated;
+    unsigned int i;
+
+    if (bsta_mld_info == NULL) {
+        em_printfout("[update_bsta_mld_info] incoming data is NULL");
+        return;
+    }
+
+    if (bsta_mld_info->num_affiliated_bsta > EM_MAX_BSTA_AFFILIATES) {
+        em_printfout("[update_bsta_mld_info] invalid affiliated BSTA count: %u",
+            bsta_mld_info->num_affiliated_bsta);
+        return;
+    }
+
+    current = &m_bsta_mld.m_bsta_mld_info;
+    *current = *bsta_mld_info;
+    m_bsta_mld_present = true;
+
+    em_printfout("BSTA MLD updated: MAC=%s (valid=%d) AP_MLD_MAC=%s (valid=%d) "
+        "STR=%d NSTR=%d EMLSR=%d EMLMR=%d affiliates=%u",
+        util::mac_to_string(current->mac_addr).c_str(), current->mac_addr_valid,
+        util::mac_to_string(current->ap_mld_mac_addr).c_str(), current->ap_mld_mac_addr_valid,
+        current->str, current->nstr, current->emlsr, current->emlmr,
+        current->num_affiliated_bsta);
+    for (i = 0; i < current->num_affiliated_bsta; i++) {
+        affiliated = &current->affiliated_bsta[i];
+        em_printfout("BSTA MLD affiliate[%u]: RUID=%s MAC=%s (valid=%d)", i,
+            util::mac_to_string(affiliated->ruid.mac).c_str(),
+            util::mac_to_string(affiliated->mac_addr).c_str(), affiliated->mac_addr_valid);
+    }
+}
+
+void dm_easy_mesh_t::clear_bsta_mld_info()
+{
+    m_bsta_mld.m_bsta_mld_info = {};
+    m_bsta_mld_present = false;
 }
 
 void dm_easy_mesh_t::update_assoc_sta_mld_info(em_assoc_sta_mld_info_t *assoc_sta_mld_info)
@@ -4601,6 +4771,7 @@ int dm_easy_mesh_t::init()
     unsigned int i;
     m_num_assoc_sta_mld = 0;
     m_num_unassoc_sta_metrics = 0;
+    m_bsta_mld_present = false;
     m_network.init();
     m_device.init();
     m_ieee_1905_security.init();
@@ -4666,6 +4837,7 @@ void dm_easy_mesh_t::reset()
     }
     m_num_assoc_sta_mld = 0;
     m_num_unassoc_sta_metrics = 0;
+    m_bsta_mld_present = false;
     m_db_cfg_param.db_cfg_type = db_cfg_type_none;
     m_colocated = false;
     m_is_ctlr = false;

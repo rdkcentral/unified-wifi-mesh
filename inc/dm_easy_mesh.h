@@ -89,7 +89,7 @@ public:
     bool    m_colocated;
     // Key: AL MAC + haul type (see get_ap_mld_key()).
     hash_map_t      *m_ap_mld_map = NULL;
-    bool    m_bsta_mld_present;
+    bool    m_bsta_mld_present = false;
     dm_bsta_mld_t   m_bsta_mld;
     unsigned int    m_num_assoc_sta_mld;
     dm_assoc_sta_mld_t m_assoc_sta_mld[EM_MAX_ASSOC_STA_MLD];
@@ -1143,7 +1143,7 @@ public:
 	 *
 	 * @returns The number of network SSIDs.
 	 */
-	unsigned int get_num_network_ssid() { return m_num_net_ssids; }
+	unsigned int get_num_network_ssid() { return (m_num_net_ssids > EM_MAX_NET_SSIDS) ? EM_MAX_NET_SSIDS : m_num_net_ssids; }
     
 	/**!
 	 * @brief Sets the number of network SSIDs.
@@ -1384,7 +1384,7 @@ public:
 	 *
 	 * @returns The number of BSS.
 	 */
-	unsigned int get_num_bss() { return m_num_bss; }
+	unsigned int get_num_bss() { return (m_num_bss > EM_MAX_BSSS) ? EM_MAX_BSSS : m_num_bss; }
     
 	/**!
 	 * @brief Retrieves the number of BSS (Basic Service Set) from the given Easy Mesh instance.
@@ -1712,6 +1712,9 @@ public:
 	void update_bsta_mld_info(em_bsta_mld_info_t *bsta_mld_info);
 	static void update_bsta_mld_info(void *dm, em_bsta_mld_info_t *bsta_mld_info) { (static_cast<dm_easy_mesh_t *>(dm))->update_bsta_mld_info(bsta_mld_info); }
 
+	// Clears reported BSTA state on the manager thread.
+	void clear_bsta_mld_info();
+
 	void update_assoc_sta_mld_info(em_assoc_sta_mld_info_t *assoc_sta_mld_info);
 	static void update_assoc_sta_mld_info(void *dm, em_assoc_sta_mld_info_t *assoc_sta_mld_info) { (static_cast<dm_easy_mesh_t *>(dm))->update_assoc_sta_mld_info(assoc_sta_mld_info); }
 
@@ -1734,6 +1737,7 @@ public:
 	uint8_t get_supported_mlo_modes(em_haul_type_t haul, bool bsta);
 	// Builds the AP MLD configuration for a haul without updating the data model.
 	bool build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t *out_ap_mld_info);
+	bool update_bsta_mld_config(em_bsta_mld_info_t& config);
 
 	em_radio_cap_info_t *get_radio_cap_info(unsigned int index);
 	static em_radio_cap_info_t *get_radio_cap_info(void *dm, unsigned int index) { return (static_cast<dm_easy_mesh_t *>(dm))->get_radio_cap_info(index); }
@@ -2298,6 +2302,20 @@ public:
 	 *       the network's configuration.
 	 */
 	dm_sta_t *find_sta(mac_address_t sta_mac, bssid_t bssid);
+
+	/**!
+	 * @brief Finds the station a link metrics TLV (17.2.24 / 17.2.62) refers to.
+	 *
+	 * For an MLD client these TLVs carry the Affiliated STA MAC as STA_MAC while the data model
+	 * is keyed on the Client MLD MAC. A direct match is tried first. Otherwise the affiliated
+	 * STA is resolved to its Client MLD through the assoc STA MLD table.
+	 *
+	 * @param[in] sta_mac The STA_MAC carried in the TLV.
+	 * @param[in] bssid The BSSID the metrics were reported for.
+	 *
+	 * @returns The matching `dm_sta_t`, or `nullptr` if none is found.
+	 */
+	dm_sta_t *find_sta_by_reported_mac(mac_address_t sta_mac, bssid_t bssid);
 
 	dm_sta_t *find_sta(mac_address_t sta_mac);
     

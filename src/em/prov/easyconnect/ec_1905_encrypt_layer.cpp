@@ -28,8 +28,13 @@ bool ec_1905_encrypt_layer_t::handle_peer_disc_req_frame(ec_frame_t *frame, uint
     EM_ASSERT_MSG_FALSE(m_connector_1905.empty(), false, "Connector 1905 is not set, cannot handle Peer Discovery Request frame");
     EM_ASSERT_NOT_NULL(src_mac, false, "Source MAC address is null in Peer Discovery Request frame");
     EM_ASSERT_NOT_NULL(frame, false, "Peer Discovery Request frame is null");
-    
-    size_t attrs_len = len - EC_FRAME_BASE_SIZE;
+
+    if (len < EC_FRAME_BASE_SIZE) {
+        em_printfout("Invalid Peer Discovery Request frame length: %u", static_cast<unsigned int>(len));
+        return false;
+    }
+
+    size_t attrs_len = static_cast<size_t>(len) - EC_FRAME_BASE_SIZE;
 
     auto trans_id_attr = ec_util::get_attrib(frame->attributes, attrs_len, ec_attrib_id_trans_id);
     EM_ASSERT_OPT_HAS_VALUE(trans_id_attr, false, "No Transaction ID attribute found in Peer Discovery Request frame");
@@ -199,9 +204,15 @@ bool ec_1905_encrypt_layer_t::handle_peer_disc_resp_frame(ec_frame_t *frame, uin
     EM_ASSERT_NOT_NULL(src_mac, false, "Source MAC address is null in Peer Discovery Response frame");
     EM_ASSERT_NOT_NULL(frame, false, "Peer Discovery Response frame is null");
 
+    if (len < EC_FRAME_BASE_SIZE) {
+        em_printfout("Invalid Peer Discovery Response frame length: %u",
+                     static_cast<unsigned int>(len));
+        return false;
+    }
+
     std::string src_mac_str = util::mac_to_string(src_mac);
 
-    size_t attrs_len = len - EC_FRAME_BASE_SIZE;
+    size_t attrs_len = static_cast<size_t>(len) - EC_FRAME_BASE_SIZE;
 
     auto status_attr = ec_util::get_attrib(frame->attributes, attrs_len, ec_attrib_id_dpp_status);
     EM_ASSERT_OPT_HAS_VALUE(status_attr, false, "No Status attribute found in Peer Discovery Response frame");
@@ -1617,6 +1628,12 @@ bool ec_1905_encrypt_layer_t::handle_pw_eapol_frame_3(ec_1905_key_ctx &ctx, uint
         return false;
     }
 
+    const size_t required_len = sizeof(eapol_kde_t) + offsetof(gtk_1905_kde_t, gtk);
+    if ((unwrapped_key_data_len < required_len) || ((unwrapped_key_data_len - required_len) > sizeof(this->m_gtk))) {
+        em_printfout("Invalid 1905 GTK KDE length=%zu", unwrapped_key_data_len);
+        free(unwrapped_key_data);
+        return false;
+    }
     eapol_kde_t* gtk_kde = reinterpret_cast<eapol_kde_t*>(unwrapped_key_data);
     if (gtk_kde->data_type != EAPOL_KDE_TYPE_1905_GTK) {
         em_printfout("Unwrapped key data is not a Group Key, discarding");
@@ -1625,8 +1642,9 @@ bool ec_1905_encrypt_layer_t::handle_pw_eapol_frame_3(ec_1905_key_ctx &ctx, uint
     // EasyMesh Table 12
     gtk_1905_kde_t* gtk_kde_data = reinterpret_cast<gtk_1905_kde_t*>(gtk_kde->data);
     EM_ASSERT_MSG_TRUE(gtk_kde_data->key_id != 0, false, "Key ID must not be 0 in 1905 group key handshake");
-    memcpy(this->m_gtk, gtk_kde_data->gtk, unwrapped_key_data_len - sizeof(eapol_kde_t) - offsetof(gtk_1905_kde_t, gtk));
+    memcpy(this->m_gtk, gtk_kde_data->gtk, unwrapped_key_data_len - required_len);
     this->m_gtk_id = gtk_kde_data->key_id;
+    free(unwrapped_key_data);
 
     em_printfout("Unwrapped Group Key Data for 4-way handshake with '" MACSTRFMT "'", MAC2STR(src_mac));
 

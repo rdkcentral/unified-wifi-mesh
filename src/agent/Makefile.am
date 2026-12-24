@@ -48,6 +48,7 @@ endif
 onewifi_em_agent_SOURCES =  \
      $(top_srcdir)/src/em/em.cpp \
      $(top_srcdir)/src/em/em_mgr.cpp \
+     $(top_srcdir)/src/em/em_bh_arbitration.cpp \
      $(top_srcdir)/src/em/em_msg.cpp \
      $(top_srcdir)/src/em/em_onewifi.cpp \
      $(top_srcdir)/src/em/em_sm.cpp \
@@ -67,6 +68,7 @@ onewifi_em_agent_SOURCES =  \
      $(top_srcdir)/src/em/capability/em_capability.cpp \
      $(top_srcdir)/src/em/metrics/em_metrics.cpp \
      $(top_srcdir)/src/em/em_vendor.cpp \
+     $(top_srcdir)/src/em/em_eth.cpp \
      $(top_srcdir)/src/em/steering/em_steering.cpp \
      $(top_srcdir)/src/em/policy_cfg/em_policy_cfg.cpp \
      $(top_srcdir)/src/em/crypto/em_crypto.cpp \
@@ -102,6 +104,7 @@ onewifi_em_agent_SOURCES =  \
      $(top_srcdir)/src/cmd/em_cmd_topo_sync.cpp \
      $(top_srcdir)/src/cmd/em_cmd_scan_result.cpp \
      $(top_srcdir)/src/cmd/em_cmd_btm_report.cpp \
+     $(top_srcdir)/src/cmd/em_cmd_backhaul_steer.cpp \
      $(top_srcdir)/src/cmd/em_cmd_mld_reconfig.cpp \
      $(top_srcdir)/src/cmd/em_cmd_get_mld_config.cpp \
      $(top_srcdir)/src/cmd/em_cmd_beacon_report.cpp \
