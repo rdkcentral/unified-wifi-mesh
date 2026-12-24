@@ -6861,13 +6861,17 @@ int em_configuration_t::handle_autoconfig_resp(unsigned char *buff, unsigned int
     }
 
     if (get_is_dpp_onboarding()) {
-        // If DPP onboarding is enabled, we end here and start securing the 1905 layer
-        set_state(em_state_agent_1905_securing); // Set state to avoid follow-on autoconf messages
-        ec_manager_t &ec_mgr = get_ec_mgr();
-        em_printfout("DPP Onboarding - starting 1905 security with controller " MACSTRFMT, MAC2STR(hdr->src));
-        // Set peer AL MAC to controller AL MAC
-        memcpy(ec_mgr.get_al_conn_ctx(NULL)->peer_al_mac, hdr->src, sizeof(mac_address_t));
-        return get_ec_mgr().start_secure_1905_layer(hdr->src) ? 0 : -1;
+        // The bSTA is already connected to the parent, so DPP onboarding is finished.
+        // Register with the controller through the regular Early AP Capability Report,
+        // WSC M1/M2 exchange instead of secure 1905 + BSS Configuration. Clearing the flags
+        // also switches management frame routing from the bSTA (enrollee) to the fronthaul
+        // VAPs (proxy agent).
+        em_printfout("DPP Onboarding complete - registering with controller " MACSTRFMT " via WSC", MAC2STR(hdr->src));
+        set_is_dpp_onboarding(false);
+        em_t *al_node = get_mgr()->get_al_node();
+        if (al_node != NULL) {
+            al_node->set_is_dpp_onboarding(false);
+        }
     }
 
     ctrl_cap_tlv = em_msg_t(buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t),
@@ -7246,19 +7250,18 @@ void em_configuration_t::process_msg(unsigned char *data, unsigned int len)
 
 void em_configuration_t::handle_state_config_none()
 {
-    if (get_is_dpp_onboarding()) {
-        // Enrollee is in onboarding state, so we should not send autoconfig search message
-        em_t* al_node = get_mgr()->get_al_node();
-        if (al_node == NULL) {
+    // Wireless DPP needs controller discovery after the configured bSTA connects.
+    // Keep the EM onboarding flags set until the controller answers (they are cleared in
+    // handle_autoconfig_resp). m_is_onboarding alone is false even during the initial scan.
+    em_t* al_node = get_mgr()->get_al_node();
+    if (get_is_dpp_onboarding() || (al_node != NULL && al_node->get_is_dpp_onboarding())) {
+        // Hold discovery retries until the configured bSTA connects. Keep the existing
+        // 1905-securing guard for paths that may still use the secure handshaking state.
+        if (al_node == NULL || al_node->m_ec_manager == nullptr ||
+            !al_node->m_ec_manager->is_enrollee_ready_for_1905_discovery() ||
+            al_node->get_state() == em_state_agent_1905_securing) {
             return;
         }
-        // TODO: Currently ethernet DPP never sets `m_is_onboarding` to false so this will work as expected.
-        // but it should at some point so that needs to be addressed
-        if (al_node->m_ec_manager->is_enrollee_onboarding()){
-            // If the enrollee is DPP onboarding, we should not send autoconfig search
-            return;
-        }
-        // Enrollee is not actively onboarding via EasyConnect DPP so we should procede with autoconfig search
     }
     unsigned char buff[MAX_EM_BUFF_SZ];
     unsigned int sz;

@@ -65,6 +65,7 @@ void ec_enrollee_t::handle_1905_handshake_completed(uint8_t peer_mac[ETH_ALEN], 
 bool ec_enrollee_t::start_onboarding(bool do_reconfig, ec_data_t* boot_data, bool ethernet)
 {
     m_is_onboarding = false;
+    m_bsta_connection_state = bsta_connection_state_t::not_requested;
     m_c_ctx.is_eth = ethernet;
     ASSERT_NOT_NULL(boot_data, false, "%s:%d Bootstrapping data is NULL\n", __func__, __LINE__);
     if (boot_data->version < 2) {
@@ -1115,7 +1116,11 @@ bool ec_enrollee_t::handle_config_response(uint8_t *query_resp, size_t len, uint
     // Send connection request to OneWifi to connect to the BSS
     // OneWifi will scan "auto-magically" for us before attempting to connect
 
+    // Security parameters are installed above. Arm before the callback, which may
+    // report association synchronously; a failed submission must not enable discovery.
+    m_bsta_connection_state = bsta_connection_state_t::pending;
     if (!m_bsta_connect_fn(bsta_ssid->valuestring, bsta_pass->valuestring, bssid)){
+        m_bsta_connection_state = bsta_connection_state_t::not_requested;
         em_printfout("Failed to attempt a connection to BSS");
         ok = false;
     } else {
@@ -1881,9 +1886,18 @@ bool ec_enrollee_t::handle_assoc_status(const rdk_sta_data_t &sta_data)
 {
     std::string bssid_str = util::mac_to_string(sta_data.bss_info.bssid);
     
-    if (sta_data.stats.connect_status == wifi_connection_status_connected) {
-        m_is_onboarding = false;
-        em_printfout("Onboarding complete, connected to BSSID: " MACSTRFMT, MAC2STR(sta_data.bss_info.bssid));
+    if (m_bsta_connection_state.load() != bsta_connection_state_t::not_requested) {
+        // The Configuration Response may omit BSSID and OneWifi may choose an MLO
+        // link, so match the configured SSID rather than the placeholder BSSID.
+        bool connected = sta_data.stats.connect_status == wifi_connection_status_connected &&
+            m_configured_ssid == std::string(sta_data.bss_info.ssid,
+                strnlen(sta_data.bss_info.ssid, sizeof(sta_data.bss_info.ssid)));
+        m_bsta_connection_state = connected ? bsta_connection_state_t::connected :
+            bsta_connection_state_t::pending;
+        if (connected) {
+            m_is_onboarding = false;
+            em_printfout("Onboarding complete, connected to BSSID: " MACSTRFMT, MAC2STR(sta_data.bss_info.bssid));
+        }
     }
 
     // Is this a BSSID we tried to connect to, and therefore a relevant event for us?

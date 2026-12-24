@@ -34,6 +34,74 @@ static ec_ops_t make_dummy_ops()
     return ops;
 }
 
+class ECEnrolleeDiscoveryTest : public ::testing::Test {
+protected:
+    ec_ops_t ops = make_dummy_ops();
+    ec_enrollee_t enrollee{"02:11:22:33:44:55", ops};
+
+    void request_connection()
+    {
+        enrollee.m_configured_ssid = "test-backhaul";
+        enrollee.m_bsta_connection_state = ec_enrollee_t::bsta_connection_state_t::pending;
+    }
+
+    void TearDown() override
+    {
+        enrollee.signal_enrollee_is_upgrading();
+    }
+};
+
+TEST_F(ECEnrolleeDiscoveryTest, RequiresConfiguredSsidAssociation)
+{
+    rdk_sta_data_t sta = {};
+    sta.stats.connect_status = wifi_connection_status_connected;
+    strcpy(sta.bss_info.ssid, "test-backhaul");
+    EXPECT_TRUE(enrollee.handle_assoc_status(sta));
+    EXPECT_FALSE(enrollee.is_ready_for_1905_discovery());
+
+    request_connection();
+    strcpy(sta.bss_info.ssid, "other-backhaul");
+    EXPECT_TRUE(enrollee.handle_assoc_status(sta));
+    EXPECT_FALSE(enrollee.is_ready_for_1905_discovery());
+
+    strcpy(sta.bss_info.ssid, "test-backhaul");
+    EXPECT_TRUE(enrollee.handle_assoc_status(sta));
+    EXPECT_TRUE(enrollee.is_ready_for_1905_discovery());
+}
+
+TEST_F(ECEnrolleeDiscoveryTest, PausesDiscoveryOnDisconnectAndResumesOnReconnect)
+{
+    request_connection();
+    rdk_sta_data_t sta = {};
+    sta.stats.connect_status = wifi_connection_status_connected;
+    strcpy(sta.bss_info.ssid, "test-backhaul");
+    EXPECT_TRUE(enrollee.handle_assoc_status(sta));
+    EXPECT_TRUE(enrollee.is_ready_for_1905_discovery());
+
+    sta.stats.connect_status = wifi_connection_status_disconnected;
+    sta.bss_info.ssid[0] = '\0';
+    EXPECT_TRUE(enrollee.handle_assoc_status(sta));
+    EXPECT_FALSE(enrollee.is_ready_for_1905_discovery());
+
+    sta.stats.connect_status = wifi_connection_status_connected;
+    strcpy(sta.bss_info.ssid, "test-backhaul");
+    EXPECT_TRUE(enrollee.handle_assoc_status(sta));
+    EXPECT_TRUE(enrollee.is_ready_for_1905_discovery());
+}
+
+TEST_F(ECEnrolleeDiscoveryTest, NewOnboardingClearsPreviousConnection)
+{
+    request_connection();
+    rdk_sta_data_t sta = {};
+    sta.stats.connect_status = wifi_connection_status_connected;
+    strcpy(sta.bss_info.ssid, "test-backhaul");
+    EXPECT_TRUE(enrollee.handle_assoc_status(sta));
+    ASSERT_TRUE(enrollee.is_ready_for_1905_discovery());
+
+    EXPECT_FALSE(enrollee.start_onboarding(false, nullptr, false));
+    EXPECT_FALSE(enrollee.is_ready_for_1905_discovery());
+}
+
 /**
  * @brief Test that start_onboarding returns false when boot data is null.
  *
