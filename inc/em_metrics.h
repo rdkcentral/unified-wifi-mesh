@@ -286,6 +286,15 @@ class em_metrics_t {
 
 	int handle_device_metrics_vendor_tlv(unsigned char *buf, unsigned int len);
 
+	/**!
+	 * @brief Parses the Airties Ethernet Stats vendor TLV and stores it in the device info.
+	 *
+	 * @param[in] buf Pointer to the TLV payload following the Airties OUI and TLV ID.
+	 * @param[in] len Length of the payload.
+	 *
+	 * @returns int 0 on success, -1 on failure.
+	 */
+	int handle_eth_stats_vendor_tlv(unsigned char *buf, unsigned int len);
 
   	/**!
 	 * @brief Handles the associated station traffic statistics.
@@ -360,6 +369,7 @@ class em_metrics_t {
 
 	int handle_link_stats_alarm_rprt_tlv(unsigned char *buff, size_t len);
 
+protected:
 	/**!
 	 * @brief Creates an association station link metrics TLV.
 	 *
@@ -370,9 +380,9 @@ class em_metrics_t {
 	 * @param[in] sta_mac MAC address of the station for which the metrics are being created.
 	 * @param[in] sta Pointer to the station data structure containing metrics information.
 	 *
-	 * @returns short The length of the TLV created.
-	 * @retval 0 on success.
-	 * @retval -1 on failure.
+	 * STA_MAC is the Affiliated STA MAC (link_mac) for an MLD client and the STA MAC otherwise.
+	 *
+	 * @returns short The length of the TLV value written to buff.
 	 *
 	 * @note Ensure that the buffer is large enough to hold the TLV.
 	 */
@@ -388,14 +398,15 @@ class em_metrics_t {
 	 * @param[in] sta_mac MAC address of the station for which the metrics are being created.
 	 * @param[in] sta Pointer to the station data structure containing metrics information.
 	 *
-	 * @returns A short integer indicating the success or failure of the operation.
-	 * @retval 0 on success.
-	 * @retval -1 on failure.
+	 * STA_MAC is the Affiliated STA MAC (link_mac) for an MLD client and the STA MAC otherwise.
+	 *
+	 * @returns short The length of the TLV value written to buff.
 	 *
 	 * @note Ensure that the buffer provided is large enough to hold the TLV structure.
 	 */
 	short create_assoc_ext_sta_link_metrics_tlv(unsigned char *buff, mac_address_t sta_mac, const dm_sta_t *const sta);
-    
+
+private:
 	/**!
 	 * @brief Creates an association vendor STA link metrics TLV.
 	 *
@@ -535,6 +546,16 @@ class em_metrics_t {
 	 * @note Ensure that the buffer is large enough to hold the TLV.
 	 */
 	short create_radio_metrics_tlv(unsigned char *buff, int index, em_cmd_ap_metrics_rprt_params_t *params);
+
+	/**!
+	 * @brief Creates the Airties Ethernet Stats vendor TLV (ID 0x0010).
+	 *
+	 * @param[out] buff Buffer where the TLV value is stored.
+	 * @param[in] max_len Space available in buff.
+	 *
+	 * @returns short Size of the TLV value, or 0 if there is nothing to report or it does not fit.
+	 */
+	short create_vendor_eth_stats_tlv(unsigned char *buff, size_t max_len);
 
 	/**!
 	 * @brief Creates an association report TLV for a WiFi 6 station.
@@ -745,6 +766,12 @@ class em_metrics_t {
 	short create_vendor_device_metrics_tlv(unsigned char *buff, em_cmd_ap_metrics_rprt_params_t *params);
 
 public:
+
+	/**!
+	 * @brief Forgets the outstanding Unassociated STA Link Metrics Query, so that the
+	 * next command sends a new one.
+	 */
+	void reset_unassoc_query_tx() { m_unassoc_query_sent = false; m_unassoc_sta_query_msg_id = 0; }
 
 	/**!
 	 * @brief Creates an associated station traffic statistics TLV.
