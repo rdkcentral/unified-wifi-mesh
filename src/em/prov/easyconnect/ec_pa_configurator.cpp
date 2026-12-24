@@ -32,7 +32,7 @@ ec_pa_configurator_t::ec_pa_configurator_t(const std::string& al_mac_addr, const
     }
 }
 
-bool ec_pa_configurator_t::handle_presence_announcement(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN])
+bool ec_pa_configurator_t::handle_presence_announcement(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN], unsigned int recv_freq)
 {
     em_printfout("Recieved a DPP Presence Announcement Frame from '" MACSTRFMT "'", MAC2STR(src_mac));
     size_t attrs_len = len - EC_FRAME_BASE_SIZE;
@@ -64,7 +64,8 @@ bool ec_pa_configurator_t::handle_presence_announcement(ec_frame_t *frame, size_
         // the MAC address from where the Presence Announcement frame was received.
         em_printfout("Found matching hash value for '%s' in the DPP Presence Announcement frame", B_r_hash_str.c_str());
         std::vector<uint8_t> encap_frame_vec  = hash_frame_iter->second;
-        sent = m_send_action_frame(src_mac, encap_frame_vec.data(), encap_frame_vec.size(), 0, 0);
+        // TX Auth Request on the same frequency the Presence Announcement was received
+        sent = m_send_action_frame(src_mac, encap_frame_vec.data(), encap_frame_vec.size(), recv_freq, 0);
     }
 
     return sent;	
