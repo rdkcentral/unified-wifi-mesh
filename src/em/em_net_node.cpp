@@ -445,14 +445,16 @@ int em_net_node_t::get_network_tree_node(cJSON *obj, em_network_node_t *root, un
     size_t sz = 0;
 
     if (obj->string != NULL) {
-        strncpy(root->key, obj->string, strlen(obj->string) + 1);
+        strncpy(root->key, obj->string, sizeof(root->key) - 1);
+        root->key[sizeof(root->key) - 1] = '\0';
     }
 
     if (cJSON_IsInvalid(obj) == true) {
         root->type = em_network_node_data_type_invalid;
     } else if (cJSON_IsString(obj) == true) {
         root->type = em_network_node_data_type_string;
-        strncpy(root->value_str, obj->valuestring, strlen(obj->valuestring) + 1);
+        strncpy(root->value_str, obj->valuestring, sizeof(root->value_str) - 1);
+        root->value_str[sizeof(root->value_str) - 1] = '\0';
     } else if (cJSON_IsNumber(obj) == true) {
         root->type = em_network_node_data_type_number;
         root->value_int = static_cast<unsigned int> (obj->valueint);
