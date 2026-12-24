@@ -5613,6 +5613,11 @@ int em_configuration_t::handle_agent_list_msg(uint8_t *buff, unsigned int len, u
 
 int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_type_t haul_type)
 {
+    if (buff == NULL) {
+        em_printfout("create_encrypted_settings: buff is NULL");
+        return 0;
+    }
+
     data_elem_attr_t *attr;
     short len = 0;
     unsigned char *tmp;
@@ -5630,22 +5635,37 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     len = 0;
 
     dm_easy_mesh_t *dm = get_data_model();
-    unsigned int radio_exists, i;
+    if (dm == NULL) {
+        em_printfout("create_encrypted_settings: dm is NULL");
+        return 0;
+    }
+
+    unsigned char *radio_mac = get_radio_interface_mac();
+    if (radio_mac == NULL) {
+        em_printfout("create_encrypted_settings: radio_mac is NULL");
+        return 0;
+    }
+
+    bool radio_exists = false;
+    unsigned int i;
     dm_radio_t * radio = NULL;
 
     for (i = 0; i < dm->get_num_radios(); i++) {
         radio = dm->get_radio(i);
-        if (memcmp(radio->m_radio_info.id.ruid, get_radio_interface_mac(), sizeof(mac_address_t)) == 0) {
+        if (radio == NULL) {
+            continue;
+        }
+        if (memcmp(radio->m_radio_info.id.ruid, radio_mac, sizeof(mac_address_t)) == 0) {
             radio_exists = true;
             break;
         }
     }
-    if (radio_exists == false) {
+    if (!radio_exists || radio == NULL) {
         em_printfout("Radio does not exist, return len as 0.");
-        return len;
+        return 0;
     }
     em_printfout("radio:%s haul_type=%d radio no of bss=%d",
-        util::mac_to_string(get_radio_interface_mac()).c_str(), haul_type, radio->m_radio_info.number_of_bss);
+        util::mac_to_string(radio_mac).c_str(), haul_type, radio->m_radio_info.number_of_bss);
 
     if ((net_ssid_info = get_network_ssid_info_by_haul_type(haul_type)) == NULL) {
         em_printfout("Could not find network ssid information for haul type %d", haul_type);
@@ -5672,11 +5692,16 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     }
 #endif
 
+    const size_t max_plain_sz = MAX_EM_BUFF_SZ - (2 * AES_BLOCK_SIZE);
+
     // Add vendor extension for haul type with Multi-AP Extension subelement identifier
-    attr = reinterpret_cast<data_elem_attr_t *> (tmp);
-    attr->id = htons(attr_id_vendor_ext);
     // WFA Vendor OUI + Multi-AP Extension subelement identifier + subelement length + bsstype
     size = EM_VENDOR_OUI_SIZE + 3;
+    if (static_cast<size_t> (len) + sizeof(data_elem_attr_t) + size > max_plain_sz) {
+        return 0;
+    }
+    attr = reinterpret_cast<data_elem_attr_t *> (tmp);
+    attr->id = htons(attr_id_vendor_ext);
     attr->len = htons(static_cast<short unsigned int> (size));
     memcpy(reinterpret_cast<char *> (attr->val), wfa_vendor_oui_local, EM_VENDOR_OUI_SIZE);
     attr->val[EM_VENDOR_OUI_SIZE] = static_cast<unsigned char> (EM_MULTI_AP_EXT_SUBELEM_ID); // Multi-AP subelement id
@@ -5687,9 +5712,12 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     tmp += (sizeof(data_elem_attr_t) + size);
 
     // Add vendor extension for comcast haul type
+    size = EM_VENDOR_OUI_SIZE + sizeof(vendor_ext_attr_id_t) + sizeof(em_haul_type_t);
+    if (static_cast<size_t> (len) + sizeof(data_elem_attr_t) + size > max_plain_sz) {
+        return 0;
+    }
     attr = reinterpret_cast<data_elem_attr_t *> (tmp);
     attr->id = htons(attr_id_vendor_ext);
-    size = EM_VENDOR_OUI_SIZE + sizeof(vendor_ext_attr_id_t) + sizeof(em_haul_type_t);
     attr->len = htons(static_cast<short unsigned int> (size));
     memcpy(reinterpret_cast<char *> (attr->val), comcast_vendor_oui, EM_VENDOR_OUI_SIZE);
     attr->val[EM_VENDOR_OUI_SIZE] = static_cast<unsigned char> (vendor_ext_attr_id_haul_type);
@@ -5699,19 +5727,27 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     tmp += (sizeof(data_elem_attr_t) + size);
 
     // ssid
+    size_t ssid_str_len = strnlen(net_ssid_info->ssid, sizeof(net_ssid_info->ssid) - 1);
+    size = static_cast<unsigned int> (ssid_str_len + 1);
+    if (static_cast<size_t> (len) + sizeof(data_elem_attr_t) + size > max_plain_sz) {
+        return 0;
+    }
     attr = reinterpret_cast<data_elem_attr_t *> (tmp);
     attr->id = htons(attr_id_ssid);
-    size = static_cast<unsigned int> (strlen(net_ssid_info->ssid) + 1);
     attr->len = htons(static_cast<short unsigned int> (size));
-    snprintf(reinterpret_cast<char *> (attr->val), size, "%s", net_ssid_info->ssid);
+    memcpy(attr->val, net_ssid_info->ssid, ssid_str_len);
+    attr->val[ssid_str_len] = '\0';
 
     len += static_cast<short> (sizeof(data_elem_attr_t) + size);
     tmp += (sizeof(data_elem_attr_t) + size);
 
     // auth type
+    size = sizeof(auth_type);
+    if (static_cast<size_t> (len) + sizeof(data_elem_attr_t) + size > max_plain_sz) {
+        return 0;
+    }
     attr = reinterpret_cast<data_elem_attr_t *> (tmp);
     attr->id = htons(attr_id_auth_type);
-    size = sizeof(auth_type);
     attr->len = htons(static_cast<short unsigned int> (size));
     auth_type = htons(auth_type);
     memcpy(reinterpret_cast<char *> (attr->val), reinterpret_cast<unsigned char *> (&auth_type), size);
@@ -5721,9 +5757,12 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
 
     // encr type
     encr_type = EM_ENCR_AES;
+    size = sizeof(encr_type);
+    if (static_cast<size_t> (len) + sizeof(data_elem_attr_t) + size > max_plain_sz) {
+        return 0;
+    }
     attr = reinterpret_cast<data_elem_attr_t *> (tmp);
     attr->id = htons(attr_id_encryption_type);
-    size = sizeof(encr_type);
     attr->len = htons(static_cast<short unsigned int> (size));
     encr_type = htons(encr_type);
     memcpy(reinterpret_cast<char *> (attr->val), reinterpret_cast<unsigned char *> (&encr_type), size);
@@ -5732,26 +5771,37 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     tmp += (sizeof(data_elem_attr_t) + size);
 
     // network key
+    size_t pass_str_len = strnlen(net_ssid_info->pass_phrase, sizeof(net_ssid_info->pass_phrase) - 1);
+    size = static_cast<unsigned int> (pass_str_len + 1);
+    if (static_cast<size_t> (len) + sizeof(data_elem_attr_t) + size > max_plain_sz) {
+        return 0;
+    }
     attr = reinterpret_cast<data_elem_attr_t *> (tmp);
     attr->id = htons(attr_id_network_key);
-    size = static_cast<unsigned int> (strlen(net_ssid_info->pass_phrase) + 1);
     attr->len = htons(static_cast<short unsigned int> (size));
-    snprintf(reinterpret_cast<char *> (attr->val), size, "%s", net_ssid_info->pass_phrase);
+    memcpy(attr->val, net_ssid_info->pass_phrase, pass_str_len);
+    attr->val[pass_str_len] = '\0';
 
     len += static_cast<short> (sizeof(data_elem_attr_t) + size);
     tmp += (sizeof(data_elem_attr_t) + size);
 
     // mac address
+    size = sizeof(mac_address_t);
+    if (static_cast<size_t> (len) + sizeof(data_elem_attr_t) + size > max_plain_sz) {
+        return 0;
+    }
     attr = reinterpret_cast<data_elem_attr_t *> (tmp);
     attr->id = htons(attr_id_mac_address);
-    size = sizeof(mac_address_t);
     attr->len = htons(static_cast<short unsigned int> (size));
-    memcpy(reinterpret_cast<char *> (attr->val), const_cast<unsigned char *> (get_radio_interface_mac()), size);
+    memcpy(reinterpret_cast<char *> (attr->val), radio_mac, size);
 
     len += static_cast<short> (sizeof(data_elem_attr_t) + size);
     tmp += (sizeof(data_elem_attr_t) + size);
 
     // key wrap
+    if (static_cast<size_t> (len) + sizeof(data_elem_attr_t) + EM_KEY_WRAP_TLV_LEN > max_plain_sz) {
+        return 0;
+    }
     keywrap_data_addr[0] = plain;
     keywrap_data_length[0] = static_cast<size_t> (len);
     if (em_crypto_t::platform_hmac_SHA256(m_auth_key, WPS_AUTHKEY_LEN, 1, keywrap_data_addr, keywrap_data_length, hash) != 1) {
