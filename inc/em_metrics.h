@@ -369,6 +369,7 @@ class em_metrics_t {
 
 	int handle_link_stats_alarm_rprt_tlv(unsigned char *buff, size_t len);
 
+protected:
 	/**!
 	 * @brief Creates an association station link metrics TLV.
 	 *
@@ -379,9 +380,9 @@ class em_metrics_t {
 	 * @param[in] sta_mac MAC address of the station for which the metrics are being created.
 	 * @param[in] sta Pointer to the station data structure containing metrics information.
 	 *
-	 * @returns short The length of the TLV created.
-	 * @retval 0 on success.
-	 * @retval -1 on failure.
+	 * STA_MAC is the Affiliated STA MAC (link_mac) for an MLD client and the STA MAC otherwise.
+	 *
+	 * @returns short The length of the TLV value written to buff.
 	 *
 	 * @note Ensure that the buffer is large enough to hold the TLV.
 	 */
@@ -397,14 +398,15 @@ class em_metrics_t {
 	 * @param[in] sta_mac MAC address of the station for which the metrics are being created.
 	 * @param[in] sta Pointer to the station data structure containing metrics information.
 	 *
-	 * @returns A short integer indicating the success or failure of the operation.
-	 * @retval 0 on success.
-	 * @retval -1 on failure.
+	 * STA_MAC is the Affiliated STA MAC (link_mac) for an MLD client and the STA MAC otherwise.
+	 *
+	 * @returns short The length of the TLV value written to buff.
 	 *
 	 * @note Ensure that the buffer provided is large enough to hold the TLV structure.
 	 */
 	short create_assoc_ext_sta_link_metrics_tlv(unsigned char *buff, mac_address_t sta_mac, const dm_sta_t *const sta);
-    
+
+private:
 	/**!
 	 * @brief Creates an association vendor STA link metrics TLV.
 	 *

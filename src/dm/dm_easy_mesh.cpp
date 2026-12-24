@@ -550,7 +550,7 @@ int dm_easy_mesh_t::encode_config_reset(em_subdoc_info_t *subdoc, const char *ke
 		interface_obj = cJSON_CreateObject();
 		cJSON_AddItemToArray(interface_arr_obj, interface_obj);
 		dm_easy_mesh_t::macbytes_to_string(m_interfaces[i].mac, mac_str);
-		snprintf(interface_str, sizeof(em_long_string_t), "%s (%s)", mac_str, m_interfaces[i].name);
+		snprintf(interface_str, sizeof(em_long_string_t), "%s (%.*s)", mac_str, static_cast<int>(sizeof(m_interfaces[i].name)), m_interfaces[i].name);
 		cJSON_AddStringToObject(interface_obj, preference[i], interface_str);
 	}
 
@@ -567,7 +567,8 @@ int dm_easy_mesh_t::encode_config_reset(em_subdoc_info_t *subdoc, const char *ke
         return -1;
     }
 
-	for (i = 0; i < m_num_net_ssids; i++) {
+        unsigned int num_net_ssids = m_num_net_ssids > EM_MAX_NET_SSIDS ? EM_MAX_NET_SSIDS : m_num_net_ssids;
+	for (i = 0; i < num_net_ssids; i++) {
 		if ((ssid_obj = cJSON_CreateObject()) == NULL) {	
         	printf("%s:%d: Could not create ssid object\n", __func__, __LINE__);
         	cJSON_Delete(parent_obj);
@@ -2109,6 +2110,9 @@ char *dm_easy_mesh_t::macbytes_to_string(mac_address_t mac, char* string)
 void dm_easy_mesh_t::string_to_macbytes(char *key, mac_address_t bmac)
 {
     unsigned char mac[6];
+    if (key == NULL || bmac == NULL) {
+        return;
+    }
     if(strlen(key) > MIN_MAC_LEN)
         sscanf(key, "%02hhx:%02hhx:%02hhx:%02hhx:%02hhx:%02hhx",
                 &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5]);
@@ -3184,6 +3188,36 @@ dm_sta_t *dm_easy_mesh_t::find_sta(mac_address_t sta_mac, bssid_t bssid)
     }
 
     return NULL;
+}
+
+dm_sta_t *dm_easy_mesh_t::find_sta_by_reported_mac(mac_address_t sta_mac, bssid_t bssid)
+{
+    dm_sta_t *sta = find_sta(sta_mac, bssid);
+    mac_address_t mld_mac;
+    bool found = false;
+
+    if (sta != NULL) {
+        return sta;
+    }
+
+    /* sta_mac may be the Affiliated STA MAC of an MLD client: resolve it to the Client MLD MAC.
+     * The MLD table is replaced by handle_sta_mld_update() on another thread. */
+    {
+        std::lock_guard<std::mutex> lock(m_sta_map_mutex);
+        for (unsigned int i = 0; !found && i < m_num_assoc_sta_mld && i < EM_MAX_ASSOC_STA_MLD; i++) {
+            em_assoc_sta_mld_info_t *info = m_assoc_sta_mld[i].get_assoc_sta_mld_info();
+            for (unsigned int j = 0; j < info->num_affiliated_sta && j < EM_MAX_AP_MLD; j++) {
+                if ((memcmp(info->affiliated_sta[j].link_addr, sta_mac, sizeof(mac_address_t)) == 0) &&
+                        (memcmp(info->affiliated_sta[j].bssid, bssid, sizeof(mac_address_t)) == 0)) {
+                    memcpy(mld_mac, info->mac_addr, sizeof(mac_address_t));
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    return found ? find_sta(mld_mac, bssid) : NULL;
 }
 
 dm_sta_t *dm_easy_mesh_t::find_sta(mac_address_t sta_mac)

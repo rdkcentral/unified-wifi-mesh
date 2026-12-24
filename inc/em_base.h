@@ -2844,6 +2844,10 @@ typedef struct {
     wifi_BeaconReport_t beacon_reports[EM_MAX_BEACON_REPORTS_PER_SCAN];
     em_link_report_t link_stats_report;
     unsigned short  reason_code;
+    /* Affiliated STA MAC (link address) of this STA on `bssid` when the client is an MLD.
+     * `id` stays the Client MLD MAC and is the data model key. All zero for non-MLD clients.
+     * Link metrics TLVs report this as STA_MAC (EasyMesh R6 17.2.24 / 17.2.62). */
+    mac_address_t   link_mac;
 } em_sta_info_t;
 
 typedef enum {

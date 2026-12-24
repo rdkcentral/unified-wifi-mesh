@@ -2303,6 +2303,20 @@ public:
 	 */
 	dm_sta_t *find_sta(mac_address_t sta_mac, bssid_t bssid);
 
+	/**!
+	 * @brief Finds the station a link metrics TLV (17.2.24 / 17.2.62) refers to.
+	 *
+	 * For an MLD client these TLVs carry the Affiliated STA MAC as STA_MAC while the data model
+	 * is keyed on the Client MLD MAC. A direct match is tried first. Otherwise the affiliated
+	 * STA is resolved to its Client MLD through the assoc STA MLD table.
+	 *
+	 * @param[in] sta_mac The STA_MAC carried in the TLV.
+	 * @param[in] bssid The BSSID the metrics were reported for.
+	 *
+	 * @returns The matching `dm_sta_t`, or `nullptr` if none is found.
+	 */
+	dm_sta_t *find_sta_by_reported_mac(mac_address_t sta_mac, bssid_t bssid);
+
 	dm_sta_t *find_sta(mac_address_t sta_mac);
     
 	/**!
