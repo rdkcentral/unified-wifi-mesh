@@ -5612,12 +5612,13 @@ int em_configuration_t::handle_agent_list_msg(uint8_t *buff, unsigned int len, u
 }
 
 int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_type_t haul_type)
-{
+ {
 
-if (buff == NULL) {
+    if (buff == NULL) {
         em_printfout("create_encrypted_settings: buff is NULL");
         return 0;
-
+    }
+   
     data_elem_attr_t *attr;
     short len = 0;
     unsigned char *tmp;
@@ -5634,27 +5635,27 @@ if (buff == NULL) {
     tmp = plain;
     len = 0;
 
- dm_easy_mesh_t *dm = get_data_model();
+    dm_easy_mesh_t *dm = get_data_model();
     if (dm == NULL) {
         em_printfout("create_encrypted_settings: dm is NULL");
         return 0;
     }
 
- unsigned char *radio_mac = get_radio_interface_mac();
+    unsigned char *radio_mac = get_radio_interface_mac();
     if (radio_mac == NULL) {
         em_printfout("create_encrypted_settings: radio_mac is NULL");
         return 0;
     }
 
- bool radio_exists = false;
-    unsigned int radio_exists, i;
+    bool radio_exists = false;
+    unsigned int i;
     dm_radio_t * radio = NULL;
 
     for (i = 0; i < dm->get_num_radios(); i++) {
         radio = dm->get_radio(i);
      if (radio == NULL) {
             continue;
-}
+     }
 
         if (memcmp(radio->m_radio_info.id.ruid, get_radio_interface_mac(), sizeof(mac_address_t)) == 0) {
             radio_exists = true;
@@ -5667,16 +5668,19 @@ if (buff == NULL) {
         return 0;
     }
 
- em_printfout("radio:%s haul_type=%d radio no of bss=%d",
+    em_printfout("radio:%s haul_type=%d radio no of bss=%d",
         util::mac_to_string(radio_mac).c_str(), haul_type, radio->m_radio_info.number_of_bss);
 
     if ((net_ssid_info = get_network_ssid_info_by_haul_type(haul_type)) == NULL) {
         em_printfout("Could not find network ssid information for haul type %d", haul_type);
         return 0;
     }
-    em_printfout("ssid: %s, passphrase: %s, Auth Type: %s",
-        net_ssid_info->ssid, net_ssid_info->pass_phrase, net_ssid_info->auth_type);
 
+    em_printfout("ssid: %.*s, passphrase: %.*s, Auth Type: %.*s",
+         static_cast<int>(sizeof(net_ssid_info->ssid)), net_ssid_info->ssid,
+         static_cast<int>(sizeof(net_ssid_info->pass_phrase)), net_ssid_info->pass_phrase,
+         static_cast<int>(sizeof(net_ssid_info->auth_type)), net_ssid_info->auth_type);
+    
     auth_type = static_cast<unsigned short>(get_Auth_type_hex(net_ssid_info->auth_type));
 
     if ((get_band() == em_freq_band_6) && ((auth_type == EM_AUTH_WPA2PSK) ||
@@ -5688,15 +5692,18 @@ if (buff == NULL) {
 
 #if defined(_PLATFORM_RASPBERRYPI_)
     if (auth_type == EM_AUTH_WPA3_PERSONAL) {
- em_printfout("radio:%s haul_type=%d radio no of bss=%d",
+    em_printfout("radio:%s haul_type=%d radio no of bss=%d",
         util::mac_to_string(radio_mac).c_str(), haul_type, radio->m_radio_info.number_of_bss);
 
     if ((net_ssid_info = get_network_ssid_info_by_haul_type(haul_type)) == NULL) {
         em_printfout("Could not find network ssid information for haul type %d", haul_type);
         return 0;
     }
-    em_printfout("ssid: %s, passphrase: %s, Auth Type: %s",
-        net_ssid_info->ssid, net_ssid_info->pass_phrase, net_ssid_info->auth_type);
+
+    em_printfout("ssid: %.*s, passphrase: %.*s, Auth Type: %.*s",
+         static_cast<int>(sizeof(net_ssid_info->ssid)), net_ssid_info->ssid,
+         static_cast<int>(sizeof(net_ssid_info->pass_phrase)), net_ssid_info->pass_phrase,
+         static_cast<int>(sizeof(net_ssid_info->auth_type)), net_ssid_info->auth_type);
 
     auth_type = static_cast<unsigned short>(get_Auth_type_hex(net_ssid_info->auth_type));
 
