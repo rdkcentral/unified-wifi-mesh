@@ -39,6 +39,7 @@
 #include <sys/types.h>
 #include <ifaddrs.h> 
 #include "dm_easy_mesh.h"
+#include "em_eth.h"
 #include "em_cmd_dev_init.h"
 #include <cjson/cJSON.h>
 #include "em_cmd_sta_list.h"
@@ -275,7 +276,7 @@ void dm_easy_mesh_list_t::update_device(const char *key, const dm_device_t *dev)
 	dm_easy_mesh_t::macbytes_to_string(id.dev_mac, mac_str);
 
     if ((pdev = get_device(key)) != NULL) {
-        // Runtime-only metrics are updated in-place by the metrics module and are
+        // Runtime-only metrics and Ethernet stats are updated in-place by the metrics module and are
         // never carried by config-driven device objects (e.g. decoded DeviceList
         // JSON); preserve them across a config update instead of letting this
         // memcpy clobber them with zeros.
@@ -285,15 +286,34 @@ void dm_easy_mesh_list_t::update_device(const char *key, const dm_device_t *dev)
         uint32_t cached_mem = pdev->m_device_info.cached_mem;
         unsigned char cpu_load = pdev->m_device_info.cpu_load;
         unsigned char cpu_temp = pdev->m_device_info.cpu_temp;
+        {
+            // Hold the Ethernet lock across save/overwrite/restore so readers never see the cleared snapshot
+            std::lock_guard<std::mutex> lock(em_eth_data_mutex());
+            uint8_t num_eth_ports = pdev->m_device_info.num_eth_ports;
+            em_eth_port_t eth_ports[EM_MAX_ETH_PORTS];
+            memcpy(eth_ports, pdev->m_device_info.eth_ports, sizeof(eth_ports));
+            uint8_t num_eth_stats = pdev->m_device_info.num_eth_stats;
+            em_eth_stats_t eth_stats[EM_MAX_ETH_PORTS];
+            memcpy(eth_stats, pdev->m_device_info.eth_stats, sizeof(eth_stats));
+            uint8_t num_eth_neigh = pdev->m_device_info.num_eth_neigh;
+            em_eth_port_neigh_t eth_neigh[EM_MAX_ETH_PORTS];
+            memcpy(eth_neigh, pdev->m_device_info.eth_neigh, sizeof(eth_neigh));
 
-        memcpy(&pdev->m_device_info, &dev->m_device_info, sizeof(em_device_info_t));
+            memcpy(&pdev->m_device_info, &dev->m_device_info, sizeof(em_device_info_t));
 
-        pdev->m_device_info.uptime = uptime;
-        pdev->m_device_info.total_mem = total_mem;
-        pdev->m_device_info.free_mem = free_mem;
-        pdev->m_device_info.cached_mem = cached_mem;
-        pdev->m_device_info.cpu_load = cpu_load;
-        pdev->m_device_info.cpu_temp = cpu_temp;
+            pdev->m_device_info.uptime = uptime;
+            pdev->m_device_info.total_mem = total_mem;
+            pdev->m_device_info.free_mem = free_mem;
+            pdev->m_device_info.cached_mem = cached_mem;
+            pdev->m_device_info.cpu_load = cpu_load;
+            pdev->m_device_info.cpu_temp = cpu_temp;
+            pdev->m_device_info.num_eth_ports = num_eth_ports;
+            memcpy(pdev->m_device_info.eth_ports, eth_ports, sizeof(eth_ports));
+            pdev->m_device_info.num_eth_stats = num_eth_stats;
+            memcpy(pdev->m_device_info.eth_stats, eth_stats, sizeof(eth_stats));
+            pdev->m_device_info.num_eth_neigh = num_eth_neigh;
+            memcpy(pdev->m_device_info.eth_neigh, eth_neigh, sizeof(eth_neigh));
+        }
 
 	    dm = get_data_model(pdev->m_device_info.id.net_id, pdev->m_device_info.id.dev_mac);
         if (dm == NULL) {
@@ -663,6 +683,10 @@ void dm_easy_mesh_list_t::put_bss(const char *key, const dm_bss_t *bss)
 	}
 
 	if ((pbss = dm->find_matching_bss(&id)) == NULL) {
+		if (dm->m_num_bss >= EM_MAX_BSSS) {
+			em_printfout("Maximum BSS limit reached (%u)", EM_MAX_BSSS);
+			return;
+		}
 		pbss = &dm->m_bss[dm->m_num_bss];
 		dm->m_num_bss++;
 	}	
@@ -798,7 +822,7 @@ void dm_easy_mesh_list_t::put_sta(const char *key, const dm_sta_t *sta)
     if ((psta = static_cast<dm_sta_t *> (hash_map_get(dm->m_sta_map, key))) != NULL) {
         // em_printfout("%s:%d: STA:%s already present on BSS:%s of radio:%s dm:%p dm_mac:%s\n", __func__, __LINE__,
         //    sta_mac_str, bssid_str, radio_mac_str, dm, util::mac_to_string(dm->m_device.m_device_info.intf.mac).c_str());
-        memcpy(&psta->m_sta_info, &sta->m_sta_info, sizeof(em_sta_info_t));
+        dm_sta_t::copy_sta_info(&psta->m_sta_info, &sta->m_sta_info);
         return;
     }
 
@@ -1174,7 +1198,7 @@ void dm_easy_mesh_list_t::remove_op_class(const char *key)
 
 }
 
-void dm_easy_mesh_list_t::put_op_class(const char *key, const dm_op_class_t *op_class)
+int dm_easy_mesh_list_t::put_op_class(const char *key, const dm_op_class_t *op_class)
 {
 	em_op_class_id_t id;
 	mac_addr_str_t mac_str;
@@ -1223,7 +1247,7 @@ void dm_easy_mesh_list_t::put_op_class(const char *key, const dm_op_class_t *op_
 
     if (found_dm != true) {
         em_printfout("dm for  mac address:%s id.type:%d not found, return...", mac_str, id.type);
-        return;
+        return 0;
     }
 
     // now check if the op class is already there
@@ -1233,8 +1257,13 @@ void dm_easy_mesh_list_t::put_op_class(const char *key, const dm_op_class_t *op_
 					(pop_class->m_op_class_info.id.type == op_class->m_op_class_info.id.type) &&
 					(pop_class->m_op_class_info.id.op_class == op_class->m_op_class_info.id.op_class)) {
         	memcpy(&pop_class->m_op_class_info, &op_class->m_op_class_info, sizeof(em_op_class_info_t));
-        	return;
+            return 0;
         }
+    }
+
+    if (dm->get_num_op_class() >= EM_MAX_OPCLASS) {
+        em_printfout("Max limit reached for op class entries in datamodel, cannot add more entries");
+        return -1;
     }
 
     pop_class = &dm->m_op_class[dm->get_num_op_class()];
@@ -1244,6 +1273,7 @@ void dm_easy_mesh_list_t::put_op_class(const char *key, const dm_op_class_t *op_
 		//mac_str, pop_class->m_op_class_info.id.type, pop_class->m_op_class_info.id.op_class);
     dm->set_num_op_class(dm->get_num_op_class() + 1);
 	//printf("%s:%d: Number of op classes: %d\n", __func__, __LINE__, dm->get_num_op_class());
+    return 0;
 }
 
 dm_policy_t *dm_easy_mesh_list_t::get_first_policy()
@@ -1756,8 +1786,6 @@ dm_easy_mesh_t *dm_easy_mesh_list_t::create_data_model(const char *net_id, const
 		em_printfout("Backhaul mac updated to :%s device media:%d backhaul media:%d",
 			util::mac_to_string(dev->m_device_info.backhaul_mac.mac).c_str(),
 			dev->m_device_info.id.media, dev->m_device_info.backhaul_mac.media);
-		//Update the easymesh configuration file to specify colocated agent as true.
-		dev->update_easymesh_json_cfg(true);
 	} else {
         em_printfout("Initializing device for data model... with AL-mac: %s", util::mac_to_string(al_intf->mac).c_str());
         dm->set_id();

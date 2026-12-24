@@ -39,6 +39,7 @@
 #include <openssl/rand.h>
 #include <set>
 #include "em_metrics.h"
+#include "em_eth.h"
 #include "em_msg.h"
 #include "dm_easy_mesh.h"
 #include "em_cmd.h"
@@ -48,6 +49,8 @@
 #include "em_cmd_exec.h"
 #include "dm_easy_mesh_agent.h"
 #include "em_cmd_unassoc_sta_query.h"
+#include <algorithm>
+#include <string>
 #include <vector>
 
 int em_metrics_t::handle_assoc_sta_link_metrics_tlv(unsigned char *buff,
@@ -485,6 +488,13 @@ int em_metrics_t::handle_unassoc_sta_link_metrics_tlv(unsigned char *buff, unsig
     unsigned char op_class = buff[pos++];
     unsigned char num_sta  = buff[pos++];
 
+    unsigned int expected_len = static_cast<unsigned int>(2 + (num_sta * sizeof(em_unassoc_sta_metric_t)));
+
+    if (tlv_len != expected_len) {
+        em_printfout("%s:%d Malformed Unassoc STA Link Metrics TLV: " "num_sta=%u expected_len=%u actual_len=%u\n", __func__, __LINE__, num_sta, expected_len, tlv_len);
+        return -1;
+    }
+
     for (unsigned int i = 0; i < num_sta; i++)
     {
         if (pos + sizeof(em_unassoc_sta_metric_t) > tlv_len) {
@@ -493,12 +503,25 @@ int em_metrics_t::handle_unassoc_sta_link_metrics_tlv(unsigned char *buff, unsig
         }
         em_unassoc_sta_metric_t *metric = reinterpret_cast<em_unassoc_sta_metric_t *>(buff + pos);
 
-        unsigned int idx = dm->m_num_unassoc_sta_metrics;
-
-        if (idx >= EM_MAX_UNASSOC_STA)
-        {
-            em_printfout("%s:%d Max STA limit reached",__func__, __LINE__);
-            break;
+        // Keep the latest result per STA and operating class, ordered oldest first:
+        // a new result goes to the end and replaces the previous one of the same STA,
+        // or the oldest entry when the store is full.
+        unsigned int idx;
+        for (idx = 0; idx < dm->m_num_unassoc_sta_metrics; idx++) {
+            if ((memcmp(dm->m_unassoc_sta_metrics[idx].sta_mac, metric->sta_mac, sizeof(mac_address_t)) == 0) &&
+                (dm->m_unassoc_sta_metrics[idx].op_class == op_class)) {
+                break;
+            }
+        }
+        if ((idx == dm->m_num_unassoc_sta_metrics) && (idx < EM_MAX_UNASSOC_STA)) {
+            dm->m_num_unassoc_sta_metrics++;
+        } else {
+            if (idx == dm->m_num_unassoc_sta_metrics) {
+                idx = 0;
+            }
+            memmove(&dm->m_unassoc_sta_metrics[idx], &dm->m_unassoc_sta_metrics[idx + 1],
+                (dm->m_num_unassoc_sta_metrics - 1 - idx) * sizeof(dm->m_unassoc_sta_metrics[0]));
+            idx = dm->m_num_unassoc_sta_metrics - 1;
         }
 
         memcpy(dm->m_unassoc_sta_metrics[idx].sta_mac, metric->sta_mac,sizeof(mac_address_t));
@@ -507,8 +530,7 @@ int em_metrics_t::handle_unassoc_sta_link_metrics_tlv(unsigned char *buff, unsig
         dm->m_unassoc_sta_metrics[idx].rcpi = metric->rcpi;
         dm->m_unassoc_sta_metrics[idx].time_delta = ntohl(metric->time_delta);
         dm_easy_mesh_t::macbytes_to_string(metric->sta_mac, mac_str);
-
-        dm->m_num_unassoc_sta_metrics++;
+        em_printfout("Unassoc STA %s op_class=%u channel=%u rcpi=%u", mac_str, op_class, metric->channel, metric->rcpi);
 
         pos += sizeof(em_unassoc_sta_metric_t);
     }
@@ -533,11 +555,6 @@ int em_metrics_t::handle_unassoc_sta_link_metrics_rsp(unsigned char *buff, unsig
         m_unassoc_in_progress = false;
         return -1;
     }
-
-    dm_easy_mesh_t *dm = get_data_model();
-
-    memset(dm->m_unassoc_sta_metrics, 0, sizeof(dm->m_unassoc_sta_metrics));
-    dm->m_num_unassoc_sta_metrics = 0;
 
     tlv = reinterpret_cast<em_tlv_t *>(buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
 
@@ -567,6 +584,13 @@ int em_metrics_t::handle_unassoc_sta_link_metrics_rsp(unsigned char *buff, unsig
     }
 
     m_unassoc_in_progress = false;
+
+    // The command is complete, the orchestrator waits for configured to finish it.
+    // A late response is stored but must not end another command.
+    if (get_state() == em_state_ctrl_unassoc_sta_link_metrics_pending) {
+        m_unassoc_query_sent = false;
+        set_state(em_state_ctrl_configured);
+    }
     return 0;
 }
 
@@ -665,31 +689,31 @@ int em_metrics_t::handle_beacon_metrics_response(unsigned char *buff, unsigned i
         }
     }
 
+    // The data model keeps an entry per BSS the STA has been seen on; the report
+    // belongs to its current association, the entry the query and the getters use.
     sta = dm->get_first_sta(response->sta_mac_addr);
-    while (sta != NULL) {
-        if (memcmp(sta->m_sta_info.id, response->sta_mac_addr, sizeof(mac_address_t)) == 0) {
-            break;
-        }
+    while (sta != NULL && sta->m_sta_info.associated == false) {
         sta = dm->get_next_sta(response->sta_mac_addr, sta);
     }
 
-    if(sta == NULL)
-    {
-        em_printfout("Beacon Metrics Response: sta not found in controller data model");
-        return -1;
+    if (sta == NULL) {
+        // The STA left while the query was in flight; the report is dropped, the
+        // response is still acknowledged and the command completed below.
+        em_printfout("Beacon Metrics Response: no associated entry for sta:%s in controller data model",
+            util::mac_to_string(response->sta_mac_addr).c_str());
+    } else {
+        sta->m_sta_info.num_beacon_meas_report = response->meas_rprt_count;
+        sta->m_sta_info.beacon_report_len = report_len;
+        memcpy(sta->m_sta_info.beacon_report_elem, response->meas_reports, static_cast<size_t> (report_len));
+        dm_sta_t::decode_beacon_report(sta);
+
+        // Clear the timestamp so new queries can be sent immediately after a response
+        sta->m_sta_info.beacon_query_sent_time = 0;
+
+        em_printfout("Beacon Metrics Response rcvd for sta:%s reports:%u len:%u",
+            util::mac_to_string(sta->m_sta_info.id).c_str(),
+            sta->m_sta_info.num_beacon_meas_report, sta->m_sta_info.beacon_report_len);
     }
-
-    sta->m_sta_info.num_beacon_meas_report = response->meas_rprt_count;
-    sta->m_sta_info.beacon_report_len = report_len;
-    memcpy(sta->m_sta_info.beacon_report_elem, response->meas_reports, static_cast<size_t> (report_len));
-    dm_sta_t::decode_beacon_report(sta);
-
-    // Clear the timestamp so new queries can be sent immediately after a response
-    sta->m_sta_info.beacon_query_sent_time = 0;
-
-    em_printfout("Beacon Metrics Response rcvd for sta:%s reports:%u len:%u",
-        util::mac_to_string(sta->m_sta_info.id).c_str(),
-        sta->m_sta_info.num_beacon_meas_report, sta->m_sta_info.beacon_report_len);
 
     // Reset controller state on the radio that actually owns this in-flight query
     // (found above), rather than "this" or "which radio owns the STA".
@@ -701,7 +725,7 @@ int em_metrics_t::handle_beacon_metrics_response(unsigned char *buff, unsigned i
     em_cmdu_t *cmdu = reinterpret_cast<em_cmdu_t *>(buff + sizeof(em_raw_hdr_t));
     send_beacon_metrics_ack(ntohs(cmdu->id));
 
-    return 0;
+    return (sta != NULL) ? 0 : -1;
 }
 
 int em_metrics_t::send_beacon_metrics_ack(unsigned short msg_id)
@@ -889,12 +913,24 @@ int em_metrics_t::handle_assoc_sta_traffic_stats(unsigned char *buff, bssid_t bs
 {
     em_assoc_sta_traffic_stats_t	*sta_metrics;
     dm_sta_t *sta;
+    dm_sta_t *assoc_sta;
     dm_easy_mesh_t  *dm;
 
     dm = get_data_model();
     sta_metrics = reinterpret_cast<em_assoc_sta_traffic_stats_t *> (buff);
 
     sta = dm->find_sta(sta_metrics->sta_mac, bssid);
+    // The TLV has no BSSID and may not follow the AP Metrics TLV of its BSS
+    if ((sta == NULL) || (sta->m_sta_info.associated == false)) {
+        assoc_sta = dm->get_first_sta(sta_metrics->sta_mac);
+        while ((assoc_sta != NULL) && (assoc_sta->m_sta_info.associated == false)) {
+            assoc_sta = dm->get_next_sta(sta_metrics->sta_mac, assoc_sta);
+        }
+        if (assoc_sta != NULL) {
+            sta = assoc_sta;
+        }
+    }
+
     if (sta == NULL) {
         em_printfout("Error: sta not found: %s for bssid: %s", util::mac_to_string(sta_metrics->sta_mac).c_str(),
             util::mac_to_string(bssid).c_str());
@@ -1098,6 +1134,11 @@ int em_metrics_t::handle_ap_metrics_response(unsigned char *buff, unsigned int l
                         if (handle_device_metrics_vendor_tlv(vendor_tlv->data + sizeof(tlv_id), len) != 0) {
                             em_printfout("device_metrics_vendor_tlv failed, skipping TLV");
                         }
+                    } else if (tlv_id == em_tlv_type_eth_stats) {
+                        len -= sizeof(airties_vendor_oui) + sizeof(tlv_id);
+                        if (handle_eth_stats_vendor_tlv(vendor_tlv->data + sizeof(tlv_id), static_cast<unsigned int> (len)) != 0) {
+                            em_printfout("eth_stats_vendor_tlv failed, skipping TLV");
+                        }
                     } else {
                         em_printfout("unknown Airties vendor tlv_id 0x%04x, skipping TLV", tlv_id);
                     }
@@ -1120,6 +1161,8 @@ int em_metrics_t::handle_ap_metrics_response(unsigned char *buff, unsigned int l
     if (first_client_type_seen) {
         get_mgr()->publish_network_topology();
     }
+
+    get_mgr()->publish_metrics_updated(dm);
 
     return 0;
 }
@@ -1485,14 +1528,16 @@ int em_metrics_t::send_link_quality_report()
 }
 
 
-int em_metrics_t::send_ap_metrics_response()
+int em_metrics_t::send_ap_metrics_response(em_cmd_t *cmd)
 {
     em_msg_builder_t msg;
     char *errors[EM_MAX_TLV_MEMBERS] = {0};
     dm_easy_mesh_t *dm = get_data_model();
-    dm_sta_t *sta;
+    em_cmd_ap_metrics_rprt_params_t *params = &cmd->get_param()->u.ap_metrics_params;
+    std::vector<dm_sta_t> stations;
     int bss_index = 0;
 
+    dm->copy_sta_snapshot(stations);
     msg.add_1905_header(dm->get_ctl_mac(), dm->get_agent_al_interface_mac(), em_msg_type_ap_metrics_rsp, get_mgr()->get_next_msg_id());
 
     //AP Metrics Response 17.1.17
@@ -1510,18 +1555,17 @@ int em_metrics_t::send_ap_metrics_response()
             continue;
         }
 
-        msg.commit_tlv(em_tlv_type_ap_metrics, create_ap_metrics_tlv(msg.tlv_value(), dm->m_bss[bss_index]));
+        msg.commit_tlv(em_tlv_type_ap_metrics, create_ap_metrics_tlv(msg.tlv_value(), dm->m_bss[bss_index], params));
 
         //AP Extended Metrics TLV (17.2.61)
         if (get_profile_type() > em_profile_type_1) {
-            msg.commit_tlv(em_tlv_type_ap_ext_metric, create_ap_ext_metrics_tlv(msg.tlv_value(), dm->m_bss[bss_index]));
+            msg.commit_tlv(em_tlv_type_ap_ext_metric, create_ap_ext_metrics_tlv(msg.tlv_value(), dm->m_bss[bss_index], params));
         }
 
         //now search if this sta is associated to this
-        sta = reinterpret_cast<dm_sta_t *> (hash_map_get_first(dm->m_sta_map));
-        while(sta != NULL) {
+        for (dm_sta_t &station : stations) {
+            dm_sta_t *sta = &station;
             if (memcmp(sta->get_sta_info()->bssid, dm->m_bss[bss_index].m_bss_info.bssid.mac, sizeof(mac_address_t)) != 0) {
-                sta = static_cast<dm_sta_t *>(hash_map_get_next(dm->m_sta_map, sta));
                 continue;
             }
             //Associated STA Traffic Stats TLV (17.2.35)
@@ -1544,14 +1588,13 @@ int em_metrics_t::send_ap_metrics_response()
             //assoc vendor link metrics
             msg.commit_tlv(em_tlv_type_vendor_specific, create_assoc_vendor_sta_link_metrics_tlv(msg.tlv_value(), sta->m_sta_info.id, sta));
 
-            sta = reinterpret_cast<dm_sta_t *> (hash_map_get_next(dm->m_sta_map, sta));
         }
     }
 
-    for (int i = 0; i < get_current_cmd()->get_param()->u.ap_metrics_params.num_radios; i++) {
+    for (int i = 0; i < params->num_radios; i++) {
         //Radio Metrics TLV (17.2.60)
         if (get_profile_type() > em_profile_type_1) {
-            short sz = create_radio_metrics_tlv(msg.tlv_value(), i);
+            short sz = create_radio_metrics_tlv(msg.tlv_value(), i, params);
             if (sz == 0) {
                 em_printfout("create_radio_metrics_tlv size equals to zero\n");
                 continue;
@@ -1561,11 +1604,20 @@ int em_metrics_t::send_ap_metrics_response()
     }
 
     //Device Metrics vendor TLV (Airties): commit_tlv() drops it if the frame is full
-    short vendor_sz = create_vendor_device_metrics_tlv(msg.tlv_value());
+    short vendor_sz = create_vendor_device_metrics_tlv(msg.tlv_value(), params);
     if (vendor_sz == 0) {
         em_printfout("create_vendor_device_metrics_tlv size equals to zero\n");
     } else {
         msg.commit_tlv(em_tlv_type_vendor_specific, vendor_sz);
+    }
+
+    //Ethernet Stats vendor TLV (Airties): omitted when the device has no Ethernet ports
+    /* Keep room for this TLV's header and the EOM TLV, an overflow would fail the whole frame */
+    unsigned int eth_used = msg.get_len() + static_cast<unsigned int> (2 * sizeof(em_tlv_t));
+    size_t eth_room = (eth_used < EM_MAX_MSG_SZ) ? (EM_MAX_MSG_SZ - eth_used) : 0;
+    short eth_sz = create_vendor_eth_stats_tlv(msg.tlv_value(), eth_room);
+    if (eth_sz > 0) {
+        msg.commit_tlv(em_tlv_type_vendor_specific, eth_sz);
     }
 
     if (msg.add_eom() == false) {
@@ -1585,7 +1637,7 @@ int em_metrics_t::send_ap_metrics_response()
         return -1;
     }
 
-    em_printfout("AP Metrics Response sent for %u BSSs, %d Radios", dm->m_num_bss, get_current_cmd()->get_param()->u.ap_metrics_params.num_radios);
+    em_printfout("AP Metrics Response sent for %u BSSs, %d Radios", dm->m_num_bss, params->num_radios);
 
     return static_cast<int>(msg.get_len());
 }
@@ -1593,13 +1645,8 @@ int em_metrics_t::send_ap_metrics_response()
 short em_metrics_t::create_assoc_sta_link_metrics_tlv(unsigned char *buff, mac_address_t sta_mac, const dm_sta_t *const sta)
 {
     size_t len = 0;
-    dm_easy_mesh_t *dm;
-    int num_bssids = 0;
     em_assoc_sta_link_metrics_t *assoc_sta_metrics = reinterpret_cast<em_assoc_sta_link_metrics_t*> (buff);
     em_assoc_link_metrics_t *metrics;
-
-    dm = get_data_model();
-    num_bssids = dm->get_num_bss_for_associated_sta(sta_mac);
 
     if (sta == NULL) {
         memcpy(&assoc_sta_metrics->sta_mac, &sta_mac, sizeof(assoc_sta_metrics->sta_mac));
@@ -1615,7 +1662,7 @@ short em_metrics_t::create_assoc_sta_link_metrics_tlv(unsigned char *buff, mac_a
             memcpy(&assoc_sta_metrics->sta_mac, &sta->m_sta_info.id, sizeof(assoc_sta_metrics->sta_mac));
             len += sizeof(assoc_sta_metrics->sta_mac);
 
-            assoc_sta_metrics->num_bssids = static_cast<unsigned char> (num_bssids);
+            assoc_sta_metrics->num_bssids = 1;
             len += sizeof(assoc_sta_metrics->num_bssids);
 
             memcpy(&metrics->bssid, &sta->m_sta_info.bssid, sizeof(metrics->bssid));
@@ -1640,11 +1687,8 @@ short em_metrics_t::create_assoc_sta_link_metrics_tlv(unsigned char *buff, mac_a
 short em_metrics_t::create_assoc_ext_sta_link_metrics_tlv(unsigned char *buff, mac_address_t sta_mac, const dm_sta_t *const sta)
 {
     size_t len = 0;
-    dm_easy_mesh_t *dm;
     em_assoc_sta_ext_link_metrics_t *assoc_sta_metrics = reinterpret_cast<em_assoc_sta_ext_link_metrics_t*> (buff);
     em_assoc_ext_link_metrics_t *metrics;
-
-    dm = get_data_model();
 
     if (sta == NULL) {
         memcpy(&assoc_sta_metrics->sta_mac, &sta_mac, sizeof(assoc_sta_metrics->sta_mac));
@@ -1660,7 +1704,7 @@ short em_metrics_t::create_assoc_ext_sta_link_metrics_tlv(unsigned char *buff, m
             memcpy(assoc_sta_metrics->sta_mac, sta->m_sta_info.id, sizeof(assoc_sta_metrics->sta_mac));
             len += sizeof(assoc_sta_metrics->sta_mac);
 
-            assoc_sta_metrics->num_bssids = static_cast<unsigned char> (dm->get_num_bss_for_associated_sta(sta_mac));
+            assoc_sta_metrics->num_bssids = 1;
             len += sizeof(assoc_sta_metrics->num_bssids);
 
             memcpy(metrics->bssid, sta->m_sta_info.bssid, sizeof(metrics->bssid));
@@ -1932,20 +1976,20 @@ short em_metrics_t::create_beacon_metrics_response_tlv(unsigned char *buff)
     return static_cast<short> (len);
 }
 
-short em_metrics_t::create_ap_metrics_tlv(unsigned char *buff, dm_bss_t &dm_bss)
+short em_metrics_t::create_ap_metrics_tlv(unsigned char *buff, dm_bss_t &dm_bss, em_cmd_ap_metrics_rprt_params_t *params)
 {
     size_t len = 0;
     em_ap_metric_t *ap_metrics = reinterpret_cast<em_ap_metric_t *> (buff);
     int i = 0;
 
  
-    for(i = 0; i < get_current_cmd()->get_param()->u.ap_metrics_params.num_radios; i++) {
+    for(i = 0; i < params->num_radios; i++) {
         if (memcmp(dm_bss.m_bss_info.ruid.mac,
-            get_current_cmd()->get_param()->u.ap_metrics_params.ruid[i], sizeof(mac_addr_t)) == 0) {
+            params->ruid[i], sizeof(mac_addr_t)) == 0) {
             break;
         }
     }
-    if (i < get_current_cmd()->get_param()->u.ap_metrics_params.num_radios) {
+    if (i < params->num_radios) {
 
         memcpy(ap_metrics->bssid, dm_bss.m_bss_info.bssid.mac, sizeof(mac_address_t));
         len += static_cast<size_t> (sizeof(mac_address_t));
@@ -1992,21 +2036,21 @@ short em_metrics_t::create_ap_metrics_tlv(unsigned char *buff, dm_bss_t &dm_bss)
     return static_cast<short> (len);
 }
 
-short em_metrics_t::create_ap_ext_metrics_tlv(unsigned char *buff, dm_bss_t &dm_bss)
+short em_metrics_t::create_ap_ext_metrics_tlv(unsigned char *buff, dm_bss_t &dm_bss, em_cmd_ap_metrics_rprt_params_t *params)
 {
     size_t len = 0;
     em_ap_ext_metric_t *ap_ext_metrics = reinterpret_cast<em_ap_ext_metric_t *> (buff);
     int i = 0;
     uint32_t bytes;
 
-    for(i = 0; i < get_current_cmd()->get_param()->u.ap_metrics_params.num_radios; i++) {
+    for(i = 0; i < params->num_radios; i++) {
         if (memcmp(dm_bss.m_bss_info.ruid.mac,
-            get_current_cmd()->get_param()->u.ap_metrics_params.ruid[i], sizeof(mac_addr_t)) == 0) {
+            params->ruid[i], sizeof(mac_addr_t)) == 0) {
             break;
         }
     }
 
-    if (i < get_current_cmd()->get_param()->u.ap_metrics_params.num_radios) {
+    if (i < params->num_radios) {
         memcpy(ap_ext_metrics->bssid, dm_bss.m_bss_info.bssid.mac, sizeof(mac_address_t));
 
         bytes = htonl(dm_bss.m_bss_info.unicast_bytes_sent);
@@ -2033,14 +2077,160 @@ short em_metrics_t::create_ap_ext_metrics_tlv(unsigned char *buff, dm_bss_t &dm_
     return static_cast<short> (len);
 }
 
-short em_metrics_t::create_radio_metrics_tlv(unsigned char *buff, int index)
+static void eth_put_be48(unsigned char *p, uint64_t v)
+{
+    for (int i = EM_ETH_STATS_COUNTER_SZ - 1; i >= 0; i--) {
+        p[i] = static_cast<unsigned char> (v & 0xff);
+        v >>= 8;
+    }
+}
+
+static unsigned int eth_count_set_bits(uint16_t mask)
+{
+    unsigned int n = 0;
+    for (; mask != 0; mask >>= 1) {
+        n += mask & 1;
+    }
+    return n;
+}
+
+static uint64_t eth_get_be48(const unsigned char *p)
+{
+    uint64_t v = 0;
+    for (int i = 0; i < EM_ETH_STATS_COUNTER_SZ; i++) {
+        v = (v << 8) | p[i];
+    }
+    return v;
+}
+
+short em_metrics_t::create_vendor_eth_stats_tlv(unsigned char *buff, size_t max_len)
+{
+    const size_t fixed_len = EM_VENDOR_OUI_SIZE + sizeof(uint16_t) + sizeof(em_eth_stats_hdr_t);
+    /* port id + 6 mandatory counters + McastPacketsReceived */
+    const size_t port_len = 1 + 7 * EM_ETH_STATS_COUNTER_SZ;
+    em_vendor_specific_t *vendor = reinterpret_cast<em_vendor_specific_t *> (buff);
+    std::vector<em_eth_stats_t> ports;
+
+    for (const auto &port : em_eth_get_ports()) {
+        em_eth_stats_t st;
+        memset(&st, 0, sizeof(st));
+        if (!em_eth_get_stats(port.first, st)) {
+            em_printfout("Failed to get net dev stats for %s", port.first.c_str());
+            continue;
+        }
+        st.port_id = port.second;
+        ports.push_back(st);
+    }
+
+    if (ports.size() > EM_MAX_ETH_PORTS) {
+        ports.resize(EM_MAX_ETH_PORTS);
+    }
+    while (!ports.empty() && (fixed_len + ports.size() * port_len) > max_len) {
+        ports.pop_back();
+    }
+    if (ports.empty()) {
+        return 0;
+    }
+
+    memcpy(vendor->vendor_oui, airties_vendor_oui, EM_VENDOR_OUI_SIZE);
+    uint16_t tlv_id = htons(static_cast<uint16_t> (em_tlv_type_eth_stats));
+    memcpy(vendor->data, &tlv_id, sizeof(tlv_id));
+
+    em_eth_stats_hdr_t *hdr = reinterpret_cast<em_eth_stats_hdr_t *> (vendor->data + sizeof(tlv_id));
+    hdr->supported_stats = htons(EM_ETH_STATS_MCAST_PKTS_RX_PRESENT);
+    hdr->num_ports = static_cast<uint8_t> (ports.size());
+
+    unsigned char *ptr = reinterpret_cast<unsigned char *> (hdr) + sizeof(*hdr);
+    for (const auto &st : ports) {
+        *ptr++ = st.port_id;
+        const uint64_t counters[] = {st.bytes_sent, st.bytes_recv, st.packets_sent, st.packets_recv,
+            st.tx_errors, st.rx_errors, st.mcast_packets_recv};
+        for (uint64_t c : counters) {
+            eth_put_be48(ptr, c);
+            ptr += EM_ETH_STATS_COUNTER_SZ;
+        }
+    }
+
+    return static_cast<short> (fixed_len + ports.size() * port_len);
+}
+
+int em_metrics_t::handle_eth_stats_vendor_tlv(unsigned char *buf, unsigned int len)
+{
+    if (len < sizeof(em_eth_stats_hdr_t)) {
+        em_printfout("Invalid Ethernet Stats TLV");
+        return -1;
+    }
+
+    uint16_t supported;
+    memcpy(&supported, buf, sizeof(supported));
+    supported = ntohs(supported);
+    unsigned int num_ports = buf[sizeof(supported)];
+    unsigned char *ptr = buf + sizeof(em_eth_stats_hdr_t);
+    len -= static_cast<unsigned int> (sizeof(em_eth_stats_hdr_t));
+
+    /* Six counters are mandatory, one more per set bit; bits 7:0 are future extensions to skip */
+    unsigned int num_optional = eth_count_set_bits(supported);
+    unsigned int num_counters = 6 + num_optional;
+    size_t port_len = 1 + static_cast<size_t> (num_counters) * EM_ETH_STATS_COUNTER_SZ;
+
+    if (num_ports == 0 || len < static_cast<size_t> (num_ports) * port_len) {
+        em_printfout("Invalid Ethernet Stats TLV: ports=%u len=%u", num_ports, len);
+        return -1;
+    }
+
+    dm_easy_mesh_t *dm = get_data_model();
+    em_device_info_t *di = (dm == NULL) ? NULL : dm->get_device_info();
+    if (di == NULL) {
+        return -1;
+    }
+
+    /* The TLV lists every port: rebuild the whole stats table from it */
+    em_eth_stats_t stats[EM_MAX_ETH_PORTS];
+    unsigned int num = 0;
+
+    memset(stats, 0, sizeof(stats));
+    for (unsigned int i = 0; i < num_ports; i++, ptr += port_len) {
+        const unsigned char *c = ptr + 1;
+
+        if (num >= EM_MAX_ETH_PORTS) {
+            em_printfout("Too many Ethernet ports, dropping port %u", ptr[0]);
+            continue;
+        }
+        em_eth_stats_t *st = &stats[num++];
+        st->port_id = ptr[0];
+
+        /* The TLV carries KiB; the controller exposes byte counters in bytes to upper layers */
+        st->bytes_sent = eth_get_be48(c + 0 * EM_ETH_STATS_COUNTER_SZ) * 1024;
+        st->bytes_recv = eth_get_be48(c + 1 * EM_ETH_STATS_COUNTER_SZ) * 1024;
+        st->packets_sent = eth_get_be48(c + 2 * EM_ETH_STATS_COUNTER_SZ);
+        st->packets_recv = eth_get_be48(c + 3 * EM_ETH_STATS_COUNTER_SZ);
+        st->tx_errors = eth_get_be48(c + 4 * EM_ETH_STATS_COUNTER_SZ);
+        st->rx_errors = eth_get_be48(c + 5 * EM_ETH_STATS_COUNTER_SZ);
+
+        /* Optional counters follow in bit order 15..8; locate McastPacketsReceived (bit 8) */
+        if (supported & EM_ETH_STATS_MCAST_PKTS_RX_PRESENT) {
+            unsigned int idx = 6 + eth_count_set_bits(static_cast<uint16_t> (supported & 0xfe00));
+            st->mcast_packets_recv = eth_get_be48(c + idx * EM_ETH_STATS_COUNTER_SZ);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(em_eth_data_mutex());
+        di->num_eth_stats = static_cast<uint8_t> (num);
+        memcpy(di->eth_stats, stats, sizeof(stats));
+    }
+
+    return 0;
+}
+
+short em_metrics_t::create_radio_metrics_tlv(unsigned char *buff, int index, em_cmd_ap_metrics_rprt_params_t *params)
 {
     size_t len = 0;
     dm_easy_mesh_t *dm = get_data_model();
     em_radio_metric_t *radio_metric = reinterpret_cast<em_radio_metric_t *> (buff);
     dm_radio_t *radio = NULL;
     em_radio_info_t *em_radio_info = NULL;
-    radio = dm->get_radio(get_current_cmd()->get_param()->u.ap_metrics_params.ruid[index]);
+    radio = dm->get_radio(params->ruid[index]);
 
     if (radio != NULL) {
         em_radio_info = radio->get_radio_info();
@@ -2196,7 +2386,7 @@ out:
     return false;
 }
 
-short em_metrics_t::create_vendor_device_metrics_tlv(unsigned char *buff)
+short em_metrics_t::create_vendor_device_metrics_tlv(unsigned char *buff, em_cmd_ap_metrics_rprt_params_t *params)
 {
     size_t len = 0;
     unsigned char radio_num;
@@ -2251,12 +2441,12 @@ short em_metrics_t::create_vendor_device_metrics_tlv(unsigned char *buff)
     len += sizeof(device_metrics->free_mem);
     len += sizeof(device_metrics->total_mem);
 
-    radio_num = get_current_cmd()->get_param()->u.ap_metrics_params.num_radios;
+    radio_num = params->num_radios;
     device_metrics->radio_num = radio_num;
     len += sizeof(device_metrics->radio_num);
     for (int i = 0; i < radio_num; i++) {
         device_metrics->radios[i].radio_temp = 0; //Radio temperature will be provided by the chip vendors, as there is no standardized way to obtain this information
-        memcpy(device_metrics->radios[i].radio_uid, get_current_cmd()->get_param()->u.ap_metrics_params.ruid[i], sizeof(mac_address_t));
+        memcpy(device_metrics->radios[i].radio_uid, params->ruid[i], sizeof(mac_address_t));
         len += sizeof(em_radio_metrics_t);
     }
 
@@ -2757,7 +2947,8 @@ int em_metrics_t::send_unassoc_sta_link_metrics_query_msg()
         return -1;
     }
 
-    unsigned short msg_id = get_mgr()->get_next_msg_id();
+    // A retry of the unacknowledged query keeps its message id, so a late ACK still matches.
+    unsigned short msg_id = (m_unassoc_sta_query_msg_id != 0) ? m_unassoc_sta_query_msg_id : get_mgr()->get_next_msg_id();
 
     msg.add_1905_header(dm->get_agent_al_interface_mac(), dm->get_ctrl_al_interface_mac(), em_msg_type_unassoc_sta_link_metrics_query, msg_id);
 
@@ -2785,6 +2976,7 @@ int em_metrics_t::send_unassoc_sta_link_metrics_query_msg()
     em_printfout("%s:%d: Unassoc Query sent to Agent successfully", __func__, __LINE__);
 
     m_unassoc_sta_query_msg_id = msg_id;
+    m_unassoc_query_sent = true;
     em_printfout("%s:%d Stored query msg_id=%u", __func__, __LINE__, m_unassoc_sta_query_msg_id);
 
     return static_cast<int>(msg.get_len());
@@ -2977,6 +3169,10 @@ void em_metrics_t::process_msg(unsigned char *data, unsigned int len)
             get_mgr()->handle_failed_conn_msg(data, len);
             break;
 
+        case em_msg_type_client_disassoc_stats:
+            get_mgr()->handle_client_disassoc_stats_msg(data, len);
+            break;
+
         default:
             break;
     }
@@ -2989,7 +3185,11 @@ void em_metrics_t::process_ctrl_state()
             send_all_associated_sta_link_metrics_msg();
             break;
         case em_state_ctrl_unassoc_sta_link_metrics_pending:
-            send_unassoc_sta_link_metrics_query_msg();
+            // One query per command, repeated only until the agent acknowledges it:
+            // the agent measures on every query it receives.
+            if ((m_unassoc_query_sent == false) || (m_unassoc_sta_query_msg_id != 0)) {
+                send_unassoc_sta_link_metrics_query_msg();
+            }
             break;
 
         case em_state_beacon_report_pending:
@@ -3026,11 +3226,11 @@ void em_metrics_t::process_agent_state()
     }
 }
 
-void em_metrics_t::process_agent_state(em_cmd_event_type_t type)
+void em_metrics_t::process_agent_state(em_cmd_event_type_t type, em_cmd_t *cmd)
 {
     switch (type) {
         case em_cmd_event_type_ap_metrics_report:
-            send_ap_metrics_response();
+            send_ap_metrics_response(cmd);
             break;
 
         default:

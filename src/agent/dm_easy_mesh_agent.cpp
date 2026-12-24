@@ -67,11 +67,10 @@ int dm_easy_mesh_agent_t::analyze_dev_init(em_bus_event_t *evt, em_cmd_t *pcmd[]
     int num = 0;
     dm_easy_mesh_agent_t  dm;
     em_cmd_t *tmp;
-
-	dm.translate_onewifi_dml_data(reinterpret_cast<char *> (evt->u.raw_buff));
+    dm.init();
+    dm = *this;
+    dm.translate_onewifi_dml_data(reinterpret_cast<char *> (evt->u.raw_buff));
 #ifdef AL_SAP
-    // When AL_SAP is enabled the agent and controller AL MAC should be changed
-    // to the mac obtained from al_sap instead of mac from dml
     mac_addr_str_t al_mac_str;
     mac_address_t al_mac;
     int i=0;
@@ -83,6 +82,23 @@ int dm_easy_mesh_agent_t::analyze_dev_init(em_bus_event_t *evt, em_cmd_t *pcmd[]
     printf("%s:%d al_mac = %s\n", __func__, __LINE__,al_mac_str);
     dm.set_ctrl_al_interface_mac(static_cast<unsigned char*>(al_mac));
     dm.set_agent_al_interface_mac(static_cast<unsigned char*>(al_mac));
+    // memcpy(dm.get_device_info()->backhaul_alid.mac, al_mac, sizeof(mac_address_t));
+    memcpy(dm.get_network_info()->colocated_agent_id.mac, al_mac, sizeof(mac_address_t));
+    snprintf(dm.get_network_info()->id, sizeof(dm.get_network_info()->id), "%s", al_mac_str);
+    memcpy(dm.get_ieee_1905_security_info()->id, al_mac, sizeof(mac_address_t));
+
+    em_interface_name_t al_ifname = {0};
+    if (dm_easy_mesh_t::name_from_mac_address(&al_mac, al_ifname) != 0) {
+        em_printfout("AL SAP MAC %s has no local interface name", al_mac_str);
+    }
+    dm.set_ctrl_al_interface_name(al_ifname);
+    snprintf(dm.get_device_info()->backhaul_alid.name,
+        sizeof(dm.get_device_info()->backhaul_alid.name), "%s", al_ifname);
+    snprintf(dm.get_network_info()->colocated_agent_id.name,
+        sizeof(dm.get_network_info()->colocated_agent_id.name), "%s", al_ifname);
+#else
+    em_printfout("Device initialization requires AL SAP; OneWifi no longer supplies AL MAC");
+    return 0;
 #endif
 
     dm.print_config();
@@ -104,7 +120,7 @@ int dm_easy_mesh_agent_t::analyze_dev_init(em_bus_event_t *evt, em_cmd_t *pcmd[]
         tmp = pcmd[num];
         num++;
     }
-
+    dm.deinit();
 	return num;
 }
 
@@ -115,7 +131,6 @@ int dm_easy_mesh_agent_t::analyze_sta_list(em_bus_event_t *evt, em_cmd_t *pcmd[]
     dm_easy_mesh_agent_t  dm;
     dm_sta_t *sta = NULL;
     em_cmd_t *tmp = NULL;
-    mac_address_t sta_mld_mac;
     em_long_string_t key;
     mac_address_t assoc_sta_mld_tracked_macs[EM_MAX_ASSOC_STA_MLD] = {{0}};
     mac_address_t disassoc_sta_mld_tracked_macs[EM_MAX_ASSOC_STA_MLD] = {{0}};
@@ -124,8 +139,15 @@ int dm_easy_mesh_agent_t::analyze_sta_list(em_bus_event_t *evt, em_cmd_t *pcmd[]
     bool is_tracked_sta_mld = false;
     mac_addr_str_t radio_str;
     mac_addr_str_t  sta_mac_str, bss_mac_str, radio_mac_str;
+    std::vector<dm_sta_t> known_stas;
+    bool known = false;
+    // A full list holds every associated STA, an add/remove list the STAs that changed
+    bool full_list = (strstr(reinterpret_cast<char *>(evt->u.raw_buff), "\"WiFiAssociatedClients\"") != NULL);
 
     dm.init();
+    if (full_list == true) {
+        copy_sta_snapshot(known_stas);
+    }
 
     num_radios = m_num_radios;
     for (unsigned int i = 0; i < m_num_radios; i++) {
@@ -141,9 +163,7 @@ int dm_easy_mesh_agent_t::analyze_sta_list(em_bus_event_t *evt, em_cmd_t *pcmd[]
         webconfig_subdoc_type_associated_clients, "Assoc clients");
     // Refresh global STA-MLD entries from the latest decoded snapshot.
     for (idx = 0; idx < dm.m_num_assoc_sta_mld; idx++) {
-        memcpy(sta_mld_mac, dm.m_assoc_sta_mld[idx].m_assoc_sta_mld_info.mac_addr, sizeof(mac_address_t));
-        remove_assoc_sta_mld_info(sta_mld_mac);
-        update_assoc_sta_mld_info(&dm.m_assoc_sta_mld[idx].m_assoc_sta_mld_info);
+        replace_assoc_sta_mld_info(dm.m_assoc_sta_mld[idx].m_assoc_sta_mld_info);
     }
 
     for ( i = 0; i < num_radios; i++) {
@@ -162,6 +182,25 @@ int dm_easy_mesh_agent_t::analyze_sta_list(em_bus_event_t *evt, em_cmd_t *pcmd[]
 
             dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.id, sta_mac_str);
             dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.radiomac, radio_mac_str);
+            dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.bssid, bss_mac_str);
+            snprintf(key, sizeof(em_long_string_t), "%s@%s@%s", sta_mac_str, bss_mac_str, radio_mac_str);
+
+            // From a full list only the STAs the agent does not have as associated are notified
+            known = false;
+            for (const dm_sta_t &known_sta : known_stas) {
+                if ((known_sta.m_sta_info.associated == true) &&
+                    (memcmp(known_sta.m_sta_info.id, sta->m_sta_info.id, sizeof(mac_address_t)) == 0) &&
+                    (memcmp(known_sta.m_sta_info.bssid, sta->m_sta_info.bssid, sizeof(bssid_t)) == 0) &&
+                    (memcmp(known_sta.m_sta_info.radiomac, sta->m_sta_info.radiomac, sizeof(mac_address_t)) == 0)) {
+                    known = true;
+                    break;
+                }
+            }
+            if (known == true) {
+                sta = static_cast<dm_sta_t *> (hash_map_get_next(dm.m_sta_assoc_map, sta));
+                continue;
+            }
+
             is_tracked_sta_mld = false;
             for (k = 0; k < assoc_sta_mld_tracked_count; k++) {
                 if (memcmp(assoc_sta_mld_tracked_macs[k], sta->m_sta_info.id, sizeof(mac_address_t)) == 0) {
@@ -178,8 +217,6 @@ int dm_easy_mesh_agent_t::analyze_sta_list(em_bus_event_t *evt, em_cmd_t *pcmd[]
                 assoc_sta_mld_tracked_count++;
             }
 
-            dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.bssid, bss_mac_str);
-            snprintf(key, sizeof(em_long_string_t), "%s@%s@%s", sta_mac_str, bss_mac_str, radio_mac_str);
             hash_map_put(pcmd[num]->m_data_model.m_sta_assoc_map, strdup(key), new dm_sta_t(*sta));
             sta = static_cast<dm_sta_t *> (hash_map_get_next(dm.m_sta_assoc_map, sta));
         }
@@ -323,7 +360,9 @@ int dm_easy_mesh_agent_t::analyze_onewifi_vap_cb(em_bus_event_t *evt, em_cmd_t *
     dm_radio_t *radio;
     em_freq_band_t freq_band = em_freq_band_unknown;
     const char *json_data = reinterpret_cast<char *> (evt->u.raw_buff);
-
+    dm.init();
+    // AP MLD entries are keyed by the agent AL MAC, so the decoded entries need it on this model.
+    dm.set_agent_al_interface_mac(get_agent_al_interface_mac());
     webconfig_proto_easymesh_init(&ext, &dm, NULL, NULL, get_num_radios, set_num_radios,
             get_num_op_class, set_num_op_class, get_num_bss, set_num_bss,
             get_device_info, get_network_info, get_radio_info, get_ieee_1905_security_info, get_bss_info, 
@@ -385,6 +424,7 @@ int dm_easy_mesh_agent_t::analyze_onewifi_vap_cb(em_bus_event_t *evt, em_cmd_t *
 		tmp = pcmd[num];
 		num++;
 	}
+    dm.deinit();
     return num;
 }
 
@@ -524,6 +564,9 @@ int dm_easy_mesh_agent_t::analyze_channel_sel_req(em_bus_event_t *evt, wifi_bus_
             dm_op_class->id.type = em_op_class_type_anticipated;
             dm_op_class->pref_valid = true;
             noofopclass++;
+        } else if (!is_anticipated_invalid_entry_present) {
+            em_printfout("Max limit reached for op class entries in datamodel, cannot add more entries");
+            dm_op_class = &channel_sel->op_class_info[i];
         }
 
         // Check for all channels in the entry to maintian most preferred channel and opclass
@@ -554,15 +597,19 @@ int dm_easy_mesh_agent_t::analyze_channel_sel_req(em_bus_event_t *evt, wifi_bus_
             }
         }
         if (i == noofopclass) {
-            dm_op_class = this->get_op_class_info(i);
-            em_op_class_info_t tmp_op_class_info;
-            memcpy(tmp_op_class_info.id.ruid, channel_sel->op_class_info[0].id.ruid, sizeof(mac_address_t));
-            tmp_op_class_info.id.type = em_op_class_type_current;
-            tmp_op_class_info.id.op_class = most_preferred_opclass;
-            tmp_op_class_info.op_class = most_preferred_opclass;
-            tmp_op_class_info.channel = most_preferred_channel;
-            memcpy(dm_op_class, &tmp_op_class_info, sizeof(em_op_class_info_t));
-            noofopclass++;
+            if (noofopclass >= EM_MAX_OPCLASS) {
+                em_printfout("Max limit reached for op class entries in datamodel, cannot add current channel");
+            } else {
+                dm_op_class = this->get_op_class_info(i);
+                em_op_class_info_t tmp_op_class_info = {};
+                memcpy(tmp_op_class_info.id.ruid, channel_sel->op_class_info[0].id.ruid, sizeof(mac_address_t));
+                tmp_op_class_info.id.type = em_op_class_type_current;
+                tmp_op_class_info.id.op_class = most_preferred_opclass;
+                tmp_op_class_info.op_class = most_preferred_opclass;
+                tmp_op_class_info.channel = most_preferred_channel;
+                memcpy(dm_op_class, &tmp_op_class_info, sizeof(em_op_class_info_t));
+                noofopclass++;
+            }
         }
         this->set_num_op_class(noofopclass);
     }

@@ -61,10 +61,24 @@ void em_orch_agent_t::orch_transient(em_cmd_t *pcmd, em_t *em)
         }
     }
 
-    if (stats->time > EM_MAX_CMD_GEN_TTL) {
+    if (pcmd->get_type() == em_cmd_type_dev_init &&
+        ((em->get_state() == em_state_agent_unconfigured) ||
+         (em->get_state() == em_state_agent_1905_unconfigured) ||
+         (em->get_state() == em_state_agent_autoconfig_rsp_pending))) {
+        // No controller has answered the autoconfig search yet (it may still be starting up),
+        // so keep searching rather than cancelling and never retrying
+        pcmd->set_start_time();
+        stats->time = 0;
+    }
+
+    // The Backhaul Steering Response is due 10 seconds after the request
+    if ((stats->time > EM_MAX_CMD_GEN_TTL) ||
+        ((pcmd->get_type() == em_cmd_type_backhaul_steer) && (stats->time >= EM_MAX_CMD_GEN_TTL))) {
         em_printfout("Canceling cmd: %s because time limit exceeded\n", pcmd->get_cmd_name());
-        cancel_command(pcmd->get_type());
-    	if (em->get_state() < em_state_agent_topo_synchronized) {
+        cancel_active_command(pcmd->get_type());
+        if (pcmd->get_type() == em_cmd_type_backhaul_steer) {
+            // pre_process_cancel has answered the steer, the state of the em is left as it is.
+        } else if (em->get_state() < em_state_agent_topo_synchronized) {
 	    	em->set_state(em_state_agent_unconfigured);
 		} else {
 	    	em->set_state(em_state_agent_topo_synchronized);
@@ -123,6 +137,12 @@ bool em_orch_agent_t::is_em_ready_for_orch_fini(em_cmd_t *pcmd, em_t *em)
 
         case em_cmd_type_btm_report:
             if (em->get_state() == em_state_agent_configured) {
+                return true;
+            }
+            break;
+
+        case em_cmd_type_backhaul_steer:
+            if (em->is_bh_steer_in_progress() == false) {
                 return true;
             }
             break;
@@ -221,6 +241,9 @@ bool em_orch_agent_t::is_em_ready_for_orch_exec(em_cmd_t *pcmd, em_t *em)
             (em->get_state() >= em_state_agent_topo_synchronized)){
             return true;
         }
+    } else if (pcmd->m_type == em_cmd_type_backhaul_steer) {
+        // The steer is tracked by the node itself, not by its state.
+        return true;
     }
 
     return false;
@@ -229,7 +252,9 @@ bool em_orch_agent_t::is_em_ready_for_orch_exec(em_cmd_t *pcmd, em_t *em)
 
 void em_orch_agent_t::pre_process_cancel(em_cmd_t *pcmd, em_t *em)
 {
-
+    if ((pcmd != NULL) && (em != NULL) && (pcmd->get_type() == em_cmd_type_backhaul_steer)) {
+        em->handle_bh_steer_timeout();
+    }
 }
 
 bool em_orch_agent_t::pre_process_orch_op(em_cmd_t *pcmd)
@@ -240,9 +265,6 @@ bool em_orch_agent_t::pre_process_orch_op(em_cmd_t *pcmd)
     mac_addr_str_t	mac_str;
     dm_easy_mesh_t *dm;
     em_commit_target_t config;
-    dm_sta_t *sta;
-    em_long_string_t key;
-    mac_addr_str_t sta_mac_str, bss_mac_str, radio_mac_str;
     em_freq_band_t band;
 
     ctx = pcmd->m_data_model.get_cmd_ctx();
@@ -291,44 +313,7 @@ bool em_orch_agent_t::pre_process_orch_op(em_cmd_t *pcmd)
             if ((dm = m_mgr->get_data_model(GLOBAL_NET_ID, intf->mac)) == NULL) {
                 dm = m_mgr->create_data_model(GLOBAL_NET_ID, intf);
             }
-
-            sta = static_cast<dm_sta_t *> (hash_map_get_first(pcmd->get_data_model()->m_sta_assoc_map));
-            while(sta != NULL) {
-                dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.id, sta_mac_str);
-                dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.bssid, bss_mac_str);
-                dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.radiomac, radio_mac_str);
-                snprintf(key, sizeof(em_long_string_t), "%s@%s@%s", sta_mac_str, bss_mac_str, radio_mac_str);
-
-                em_sta_info_t *em_sta = dm->get_sta_info(sta->get_sta_info()->id, sta->get_sta_info()->bssid, sta->get_sta_info()->radiomac, em_target_sta_map_consolidated);
-                if (em_sta != NULL) {
-                    printf("Consolidated Map, sta exists; updating with key: %s\n", key);
-                    memcpy(em_sta, sta->get_sta_info(), sizeof(em_sta_info_t));
-                } else {
-                    printf("Consolidated map new addition with key: %s\n", key);
-                    hash_map_put(dm->m_sta_map, strdup(key), new dm_sta_t(*sta));
-                }
-
-                sta = static_cast<dm_sta_t *> (hash_map_get_next(pcmd->get_data_model()->m_sta_assoc_map, sta));
-            }
-
-            sta = static_cast<dm_sta_t *> (hash_map_get_first(pcmd->get_data_model()->m_sta_dassoc_map));
-            while(sta != NULL) {
-                dm_sta_t *next_sta = static_cast<dm_sta_t *>(hash_map_get_next(pcmd->get_data_model()->m_sta_dassoc_map, sta));
-                dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.id, sta_mac_str);
-                dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.bssid, bss_mac_str);
-                dm_easy_mesh_t::macbytes_to_string(sta->m_sta_info.radiomac, radio_mac_str);
-                snprintf(key, sizeof(em_long_string_t), "%s@%s@%s", sta_mac_str, bss_mac_str, radio_mac_str);
-
-                em_sta_info_t *em_sta = dm->get_sta_info(sta->m_sta_info.id, sta->m_sta_info.bssid, sta->m_sta_info.radiomac, em_target_sta_map_consolidated);
-                if (em_sta != NULL) {
-                    dm_sta_t *removed_sta;
-
-                    em_printfout("Consolidated Map removed with key: %s, updating em_target_sta_map_disassoc entry", key);
-                    removed_sta = static_cast<dm_sta_t *>(hash_map_remove(dm->m_sta_map, key));
-                    delete removed_sta;
-                }
-                sta = next_sta;
-            }
+            dm->merge_assoc_sta_updates(*pcmd->get_data_model());
             break;
         case dm_orch_type_sta_insert:
         case dm_orch_type_sta_update:
@@ -340,6 +325,7 @@ bool em_orch_agent_t::pre_process_orch_op(em_cmd_t *pcmd)
         case dm_orch_type_op_channel_report:
         case dm_orch_type_beacon_report:
         case dm_orch_type_vendor_data:
+        case dm_orch_type_backhaul_steer:
             break;
 
         case dm_orch_type_sta_link_metrics:
@@ -347,15 +333,7 @@ bool em_orch_agent_t::pre_process_orch_op(em_cmd_t *pcmd)
             if ((dm = m_mgr->get_data_model(GLOBAL_NET_ID, intf->mac)) == NULL) {
                 dm = m_mgr->create_data_model(GLOBAL_NET_ID, intf);
             }
-
-            sta = static_cast<dm_sta_t *> (hash_map_get_first(pcmd->get_data_model()->m_sta_assoc_map));
-            while(sta != NULL) {
-                em_sta_info_t *em_sta = dm->get_sta_info(sta->get_sta_info()->id, sta->get_sta_info()->bssid, sta->get_sta_info()->radiomac, em_target_sta_map_consolidated);
-                if (em_sta != NULL) {
-                    memcpy(em_sta, &sta->m_sta_info, sizeof(em_sta_info_t));
-                }
-                sta = static_cast<dm_sta_t *> (hash_map_get_next(pcmd->get_data_model()->m_sta_assoc_map, sta));
-            }
+            dm->merge_sta_link_metrics(*pcmd->get_data_model());
             break;
 
         default:
@@ -533,6 +511,13 @@ unsigned int em_orch_agent_t::build_candidates(em_cmd_t *pcmd)
             case em_cmd_type_vendor_data:
                 // Vendor data is sent once via the first non-AL EM.
                 if (!(em->is_al_interface_em()) && (count == 0)) {
+                    queue_push(pcmd->m_em_candidates, em);
+                    count++;
+                }
+                break;
+
+            case em_cmd_type_backhaul_steer:
+                if (em->is_al_interface_em()) {
                     queue_push(pcmd->m_em_candidates, em);
                     count++;
                 }
