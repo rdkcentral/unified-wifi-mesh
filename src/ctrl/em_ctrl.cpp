@@ -1935,8 +1935,14 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
             em_printfout("Number of radios after processing Early AP Capability Report: %u",
                 dm->get_num_radios());
 
-            em = return_em;
-            break;
+            // The report describes the whole agent and has to be in the data model before the
+            // M1 of any of its radios is handled. Frames are dispatched here in arrival order,
+            // so it is applied here; in the queue of one radio the M1 of another radio could be
+            // handled first and its M2 built without the capabilities.
+            if (return_em != NULL) {
+                return_em->em_capability_t::process_msg(data, len);
+            }
+            return NULL;
 
         case em_msg_type_topo_resp:
         case em_msg_type_ap_cap_rprt:
