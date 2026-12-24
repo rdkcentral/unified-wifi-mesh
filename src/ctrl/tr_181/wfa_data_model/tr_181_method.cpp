@@ -123,6 +123,37 @@ bus_error_t tr_181_t::unassocstalinkmetricsquery_handler(const char *method_name
     return rc;
 }
 
+bus_error_t tr_181_t::getcredentials_handler(const char *method_name, bus_data_prop_t *input_data,
+    bus_data_prop_t *output_data, void *async_handle)
+{
+    if (!method_name || !input_data || !output_data) {
+        em_printfout("Invalid method name, input_data or output_data");
+        return bus_error_invalid_input;
+    }
+
+    em_ctrl_t *ctrl = em_ctrl_t::get_em_ctrl_instance();
+    if (!ctrl) {
+        em_printfout("Controller unavailable");
+        return bus_error_general;
+    }
+
+    bus_data_prop_t *output_props = NULL;
+    bus_error_t rc = ctrl->cmd_getcredentials(method_name, input_data, &output_props, async_handle);
+
+    if (output_props) {
+        *output_data = *output_props;
+        output_data->ref_count = 1;
+
+        for (bus_data_prop_t *p = output_data->next_data; p; p = p->next_data) {
+            p->ref_count = 1;
+        }
+
+        free(output_props);
+    }
+
+    return rc;
+}
+
 bus_error_t tr_181_t::steerwifibh_handler(const char *method_name, bus_data_prop_t *input_data,
     bus_data_prop_t *output_data, void *async_handle)
 {

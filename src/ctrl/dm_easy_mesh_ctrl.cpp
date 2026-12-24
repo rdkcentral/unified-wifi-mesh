@@ -904,6 +904,53 @@ bool dm_easy_mesh_ctrl_t::is_valid_instance_token(const char *instance, bool is_
     return errno != ERANGE && v >= 1 && v <= INT_MAX;
 }
 
+bus_error_t em_ctrl_t::cmd_getcredentials(const char *method_name, const bus_data_prop_t *input_params, bus_data_prop_t **output_params, void *async_handle)
+{
+    (void)async_handle;
+    bus_name_string_t name;
+    mac_addr_str_t id_str = { 0 };
+    const bus_data_prop_t *prop;
+    raw_data_t data;
+    bus_error_t rc;
+
+    if (method_name == NULL || output_params == NULL) {
+        return bus_error_invalid_input;
+    }
+
+    for (prop = input_params; prop; prop = prop->next_data) {
+        if (strcmp(prop->name, "ID") == 0) {
+            if (!tr_181_t::tr181_copy_prop_string(prop, id_str, sizeof(id_str))) {
+                em_printfout("Invalid ID");
+                return bus_error_invalid_input;
+            }
+        }
+    }
+    if (id_str[0] == '\0') {
+        em_printfout("ID is missing");
+        return bus_error_invalid_input;
+    }
+
+    em_ctrl_t *em_ctrl = em_ctrl_t::get_em_ctrl_instance();
+    if (!em_ctrl) {
+        em_printfout("Controller not found");
+        return bus_error_general;
+    }
+
+    // The device is read on the controller thread, like a parameter get.
+    snprintf(name, sizeof(name), "%s", method_name);
+    memset(&data, 0, sizeof(data));
+    data.data_type = bus_data_type_string;
+    data.raw_data.bytes = id_str;
+    data.raw_data_len = static_cast<unsigned int> (strlen(id_str) + 1);
+    rc = em_ctrl->get_dm_ctrl()->bus_get_cb_fwd(name, &data, dm_easy_mesh_ctrl_t::device_credentials_get_inner);
+    if (rc != bus_error_success) {
+        return rc;
+    }
+
+    *output_params = static_cast<bus_data_prop_t *> (data.raw_data.bytes);
+    return bus_error_success;
+}
+
 bus_error_t em_ctrl_t::cmd_steerwifibh(const char *method_name, const bus_data_prop_t *input_params, bus_data_prop_t **output_params, void *async_handle)
 {
     (void)async_handle;
@@ -7718,26 +7765,68 @@ bus_error_t dm_easy_mesh_ctrl_t::device_get_inner(char *event_name, raw_data_t *
     } else if (strcmp(param, "X_AIRTIES_BootID") == 0) {
         em_ext_device_info_t *edi = &di->extended_info;
         rc = dm_ctrl->raw_data_set(p_data, edi->received ? edi->boot_id : 0);
-    } else if (strcmp(param, "X_AIRTIES_ClientID") == 0) {
-        em_ext_device_info_t *edi = &di->extended_info;
-        if (edi->received && edi->client_id_len) {
-            rc = dm_ctrl->raw_data_set(p_data, edi->client_id);
-        } else {
-            rc = dm_ctrl->raw_data_set(p_data, "");
-        }
-    } else if (strcmp(param, "X_AIRTIES_ClientSecret") == 0) {
-        em_ext_device_info_t *edi = &di->extended_info;
-        if (edi->received && edi->client_secret_len) {
-            rc = dm_ctrl->raw_data_set(p_data, edi->client_secret);
-        } else {
-            rc = dm_ctrl->raw_data_set(p_data, "");
-        }
     } else {
         em_printfout("Invalid param: %s", param);
         rc = bus_error_invalid_input;
     }
 
     return rc;
+}
+
+bus_error_t dm_easy_mesh_ctrl_t::device_credentials_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
+{
+    (void) user_data;
+    const char *name = event_name;
+    char instance[MAX_INSTANCE_LEN] = { 0 };
+    bool is_num;
+    mac_addr_str_t id_str;
+    bus_data_prop_t *props = NULL;
+    bus_data_prop_t *prop;
+    unsigned int num = 0;
+
+    if (!name || !p_data || !p_data->raw_data.bytes) {
+        return bus_error_invalid_input;
+    }
+    const char *expected_id = static_cast<const char *> (p_data->raw_data.bytes);
+
+    dm_easy_mesh_ctrl_t *dm_ctrl = em_ctrl_t::get_em_ctrl_instance()->get_dm_ctrl();
+
+    name += sizeof(DATAELEMS_NETWORK);
+    name = dm_ctrl->get_table_instance(name, instance, MAX_INSTANCE_LEN, &is_num);
+    dm_easy_mesh_t *dm = dm_ctrl->get_dm_easy_mesh(instance, is_num);
+    if (dm == NULL || dm->get_device() == NULL) {
+        return bus_error_invalid_namespace;
+    }
+    em_device_info_t *di = dm->get_device()->get_device_info();
+
+    // The table can change between the read of the caller and this call.
+    dm_easy_mesh_t::macbytes_to_string(di->intf.mac, id_str);
+    if (strcasecmp(expected_id, id_str) != 0) {
+        em_printfout("Device %s is %s, not %s", instance, id_str, expected_id);
+        return bus_error_invalid_input;
+    }
+
+    em_ext_device_info_t *edi = &di->extended_info;
+    tr_181_t::tr181_append_string_prop(&props, "Status", "Success");
+    tr_181_t::tr181_append_string_prop(&props, "ClientID",
+        (edi->received && edi->client_id_len) ? edi->client_id : "");
+    tr_181_t::tr181_append_string_prop(&props, "ClientSecret",
+        (edi->received && edi->client_secret_len) ? edi->client_secret : "");
+
+    for (prop = props; prop != NULL; prop = prop->next_data) {
+        num++;
+    }
+    if (num != 3) {
+        while (props != NULL) {
+            prop = props->next_data;
+            free(props->value.raw_data.bytes);
+            free(props);
+            props = prop;
+        }
+        return bus_error_out_of_resources;
+    }
+
+    return dm_ctrl->raw_data_set(p_data, props);
 }
 
 bus_error_t dm_easy_mesh_ctrl_t::device_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
@@ -7877,16 +7966,6 @@ bus_error_t dm_easy_mesh_ctrl_t::device_tget_inner(char *event_name, raw_data_t 
 
         em_ext_device_info_t *edi = &di->extended_info;
         dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_BootID", edi->received ? edi->boot_id : 0);
-        if (edi->received && edi->client_id_len) {
-            dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_ClientID", edi->client_id);
-        } else {
-            dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_ClientID", "");
-        }
-        if (edi->received && edi->client_secret_len) {
-            dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_ClientSecret", edi->client_secret);
-        } else {
-            dm_ctrl->property_append_tail(&property, root, idx, "X_AIRTIES_ClientSecret", "");
-        }
 
         eth_snapshot_t eth_snap;
         eth_take_snapshot(di, &eth_snap);
