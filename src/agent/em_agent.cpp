@@ -274,6 +274,22 @@ void em_agent_t::handle_ap_mld_update(em_bus_event_t *evt)
     }
 }
 
+void em_agent_t::handle_bsta_mld_update(em_bus_event_t *evt)
+{
+    em_bus_event_type_bsta_mld_update_params_t update;
+
+    if (evt->data_len != sizeof(update)) {
+        em_printfout("Invalid BSTA MLD update length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&update, evt->u.raw_buff, sizeof(update));
+    if (update.clear) {
+        m_data_model.clear_bsta_mld_info();
+    } else {
+        m_data_model.update_bsta_mld_info(&update.info);
+    }
+}
+
 void em_agent_t::handle_m2ctrl_configuration(em_bus_event_t *evt)
 {
     unsigned int num;
@@ -1630,6 +1646,10 @@ void em_agent_t::handle_bus_event(em_bus_event_t *evt)
         case em_bus_event_type_ap_mld_update:
             handle_ap_mld_update(evt);
             break;
+
+        case em_bus_event_type_bsta_mld_update:
+            handle_bsta_mld_update(evt);
+            break;
 		
 	case em_bus_event_type_onewifi_private_cb:
             handle_onewifi_private_cb(evt);
@@ -1844,16 +1864,15 @@ void em_agent_t::handle_2s_tick()
     if (m_assoc_clients_synced == false) {
         sync_associated_clients();
     }
+    /* The change detectors consume their snapshot, so keep the notification pending until it is sent */
+    bool link_changed = em_eth_link_changed();
+    bool neigh_changed = em_eth_neighbors_changed();
 
-    /* em_eth_link_changed() consumes the change, so remember it until the notification is actually sent */
-    if (em_eth_link_changed() == true) {
-        m_eth_notif_pending = true;
-    }
-
-    if (m_eth_notif_pending == true) {
+    m_eth_notif_pending = m_eth_notif_pending || link_changed || neigh_changed;
+    if (m_eth_notif_pending) {
         em_t *al_em = get_al_node();
         if (al_em != NULL) {
-            em_printfout("Ethernet link state changed, sending Topology Notification");
+            em_printfout("Ethernet topology changed, sending Topology Notification");
             if (al_em->send_topology_notification() >= 0) {
                 m_eth_notif_pending = false;
             }

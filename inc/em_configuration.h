@@ -283,17 +283,18 @@ class em_configuration_t {
 	/**!
 	 * @brief Creates a BSTA MLD configuration TLV.
 	 *
-	 * This function is responsible for creating a BSTA MLD (Basic Service Set Transition Management Link Discovery) configuration TLV (Type-Length-Value) structure and storing it in the provided buffer.
+	 * Encodes a Backhaul STA Multi-Link Device configuration TLV value.
 	 *
 	 * @param[out] buff Pointer to the buffer where the TLV will be stored.
+	 * @param[in] config Optional configuration; when null, uses reported BSTA MLD information.
 	 *
 	 * @returns int
-	 * @retval 0 on success
-	 * @retval -1 on failure
+	 * @retval Positive The encoded TLV value length in bytes.
+	 * @retval 0 No BSTA MLD information is available or its affiliate count is invalid.
 	 *
 	 * @note Ensure that the buffer is large enough to hold the TLV structure.
 	 */
-	int create_bsta_mld_config_tlv(unsigned char *buff);
+	int create_bsta_mld_config_tlv(unsigned char *buff, const em_bsta_mld_info_t *config = nullptr);
     
 	/**!
 	 * @brief Creates an association station MLD configuration report TLV.
@@ -977,6 +978,22 @@ class em_configuration_t {
 	 */
 	int handle_ap_mld_config_tlv(unsigned char *buff, unsigned int len,
 		em_ap_mld_info_t *parsed_list = NULL, unsigned int *num_parsed = NULL);
+
+	/**!
+	 * @brief Decodes a Backhaul STA MLD Configuration TLV and queues its data-model update.
+	 *
+	 * Validates the fixed value length and affiliated BSTA count and length
+	 * before queuing MLD identities, mode flags and affiliated BSTA information
+	 * for the manager thread.
+	 * This does not apply configuration to the platform or send an acknowledgment.
+	 *
+	 * @param[in] buff Pointer to the TLV value, excluding the type and length header.
+	 * @param[in] len Number of bytes available in the TLV value.
+	 *
+	 * @retval 0 The value was decoded and queued for the manager thread.
+	 * @retval -1 The value is null, truncated, exceeds affiliate capacity, or no data model exists.
+	 */
+	int handle_bsta_mld_config_tlv(unsigned char *buff, unsigned int len);
     
 	/**!
 	 * @brief Handles EHT operations TLV.
@@ -1083,6 +1100,17 @@ class em_configuration_t {
 	int handle_eth_interface_vendor_tlv(unsigned char *value, unsigned int len);
 
 	/**!
+	 * @brief Parses an Airties Ethernet neighbor device list vendor TLV and stores it in the device info.
+	 *
+	 * @param[in] value Pointer to the TLV payload following the Airties OUI and TLV ID, NULL if the TLV is absent.
+	 * @param[in] len Length of the payload.
+	 * @param[in] is_1905 true for the 1905 neighbor list (0x0012), false for the non-1905 neighbor list (0x0011).
+	 *
+	 * @returns int 0 on success, -1 on failure.
+	 */
+	int handle_eth_neigh_vendor_tlv(unsigned char *value, unsigned int len, bool is_1905);
+
+	/**!
 	 * @brief Creates an M1 message.
 	 *
 	 * This function is responsible for creating an M1 message and storing it in the provided buffer.
@@ -1152,6 +1180,18 @@ class em_configuration_t {
 	 * @returns short Size of the TLV value, or 0 if there is nothing to report or it does not fit.
 	 */
 	short create_vendor_eth_interface_tlv(unsigned char *buff, size_t max_len);
+
+	/**!
+	 * @brief Creates an Airties Ethernet neighbor device list vendor TLV.
+	 *
+	 * @param[out] buff Buffer where the TLV value is stored.
+	 * @param[in] max_len Space available in buff.
+	 * @param[in] is_1905 true for the 1905 neighbor list (0x0012), false for the non-1905 neighbor list (0x0011).
+	 * @param[in] neighbors Neighbors per Ethernet port.
+	 *
+	 * @returns short Size of the TLV value, or 0 if there is nothing to report or it does not fit.
+	 */
+	short create_vendor_eth_neigh_tlv(unsigned char *buff, size_t max_len, bool is_1905, const std::vector<em_eth_port_neigh_t> &neighbors);
 
 	/**
 	 * @brief Creates a Backhaul STA Radio Capabilities TLV (17.2.65)

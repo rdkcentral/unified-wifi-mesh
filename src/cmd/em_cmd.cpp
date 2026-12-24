@@ -549,6 +549,8 @@ const char *em_cmd_t::get_bus_event_type_str(em_bus_event_type_t type)
         BUS_EVENT_TYPE_2S(em_bus_event_type_beacon_query)
         BUS_EVENT_TYPE_2S(em_bus_event_type_backhaul_steer)
         BUS_EVENT_TYPE_2S(em_bus_event_type_bh_steer_result)
+        BUS_EVENT_TYPE_2S(em_bus_event_type_ap_mld_update)
+        BUS_EVENT_TYPE_2S(em_bus_event_type_bsta_mld_update)
        
         default:
            break;

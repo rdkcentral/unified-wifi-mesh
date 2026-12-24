@@ -1628,6 +1628,12 @@ bool ec_1905_encrypt_layer_t::handle_pw_eapol_frame_3(ec_1905_key_ctx &ctx, uint
         return false;
     }
 
+    const size_t required_len = sizeof(eapol_kde_t) + offsetof(gtk_1905_kde_t, gtk);
+    if ((unwrapped_key_data_len < required_len) || ((unwrapped_key_data_len - required_len) > sizeof(this->m_gtk))) {
+        em_printfout("Invalid 1905 GTK KDE length=%zu", unwrapped_key_data_len);
+        free(unwrapped_key_data);
+        return false;
+    }
     eapol_kde_t* gtk_kde = reinterpret_cast<eapol_kde_t*>(unwrapped_key_data);
     if (gtk_kde->data_type != EAPOL_KDE_TYPE_1905_GTK) {
         em_printfout("Unwrapped key data is not a Group Key, discarding");
@@ -1636,8 +1642,9 @@ bool ec_1905_encrypt_layer_t::handle_pw_eapol_frame_3(ec_1905_key_ctx &ctx, uint
     // EasyMesh Table 12
     gtk_1905_kde_t* gtk_kde_data = reinterpret_cast<gtk_1905_kde_t*>(gtk_kde->data);
     EM_ASSERT_MSG_TRUE(gtk_kde_data->key_id != 0, false, "Key ID must not be 0 in 1905 group key handshake");
-    memcpy(this->m_gtk, gtk_kde_data->gtk, unwrapped_key_data_len - sizeof(eapol_kde_t) - offsetof(gtk_1905_kde_t, gtk));
+    memcpy(this->m_gtk, gtk_kde_data->gtk, unwrapped_key_data_len - required_len);
     this->m_gtk_id = gtk_kde_data->key_id;
+    free(unwrapped_key_data);
 
     em_printfout("Unwrapped Group Key Data for 4-way handshake with '" MACSTRFMT "'", MAC2STR(src_mac));
 
