@@ -10176,6 +10176,21 @@ dm_sta_t* dm_easy_mesh_ctrl_t::get_dm_sta(dm_easy_mesh_t *dm, em_bss_info_t *bi,
     return NULL;
 }
 
+/**
+ * @brief Unit of the byte counters an agent reports for a BSS and its STAs.
+ *
+ * @param[in] dm Data model of the device.
+ * @param[in] ruid Radio the BSS belongs to.
+ *
+ * @return Byte Counter Units of the agent's Profile-2 AP Capability: 0 bytes, 1 KiB, 2 MiB.
+ */
+static unsigned int bss_byte_counter_units(dm_easy_mesh_t *dm, mac_address_t ruid)
+{
+    dm_radio_cap_t *radio_cap = dm->get_radio_cap(ruid);
+
+    return (radio_cap != NULL) ? radio_cap->get_radio_cap_info()->prof_2_ap_cap.byte_counter_units : 0;
+}
+
 bus_error_t dm_easy_mesh_ctrl_t::bss_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data)
 {
     (void) user_data;
@@ -10272,7 +10287,7 @@ bus_error_t dm_easy_mesh_ctrl_t::bss_get_inner(char *event_name, raw_data_t *p_d
     } else if (strcmp(param, "EstServiceParametersVO") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, bi->est_svc_params_vo);
     } else if (strcmp(param, "ByteCounterUnits") == 0) {
-        rc = dm_ctrl->raw_data_set(p_data, bi->byte_counter_units);
+        rc = dm_ctrl->raw_data_set(p_data, bss_byte_counter_units(dm, bi->ruid.mac));
     } else if (strcmp(param, "Profile1bSTAsDisallowed") == 0) {
         rc = dm_ctrl->raw_data_set(p_data, bi->profile_1b_sta_allowed);
     } else if (strcmp(param, "Profile2bSTAsDisallowed") == 0) {
@@ -10387,7 +10402,7 @@ bus_error_t dm_easy_mesh_ctrl_t::bss_tget_params(dm_easy_mesh_t *dm, const char 
         dm_ctrl->property_append_tail(property, root, idx, "BSSID", bi->bssid.mac);
         dm_ctrl->property_append_tail(property, root, idx, "SSID", bi->ssid);
         dm_ctrl->property_append_tail(property, root, idx, "Enabled", bi->enabled);
-        dm_ctrl->property_append_tail(property, root, idx, "ByteCounterUnits", bi->byte_counter_units);
+        dm_ctrl->property_append_tail(property, root, idx, "ByteCounterUnits", bss_byte_counter_units(dm, bi->ruid.mac));
         dm_ctrl->property_append_tail(property, root, idx, "BackhaulUse", (bi->id.haul_type == em_haul_type_backhaul));
         dm_ctrl->property_append_tail(property, root, idx, "FronthaulUse", (bi->id.haul_type == em_haul_type_fronthaul));
         memset(val_str, 0, sizeof(val_str));

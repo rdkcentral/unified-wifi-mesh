@@ -2108,17 +2108,17 @@ int em_capability_t::handle_ap_cap_report(unsigned char *buff, unsigned int len)
             }
         } else if (tlv->type == em_tlv_type_profile_2_ap_cap){
             em_profile_2_ap_cap_t *prof = reinterpret_cast<em_profile_2_ap_cap_t *>(tlv->value);
-            dm_radio_cap_t *radio_cap = dm->get_radio_cap(get_radio_interface_mac());
-            if (radio_cap != NULL){
-            em_radio_cap_info_t *cap_info = radio_cap->get_radio_cap_info();
 
-
-            if ((prof == NULL) || (cap_info == NULL)){
-                em_printfout("No data Found");
-                return 0;
-            }
-
-            memcpy(&cap_info->prof_2_ap_cap, prof, sizeof(em_profile_2_ap_cap_t));
+            if (ntohs(tlv->len) < sizeof(em_profile_2_ap_cap_t)) {
+                em_printfout("Invalid Profile-2 AP Capability TLV length: %u", ntohs(tlv->len));
+            } else {
+                /* The TLV describes the agent, not one radio */
+                for (unsigned int idx = 0; idx < dm->get_num_radios(); idx++) {
+                    dm_radio_cap_t *radio_cap = dm->get_radio_cap(idx);
+                    if (radio_cap != NULL) {
+                        memcpy(&radio_cap->get_radio_cap_info()->prof_2_ap_cap, prof, sizeof(em_profile_2_ap_cap_t));
+                    }
+                }
             }
         }
         else if (tlv->type == em_tlv_type_metric_cltn_interval){
