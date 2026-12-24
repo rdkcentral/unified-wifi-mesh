@@ -22,6 +22,19 @@
 #include "em_base.h"
 #include <atomic>
 #include <cstring>
+#include <mutex>
+
+/**!
+ * @brief Returns the lock of the link topology fields of em_device_info_t (link_pairs and the
+ *        parent and children derived from them) and of the lifetime of the data models.
+ *
+ * A radio thread stores the link pairs of its agent and rebuilds the topology of every data
+ * model, while the controller thread updates a device from its configuration and deletes data
+ * models. Hold the lock for every write of those fields, for the whole rebuild and while a
+ * data model is deleted. It is not recursive and must not be held while calling code that
+ * takes it again. Where both are needed it is taken before em_eth_data_mutex().
+ */
+std::mutex &em_link_data_mutex();
 
 class dm_device_t {
 public:
