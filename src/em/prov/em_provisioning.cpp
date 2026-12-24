@@ -500,6 +500,8 @@ int em_provisioning_t::handle_proxy_encap_dpp(uint8_t *buff, unsigned int len, u
     em_tlv_t    *tlv;
     unsigned int tlv_len;
 
+    EM_ASSERT_MSG_TRUE(buff != nullptr && len >= sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t),
+                       -1, "Invalid Proxy Encap DPP message length");
     tlv = reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     tlv_len = len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
 
@@ -510,15 +512,23 @@ int em_provisioning_t::handle_proxy_encap_dpp(uint8_t *buff, unsigned int len, u
     em_tlv_t* chirp_tlv = em_msg_t::get_tlv(tlv, tlv_len, em_tlv_type_dpp_chirp_value);
     EM_ASSERT_NOT_NULL(encap_tlv, -1, "1905 Encap DPP TLV not found in Proxy Encap DPP message");
 
+    size_t encap_offset = reinterpret_cast<uint8_t*>(encap_tlv) - reinterpret_cast<uint8_t*>(tlv);
     em_encap_dpp_t* encap = reinterpret_cast<em_encap_dpp_t*> (encap_tlv->value);
     uint16_t encap_tlv_len = ntohs(encap_tlv->len);
+    EM_ASSERT_MSG_TRUE(encap_tlv_len > 0, -1, "1905 Encap DPP TLV length is zero");
+    EM_ASSERT_MSG_TRUE(encap_tlv_len <= tlv_len - encap_offset - offsetof(em_tlv_t, value),
+                       -1, "1905 Encap DPP TLV length exceeds available buffer");
 
     em_dpp_chirp_value_t* chirp = NULL;
     uint16_t chirp_tlv_len = 0;
 
     if (chirp_tlv != nullptr) {
         chirp = reinterpret_cast<em_dpp_chirp_value_t*> (chirp_tlv->value);
+        size_t chirp_offset =  reinterpret_cast<uint8_t*>(chirp_tlv) - reinterpret_cast<uint8_t*>(tlv);
         chirp_tlv_len = ntohs(chirp_tlv->len);
+        EM_ASSERT_MSG_TRUE(chirp_tlv_len > 0, -1, "DPP TLV length is zero");
+        EM_ASSERT_MSG_TRUE(chirp_tlv_len <= tlv_len - chirp_offset - offsetof(em_tlv_t, value),
+                           -1, "DPP Chirp TLV length exceeds available buffer");
     }
 
     if (m_ec_manager->process_proxy_encap_dpp_msg(encap, encap_tlv_len, chirp, chirp_tlv_len, src_al_mac) != 0){
@@ -534,6 +544,9 @@ int em_provisioning_t::handle_direct_encap_dpp(uint8_t *buff, unsigned int len, 
     em_tlv_t    *tlv;
     unsigned int tlv_len;
 
+    EM_ASSERT_MSG_TRUE(buff != nullptr && len >= sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t),
+                       -1, "Invalid Proxy Encap DPP message length");
+
     tlv = reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     tlv_len = len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
 
@@ -542,9 +555,11 @@ int em_provisioning_t::handle_direct_encap_dpp(uint8_t *buff, unsigned int len, 
     em_tlv_t* direct_tlv = em_msg_t::get_tlv(tlv, tlv_len, em_tlv_type_dpp_msg);
     EM_ASSERT_NOT_NULL(direct_tlv, -1, "Direct Encap DPP TLV not found in Direct Encap DPP message");
 
+    size_t dpp_offset = reinterpret_cast<uint8_t*>(direct_tlv) - reinterpret_cast<uint8_t*>(tlv);
     uint16_t direct_frame_len = ntohs(direct_tlv->len);
     EM_ASSERT_MSG_TRUE(direct_frame_len > 0, -1, "Direct Encap DPP TLV length is zero in Direct Encap DPP message");
-
+    EM_ASSERT_MSG_TRUE(direct_frame_len <= tlv_len - dpp_offset - offsetof(em_tlv_t, value),
+                       -1, "DPP-Message TLV length exceeds available buffer");
     if (m_ec_manager->process_direct_encap_dpp_msg(direct_tlv->value, direct_frame_len, src_al_mac) != 0){
         //TODO: Fail
         return -1;
