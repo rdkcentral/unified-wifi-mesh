@@ -6982,6 +6982,97 @@ TEST(dm_easy_mesh_t, find_sta_valid_match)
 }
 
 /**
+ * @brief find_sta_by_reported_mac() matches the Client MLD MAC directly, like find_sta()
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Add a STA keyed on its MAC and look it up with that MAC and BSSID | sta = AA:BB:CC:DD:EE:01, bssid = 11:22:33:44:55:66 | Non-null result with the same id | Should Pass |
+ */
+TEST(dm_easy_mesh_t, find_sta_by_reported_mac_direct_match)
+{
+    dm_easy_mesh_t mesh;
+    mesh.init();
+    populate_sta(mesh, "AA:BB:CC:DD:EE:01", "11:22:33:44:55:66", "66:55:44:33:22:11");
+
+    mac_address_t sta_mac {};
+    bssid_t bssid {};
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("AA:BB:CC:DD:EE:01"), sta_mac);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("11:22:33:44:55:66"), bssid);
+
+    dm_sta_t *result = mesh.find_sta_by_reported_mac(sta_mac, bssid);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(memcmp(result->m_sta_info.id, sta_mac, sizeof(mac_address_t)), 0);
+    mesh.deinit();
+}
+
+/**
+ * @brief find_sta_by_reported_mac() resolves an Affiliated STA MAC to the Client MLD STA
+ *
+ * Link metrics TLVs carry the Affiliated STA MAC while the data model is keyed on the Client MLD MAC.
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Add a STA keyed on the MLD MAC and register its affiliated STA in the assoc STA MLD table | mld = AA:BB:CC:DD:EE:01, link = AA:BB:CC:DD:EE:02, bssid = 11:22:33:44:55:66 | MLD info updated | Should be successful |
+ * | 02 | Look up with the link MAC and BSSID | link MAC, bssid | Returns the STA keyed on the MLD MAC | Should Pass |
+ * | 03 | Look up with the link MAC and another BSSID | link MAC, other bssid | nullptr | Should Pass |
+ */
+TEST(dm_easy_mesh_t, find_sta_by_reported_mac_resolves_affiliated_sta_mac)
+{
+    dm_easy_mesh_t mesh;
+    mesh.init();
+    populate_sta(mesh, "AA:BB:CC:DD:EE:01", "11:22:33:44:55:66", "66:55:44:33:22:11");
+
+    mac_address_t mld_mac {}, link_mac {};
+    bssid_t bssid {}, other_bssid {};
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("AA:BB:CC:DD:EE:01"), mld_mac);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("AA:BB:CC:DD:EE:02"), link_mac);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("11:22:33:44:55:66"), bssid);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("11:22:33:44:55:77"), other_bssid);
+
+    em_assoc_sta_mld_info_t mld_info {};
+    memcpy(mld_info.mac_addr, mld_mac, sizeof(mac_address_t));
+    mld_info.num_affiliated_sta = 1;
+    memcpy(mld_info.affiliated_sta[0].bssid, bssid, sizeof(mac_address_t));
+    memcpy(mld_info.affiliated_sta[0].link_addr, link_mac, sizeof(mac_address_t));
+    mesh.update_assoc_sta_mld_info(&mld_info);
+
+    EXPECT_EQ(mesh.find_sta(link_mac, bssid), nullptr);
+
+    dm_sta_t *result = mesh.find_sta_by_reported_mac(link_mac, bssid);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(memcmp(result->m_sta_info.id, mld_mac, sizeof(mac_address_t)), 0);
+
+    EXPECT_EQ(mesh.find_sta_by_reported_mac(link_mac, other_bssid), nullptr);
+    mesh.deinit();
+}
+
+/**
+ * @brief find_sta_by_reported_mac() returns nullptr for a MAC that is neither a STA nor a known Affiliated STA
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Add a STA keyed on its MAC, no assoc STA MLD info | sta = AA:BB:CC:DD:EE:01, bssid = 11:22:33:44:55:66 | STA stored | Should be successful |
+ * | 02 | Look up with an unknown MAC and the same BSSID | unknown = AA:BB:CC:DD:EE:03 | nullptr | Should Pass |
+ */
+TEST(dm_easy_mesh_t, find_sta_by_reported_mac_unknown_mac)
+{
+    dm_easy_mesh_t mesh;
+    mesh.init();
+    populate_sta(mesh, "AA:BB:CC:DD:EE:01", "11:22:33:44:55:66", "66:55:44:33:22:11");
+
+    mac_address_t unknown_mac {};
+    bssid_t bssid {};
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("AA:BB:CC:DD:EE:03"), unknown_mac);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("11:22:33:44:55:66"), bssid);
+
+    EXPECT_EQ(mesh.find_sta_by_reported_mac(unknown_mac, bssid), nullptr);
+    mesh.deinit();
+}
+
+/**
  * @brief Validate find_sta behavior when no STA entries are present
  *
  * This test initializes a dm_easy_mesh_t object and attempts to find a station using the find_sta API
