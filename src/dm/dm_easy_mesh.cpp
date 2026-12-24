@@ -1009,7 +1009,11 @@ int dm_easy_mesh_t::decode_config_reset(em_subdoc_info_t *subdoc, const char *ke
             return -1;
         }
 			
-        m_network_ssid[i].decode(ssid_obj, m_network.m_net_info.id);
+        if (m_network_ssid[i].decode(ssid_obj, m_network.m_net_info.id) != 0) {
+            cJSON_Delete(parent_obj);
+            printf("%s:%d: NetworkSSIDList entry %u exceeds supported Band, AKMsAllowed, or HaulType limits\n", __func__, __LINE__, i);
+            return -1;
+        }
 	}
 	m_num_radios = 0;
     cJSON_Delete(parent_obj);

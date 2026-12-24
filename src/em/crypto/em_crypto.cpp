@@ -1191,6 +1191,11 @@ SSL_KEY* em_crypto_t::ec_key_from_base64_der(const std::string& base64_der_pubke
 {
 
     uint8_t key[1024];
+
+    if (base64_der_pubkey.length() > ((sizeof(key) / 3) * 4)) {
+        printf("%s:%d Invalid base64 DER public key\n", __func__, __LINE__);
+        return NULL;
+    }   
     
     memset(key, 0, sizeof(key));
 
