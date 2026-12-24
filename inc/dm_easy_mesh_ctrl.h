@@ -72,6 +72,9 @@ public:
     static bus_error_t device_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
     bus_error_t device_tget(char *event_name, raw_data_t *p_data);
     static bus_error_t device_tget_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
+    /* p_data holds the expected device ID string on entry and the output property list
+     * (Status, ClientID, ClientSecret) on success. */
+    static bus_error_t device_credentials_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);
 
     bus_error_t policy_get(char* event_name, raw_data_t* p_data);
     static bus_error_t policy_get_inner(char *event_name, raw_data_t *p_data, bus_user_data_t *user_data);

@@ -191,8 +191,6 @@ typedef struct {
 #define DE_DEVICE_BHALID        DE_NETWORK_DEVICE       "BackhaulALID"
 #define DE_DEVICE_TIDLMAP       DE_NETWORK_DEVICE       "TIDLinkMapping"
 #define DE_DEVICE_BOOTID        DE_NETWORK_DEVICE       "X_AIRTIES_BootID"
-#define DE_DEVICE_CLIENTID      DE_NETWORK_DEVICE       "X_AIRTIES_ClientID"
-#define DE_DEVICE_CLIENTSECRET  DE_NETWORK_DEVICE       "X_AIRTIES_ClientSecret"
 #define DE_DEVICE_ASSOCSTAREP   DE_NETWORK_DEVICE       "AssociatedSTAReportingInterval"
 #define DE_DEVICE_BHMEDIATYPE   DE_NETWORK_DEVICE       "BackhaulMediaType"
 #define DE_DEVICE_RADIONOE      DE_NETWORK_DEVICE       "RadioNumberOfEntries"
@@ -208,6 +206,8 @@ typedef struct {
 #define DE_DEVICE_XAIRTIES_PROCESSSTATUS     DE_DEVICE_XAIRTIES_DEVICEINFO        "ProcessStatus."
 #define DE_DEVICE_XAIRTIES_CPUUSAGE          DE_DEVICE_XAIRTIES_PROCESSSTATUS     "CPUUsage"
 #define DE_DEVICE_XAIRTIES_CPUTEMPERATURE    DE_DEVICE_XAIRTIES_PROCESSSTATUS     "CPUTemperature"
+
+#define DE_DEVICE_GETCREDENTIALS DE_NETWORK_DEVICE      "X_AIRTIES_GetCredentials()"
 
 /* Device.WiFi.DataElements.Network.Device.X_AIRTIES_Ethernet */
 #define DE_DEVICE_XAIRTIES_ETH  DE_NETWORK_DEVICE       "X_AIRTIES_Ethernet."
@@ -739,6 +739,26 @@ public:
      * @note Ownership of input and output buffers remains with the caller.
      */
     static bus_error_t steerwifibh_handler(const char *method_name, bus_data_prop_t *input_data,
+        bus_data_prop_t *output_data, void *async_handle);
+
+    /**!
+     * @brief Handles the RBUS X_AIRTIES_GetCredentials method invocation.
+     *
+     * Returns the cloud credentials a device reported. They are served by a method so that
+     * they do not show up when the data model is read.
+     *
+     * @param method_name RBUS method name (...Device.{i}.X_AIRTIES_GetCredentials()).
+     * @param input_data Input properties: ID, the ID of the device expected at this instance.
+     * @param output_data Output properties: Status, ClientID, ClientSecret.
+     * @param async_handle RBUS async handle when the call is asynchronous (may be null).
+     *
+     * @returns bus_error_t
+     * @retval bus_error_success when the credentials are returned.
+     * @retval bus_error_invalid_input when ID is missing or names another device.
+     *
+     * @note Ownership of input and output buffers remains with the caller.
+     */
+    static bus_error_t getcredentials_handler(const char *method_name, bus_data_prop_t *input_data,
         bus_data_prop_t *output_data, void *async_handle);
 
     /**!
