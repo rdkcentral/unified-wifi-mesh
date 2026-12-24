@@ -2698,10 +2698,6 @@ em_t *em_agent_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em
 			return NULL;
 		}
 
-        if (is_agent_dpp_onboarding()){
-            return al_em;
-        }
-
 		em = static_cast<em_t *>(hash_map_get_first(m_em_map));
 		while (em != NULL) {
 			if (!(em->is_al_interface_em())) {
