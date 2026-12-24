@@ -100,69 +100,6 @@ static bool allow_failed_conn_report(unsigned short max_reports_per_min)
     return true;
 }
 
-static unsigned short create_affiliated_sta_metrics_tlvs(unsigned char *buff,
-                                                         dm_easy_mesh_t *dm,
-                                                         const em_assoc_sta_mld_info_t *mld_info,
-                                                         em_target_sta_map_t target_map)
-{
-    em_tlv_t *tlv;
-    em_affiliated_sta_metrics_t *metrics;
-    const em_affiliated_sta_info_t *aff_sta;
-    em_sta_info_t *aff_sta_info;
-    dm_bss_t *aff_bss;
-    unsigned short sz;
-    unsigned short total_len = 0;
-    unsigned int j, r;
-    mac_address_t aff_sta_mac = {0};
-    bssid_t aff_bssid = {0};
-    mac_address_t aff_radio_mac = {0};
-
-    if ((dm == NULL) || (mld_info == NULL)) {
-        return 0;
-    }
-
-    for (j = 0; j < mld_info->num_affiliated_sta; j++) {
-        aff_sta = &mld_info->affiliated_sta[j];
-
-        tlv = reinterpret_cast<em_tlv_t *>(buff + total_len);
-        tlv->type = em_tlv_type_affiliated_sta_metrics;
-        metrics = reinterpret_cast<em_affiliated_sta_metrics_t *>(tlv->value);
-        memset(metrics, 0, sizeof(*metrics));
-        memcpy(metrics->sta_mac_addr, aff_sta->link_addr, sizeof(mac_address_t));
-        memcpy(aff_bssid, aff_sta->bssid, sizeof(bssid_t));
-
-        aff_bss = NULL;
-        for (r = 0; r < dm->get_num_radios(); r++) {
-            aff_bss = dm->get_bss(dm->get_radio_info(r)->id.ruid, aff_bssid);
-            if (aff_bss != NULL) {
-                break;
-            }
-        }
-
-        aff_sta_info = NULL;
-        if (aff_bss != NULL) {
-            memcpy(aff_sta_mac, aff_sta->link_addr, sizeof(mac_address_t));
-            memcpy(aff_radio_mac, aff_bss->m_bss_info.ruid.mac, sizeof(mac_address_t));
-
-            aff_sta_info = dm->get_sta_info(aff_sta_mac, aff_bssid, aff_radio_mac, target_map);
-        }
-
-        if (aff_sta_info != NULL) {
-            metrics->bytes_sent = htonl(aff_sta_info->bytes_tx);
-            metrics->bytes_recv = htonl(aff_sta_info->bytes_rx);
-            metrics->packets_sent = htonl(aff_sta_info->pkts_tx);
-            metrics->packets_recv = htonl(aff_sta_info->pkts_rx);
-            metrics->tx_packets_errors = htonl(aff_sta_info->errors_tx);
-        }
-
-        sz = static_cast<unsigned short>(sizeof(em_affiliated_sta_metrics_t));
-        tlv->len = htons(sz);
-        total_len += static_cast<unsigned short>(sizeof(em_tlv_t) + sz);
-    }
-
-    return total_len;
-}
-
 /* Extract N bytes (ignore endianess) */
 static inline void _EnB(uint8_t **packet_ppointer, void *memory_pointer, uint32_t n)
 {
@@ -239,16 +176,15 @@ int em_configuration_t::send_client_disassoc_stats_msg(const em_client_disassoc_
     unsigned short  msg_type = em_msg_type_client_disassoc_stats;
     char *errors[EM_MAX_TLV_MEMBERS] = {0};
     unsigned int len = 0;
-    unsigned short sz, tlv_total_len;
+    unsigned short sz;
     em_cmdu_t *cmdu;
     em_tlv_t *tlv;
     unsigned char buff[MAX_EM_BUFF_SZ];
     unsigned char *tmp = buff;
     unsigned short type = htons(ETH_P_1905);
     dm_easy_mesh_t *dm;
-    em_assoc_sta_mld_info_t mld_info_storage[EM_MAX_ASSOC_STA_MLD];
-    em_assoc_sta_mld_info_t *mld_info = NULL;
     em_assoc_sta_traffic_sts_t *stats;
+    unsigned int j;
 
     if (evt == NULL) {
         em_printfout("Client disassoc stats: NULL event");
@@ -278,15 +214,6 @@ int em_configuration_t::send_client_disassoc_stats_msg(const em_client_disassoc_
 
     tmp += sizeof(em_cmdu_t);
     len += static_cast<unsigned int>(sizeof(em_cmdu_t));
-
-    // Resolve whether this STA belongs to an MLD client.
-    const unsigned int count = dm->copy_assoc_sta_mld_info(mld_info_storage);
-    for (unsigned int i = 0; i < count; i++) {
-        if (memcmp(mld_info_storage[i].mac_addr, evt->sta_mac, sizeof(mac_address_t)) == 0) {
-            mld_info = &mld_info_storage[i];
-            break;
-        }
-    }
 
     // STA MAC Address Type TLV (17.2.23)
     tlv = reinterpret_cast<em_tlv_t *>(tmp);
@@ -326,10 +253,22 @@ int em_configuration_t::send_client_disassoc_stats_msg(const em_client_disassoc_
     tmp += (sizeof(em_tlv_t) + sz);
     len += static_cast<unsigned int>(sizeof(em_tlv_t) + sz);
 
-    // Zero or more Affiliated STA Metrics TLVs (17.2.100)
-    tlv_total_len = create_affiliated_sta_metrics_tlvs(tmp, dm, mld_info, em_target_sta_map_disassoc);
-    tmp += tlv_total_len;
-    len += static_cast<unsigned int>(tlv_total_len);
+    // Zero or more Affiliated STA Metrics TLVs (17.2.100), taken from the event so the final counters are reported
+    for (j = 0; j < evt->num_affiliated_metrics && j < EM_MAX_BANDS; j++) {
+        tlv = reinterpret_cast<em_tlv_t *>(tmp);
+        tlv->type = em_tlv_type_affiliated_sta_metrics;
+        em_affiliated_sta_metrics_t *metrics = reinterpret_cast<em_affiliated_sta_metrics_t *>(tlv->value);
+        memcpy(metrics->sta_mac_addr, evt->affiliated_metrics[j].sta_mac_addr, sizeof(mac_address_t));
+        metrics->bytes_sent = htonl(evt->affiliated_metrics[j].bytes_sent);
+        metrics->bytes_recv = htonl(evt->affiliated_metrics[j].bytes_recv);
+        metrics->packets_sent = htonl(evt->affiliated_metrics[j].packets_sent);
+        metrics->packets_recv = htonl(evt->affiliated_metrics[j].packets_recv);
+        metrics->tx_packets_errors = htonl(evt->affiliated_metrics[j].tx_packets_errors);
+        sz = static_cast<unsigned short>(sizeof(em_affiliated_sta_metrics_t));
+        tlv->len = htons(sz);
+        tmp += sizeof(em_tlv_t) + sz;
+        len += static_cast<unsigned int>(sizeof(em_tlv_t) + sz);
+    }
 
     // End of message TLV
     tlv = reinterpret_cast<em_tlv_t *>(tmp);
@@ -1311,62 +1250,37 @@ int em_configuration_t::create_bsta_mld_config_tlv(unsigned char *buff, const em
     return tlv_len;
 }
 
-int em_configuration_t::create_assoc_sta_mld_config_report_tlv(unsigned char *buff)
+short em_configuration_t::create_assoc_sta_mld_config_report_tlv(unsigned char *buff, const em_assoc_sta_mld_info_t &assoc_sta_mld_info)
 {
-    em_tlv_t *tlv;
-    unsigned char *tmp = buff;
     em_assoc_sta_mld_t *assoc_sta_mld;
     em_affiliated_sta_mld_t *affiliated_sta_mld;
-    dm_easy_mesh_t *dm;
     unsigned int j;
-    unsigned short assoc_sta_mld_len;
-    unsigned short affiliated_sta_len;
-    unsigned short tlv_len = 0;
+    unsigned short affiliated_sta_len = 0;
 
-    dm = get_data_model();
+    assoc_sta_mld = reinterpret_cast<em_assoc_sta_mld_t *>(buff);
+    memset(assoc_sta_mld, 0, sizeof(em_assoc_sta_mld_t));
 
-    em_assoc_sta_mld_info_t assoc_sta_mld_snapshot[EM_MAX_ASSOC_STA_MLD];
-    const unsigned int num_assoc_sta_mld = dm->copy_assoc_sta_mld_info(assoc_sta_mld_snapshot);
-    for (unsigned int i = 0; i < num_assoc_sta_mld; i++) {
-        const em_assoc_sta_mld_info_t &assoc_sta_mld_info = assoc_sta_mld_snapshot[i];
-        assoc_sta_mld_len = 0;
-        affiliated_sta_len = 0;
+    memcpy(assoc_sta_mld->sta_mld_mac_addr, assoc_sta_mld_info.mac_addr, sizeof(mac_address_t));
+    memcpy(assoc_sta_mld->ap_mld_mac_addr, assoc_sta_mld_info.ap_mld_mac_addr, sizeof(mac_address_t));
+    assoc_sta_mld->str = assoc_sta_mld_info.str;
+    assoc_sta_mld->nstr = assoc_sta_mld_info.nstr;
+    assoc_sta_mld->emlsr = assoc_sta_mld_info.emlsr;
+    assoc_sta_mld->emlmr = assoc_sta_mld_info.emlmr;
 
-        tlv = reinterpret_cast<em_tlv_t *>(tmp);
-        tlv->type = em_tlv_type_assoc_sta_mld_conf_rep;
+    assoc_sta_mld->num_affiliated_sta = assoc_sta_mld_info.num_affiliated_sta;
+    affiliated_sta_mld = assoc_sta_mld->affiliated_sta_mld;
 
-        assoc_sta_mld = reinterpret_cast<em_assoc_sta_mld_t *>(tlv->value);
-        memset(assoc_sta_mld, 0, sizeof(em_assoc_sta_mld_t));
+    for (j = 0; j < assoc_sta_mld->num_affiliated_sta; j++) {
+        const em_affiliated_sta_info_t &affiliated_sta_info = assoc_sta_mld_info.affiliated_sta[j];
+        memset(affiliated_sta_mld, 0, sizeof(em_affiliated_sta_mld_t));
+        memcpy(affiliated_sta_mld->bssid, affiliated_sta_info.bssid, sizeof(mac_address_t));
+        memcpy(affiliated_sta_mld->affiliated_sta_mac_addr, affiliated_sta_info.link_addr, sizeof(mac_address_t));
 
-        memcpy(assoc_sta_mld->sta_mld_mac_addr, assoc_sta_mld_info.mac_addr, sizeof(mac_address_t));
-        memcpy(assoc_sta_mld->ap_mld_mac_addr, assoc_sta_mld_info.ap_mld_mac_addr, sizeof(mac_address_t));
-        assoc_sta_mld->str = assoc_sta_mld_info.str;
-        assoc_sta_mld->nstr = assoc_sta_mld_info.nstr;
-        assoc_sta_mld->emlsr = assoc_sta_mld_info.emlsr;
-        assoc_sta_mld->emlmr = assoc_sta_mld_info.emlmr;
-
-        assoc_sta_mld->num_affiliated_sta = assoc_sta_mld_info.num_affiliated_sta;
-        affiliated_sta_mld = assoc_sta_mld->affiliated_sta_mld;
-
-        for (j = 0; j < assoc_sta_mld->num_affiliated_sta; j++) {
-            const em_affiliated_sta_info_t &affiliated_sta_info = assoc_sta_mld_info.affiliated_sta[j];
-            memset(affiliated_sta_mld, 0, sizeof(em_affiliated_sta_mld_t));
-            memcpy(affiliated_sta_mld->bssid, affiliated_sta_info.bssid, sizeof(mac_address_t));
-            memcpy(affiliated_sta_mld->affiliated_sta_mac_addr, affiliated_sta_info.link_addr, sizeof(mac_address_t));
-
-            affiliated_sta_mld = reinterpret_cast<em_affiliated_sta_mld_t *>(reinterpret_cast<unsigned char *>(affiliated_sta_mld) + sizeof(em_affiliated_sta_mld_t));
-            affiliated_sta_len += static_cast<short unsigned int>(sizeof(em_affiliated_sta_mld_t));
-        }
-
-        assoc_sta_mld_len += static_cast<short unsigned int>(sizeof(em_assoc_sta_mld_t) + affiliated_sta_len);
-
-        tlv->len = htons(assoc_sta_mld_len);
-
-        tmp += sizeof(em_tlv_t) + assoc_sta_mld_len;
-        tlv_len += sizeof(em_tlv_t) + assoc_sta_mld_len;
+        affiliated_sta_mld = reinterpret_cast<em_affiliated_sta_mld_t *>(reinterpret_cast<unsigned char *>(affiliated_sta_mld) + sizeof(em_affiliated_sta_mld_t));
+        affiliated_sta_len += static_cast<short unsigned int>(sizeof(em_affiliated_sta_mld_t));
     }
 
-    return tlv_len;
+    return static_cast<short>(sizeof(em_assoc_sta_mld_t) + affiliated_sta_len);
 }
 
 short em_configuration_t::create_vendor_eth_interface_tlv(unsigned char *buff, size_t max_len)
@@ -1794,6 +1708,9 @@ int em_configuration_t::send_topology_response_msg(unsigned char *dst, unsigned 
     em_service_type_t   service_type = get_service_type();
     dm_easy_mesh_t  *dm;
     em_enum_type_t profile;
+    em_assoc_sta_mld_info_t assoc_sta_mld_snapshot[EM_MAX_ASSOC_STA_MLD];
+    unsigned int num_assoc_sta_mld = 0;
+    unsigned int i;
 
     em_raw_hdr_t *hdr = reinterpret_cast<em_raw_hdr_t *> (dst);
 
@@ -1915,11 +1832,18 @@ int em_configuration_t::send_topology_response_msg(unsigned char *dst, unsigned 
         em_printfout("No Backhaul STA MLD configurations present");
     }
 
-    // Zero or more Associated STA MLD Configuration Report TLV
-    tlv_len = static_cast<short unsigned int> (create_assoc_sta_mld_config_report_tlv(tmp));
+    // Zero or more Associated STA MLD Configuration Report TLV, one per Client MLD
+    num_assoc_sta_mld = dm->copy_assoc_sta_mld_info(assoc_sta_mld_snapshot);
+    for (i = 0; i < num_assoc_sta_mld; i++) {
+        tlv = reinterpret_cast<em_tlv_t *> (tmp);
+        tlv->type = em_tlv_type_assoc_sta_mld_conf_rep;
+        tlv_len = static_cast<short unsigned int> (create_assoc_sta_mld_config_report_tlv(tlv->value,
+            assoc_sta_mld_snapshot[i]));
+        tlv->len = htons(tlv_len);
 
-    tmp += tlv_len;
-    len += static_cast<unsigned int> (tlv_len);
+        tmp += sizeof(em_tlv_t) + tlv_len;
+        len += static_cast<unsigned int> (sizeof(em_tlv_t) + tlv_len);
+    }
 
     // One TID-to-Link Mapping Policy TLV
     tlv_len = static_cast<short unsigned int> (create_tid_to_link_map_policy_tlv(tmp));
@@ -2972,7 +2896,7 @@ int em_configuration_t::handle_assoc_sta_mld_conf_rep_tlv(unsigned char *buff, u
 
     dm = get_data_model();
 
-    if (buff == NULL || len < sizeof(em_assoc_sta_mld_t)) {
+    if (buff == NULL || len < sizeof(em_assoc_sta_mld_t) || dm == NULL) {
         em_printfout("Invalid assoc STA MLD TLV: buff=%p len=%u", buff, len);
         return -1;
     }
@@ -2996,11 +2920,16 @@ int em_configuration_t::handle_assoc_sta_mld_conf_rep_tlv(unsigned char *buff, u
     if (reported_affiliated_count > max_affiliated_in_tlv) {
         em_printfout("Malformed assoc STA MLD TLV: num_affiliated_sta=%u exceeds payload capacity=%u (len=%u)",
             reported_affiliated_count, max_affiliated_in_tlv, len);
+        return -1;
+    }
+    if (reported_affiliated_count > EM_MAX_AP_MLD) {
+        em_printfout("Malformed assoc STA MLD TLV: num_affiliated_sta=%u exceeds supported maximum=%u",
+            reported_affiliated_count, EM_MAX_AP_MLD);
+        return -1;
     }
 
     assoc_sta_mld_info.num_affiliated_sta = static_cast<unsigned char>(
-        std::min(static_cast<unsigned int>(EM_MAX_AP_MLD),
-                 std::min(reported_affiliated_count, max_affiliated_in_tlv)));
+        reported_affiliated_count);
 
     affiliated_sta_mld = assoc_sta_mld->affiliated_sta_mld;
     for (j = 0; j < assoc_sta_mld_info.num_affiliated_sta; j++) {
