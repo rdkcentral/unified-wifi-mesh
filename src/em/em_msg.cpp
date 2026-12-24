@@ -801,11 +801,14 @@ void em_msg_t::topo_query()
 void em_msg_t::topo_resp()
 {
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_device_info, mandatory, "table 6-10 of IEEE-1905-1", 19); 
-    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_operational_bss, mandatory, "17.2.4 of Wi-Fi Easy Mesh 5.0", 18);
+    // Min size: TLV hdr (3) + Num_Radio (1) + one radio with Num_BSS=0 (RUID 6 + Num_BSS 1) = 11.
+    // A radio may legitimately report zero AP BSSs (e.g. only bSTA/mesh_sta enabled).
+    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_operational_bss, mandatory, "17.2.4 of Wi-Fi Easy Mesh 5.0", 11);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_supported_service, optional, "17.2.1 of Wi-Fi Easy Mesh 5.0", 5);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_associated_clients, optional, "17.2.5 of Wi-Fi Easy Mesh 5.0", 20);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_profile, (m_profile > em_profile_type_1) ? mandatory:bad, "17.2.47 of Wi-Fi Easy Mesh 5.0", 4);
-    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_bss_conf_rep, optional, "17.2.75 of Wi‑Fi Easy Mesh 6.0 (Backward Compatibility)", 17);
+    // Keep min consistent with bss_config_res() (11 = hdr + 1 radio, Num_BSS=0); optional so length not enforced on topo_resp.
+    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_bss_conf_rep, optional, "17.2.75 of Wi‑Fi Easy Mesh 6.0 (Backward Compatibility)", 11);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_ap_mld_config, optional, "17.2.96 of Wi-Fi Easy Mesh 6.0", 64);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_bsta_mld_config, optional, "17.2.97 of Wi-Fi Easy Mesh 6.0", 34);
     m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_assoc_sta_mld_conf_rep, optional, "17.2.98 of Wi-Fi Easy Mesh 6.0", 64);
@@ -1087,7 +1090,9 @@ void em_msg_t::chirp_notif()
 
 void em_msg_t::bss_config_res()
 {
-    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_bss_conf_rep, (m_profile > em_profile_type_2) ? mandatory:bad, "17.2.75 of Wi-Fi Easy Mesh 5.0", 17);       
+    // Min size: TLV hdr (3) + Num_Radios (1) + one radio with Num_BSS=0 (RUID 6 + Num_BSS 1) = 11.
+    // Same as AP Operational BSS: filters may leave a radio with zero AP BSSs.
+    m_tlv_member[m_num_tlv++] = em_tlv_member_t(em_tlv_type_bss_conf_rep, (m_profile > em_profile_type_2) ? mandatory:bad, "17.2.75 of Wi-Fi Easy Mesh 5.0", 11);
 }
 
 

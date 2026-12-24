@@ -891,17 +891,34 @@ int em_configuration_t::create_operational_bss_tlv_topology(unsigned char *buff)
         bss = radio->bss;
         all_bss_len = 0;
         for (bss_index = 0; bss_index < dm->get_num_bss(); bss_index++) {
-            if(dm->m_bss[bss_index].m_bss_info.enabled == false) {
-                //Skip SSIDs that are disabled for operational bss list
+            em_bss_info_t *bss_info = &dm->m_bss[bss_index].m_bss_info;
+
+            if (memcmp(bss_info->ruid.mac, radio->ruid, sizeof(mac_address_t)) != 0) {
                 continue;
             }
-            if (memcmp(dm->m_bss[bss_index].m_bss_info.ruid.mac, radio->ruid, sizeof(mac_address_t)) != 0) {
+            if (bss_info->enabled == false) {
+                // Skip SSIDs that are disabled for operational bss list
                 continue;
             }
+            // AP Operational BSS TLV (17.2.4) reports AP BSSs only; exclude bSTA/mesh_sta
+            if (bss_info->vap_mode != em_vap_mode_ap) {
+                continue;
+            }
+            // Not an operating BSS until a real BSSID is assigned
+            if (memcmp(bss_info->bssid.mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) == 0) {
+                continue;
+            }
+
+            // SSID Length is octet count on the wire (no trailing NULL)
+            size_t ssid_len = strnlen(bss_info->ssid, sizeof(ssid_t));
+            if (ssid_len > 32) {
+                ssid_len = 32;
+            }
+
             radio->bss_num++;
-            memcpy(bss->bssid, dm->m_bss[bss_index].m_bss_info.bssid.mac, sizeof(mac_address_t));
-            strncpy(bss->ssid, dm->m_bss[bss_index].m_bss_info.ssid, sizeof(ssid_t));
-            bss->ssid_len = static_cast<unsigned char>(strlen(dm->m_bss[bss_index].m_bss_info.ssid) + 1);
+            memcpy(bss->bssid, bss_info->bssid.mac, sizeof(mac_address_t));
+            bss->ssid_len = static_cast<unsigned char>(ssid_len);
+            memcpy(bss->ssid, bss_info->ssid, ssid_len);
             all_bss_len += static_cast<unsigned int>(sizeof(em_ap_operational_bss_t) + bss->ssid_len);
             bss = reinterpret_cast<em_ap_operational_bss_t *>(reinterpret_cast<unsigned char *>(bss) + sizeof(em_ap_operational_bss_t) + bss->ssid_len);
         }
@@ -945,17 +962,37 @@ int em_configuration_t::create_bss_config_rprt_tlv(unsigned char *buff)
     	bss_rprt = rd_rprt->bss_rprt;
 
     	for (j = 0; j < dm->get_num_bss(); j++) {
-        	if (memcmp(rd_rprt->ruid, dm->m_bss[j].m_bss_info.ruid.mac, sizeof(mac_address_t)) != 0) {
+            em_bss_info_t *bss_info = &dm->m_bss[j].m_bss_info;
+
+        	if (memcmp(rd_rprt->ruid, bss_info->ruid.mac, sizeof(mac_address_t)) != 0) {
             	continue;
         	}
+            if (bss_info->enabled == false) {
+                continue;
+            }
+            // BSS Configuration Report (17.2.75): AP BSSs only; exclude bSTA/mesh_sta
+            if (bss_info->vap_mode != em_vap_mode_ap) {
+                continue;
+            }
+            if (memcmp(bss_info->bssid.mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) == 0) {
+                continue;
+            }
+
+            // SSID Length is octet count on the wire (no trailing NULL)
+            size_t ssid_len = strnlen(bss_info->ssid, sizeof(ssid_t));
+            if (ssid_len > 32) {
+                ssid_len = 32;
+            }
+
         	bss_rprt_len += sizeof(em_bss_rprt_t);
-        	memcpy(bss_rprt->bssid, dm->m_bss[j].m_bss_info.bssid.mac, sizeof(bssid_t));
-        	bss_rprt->ssid_len = static_cast<unsigned char> (strlen(dm->m_bss[j].m_bss_info.ssid) + 1);
-            strncpy(bss_rprt->ssid, dm->m_bss[j].m_bss_info.ssid, sizeof(ssid_t));
-	
+            memset(bss_rprt, 0, sizeof(em_bss_rprt_t));
+        	memcpy(bss_rprt->bssid, bss_info->bssid.mac, sizeof(bssid_t));
+        	bss_rprt->ssid_len = static_cast<unsigned char>(ssid_len);
+            memcpy(bss_rprt->ssid, bss_info->ssid, ssid_len);
+
     	    bss_rprt_len += bss_rprt->ssid_len;
 
-        	bss_rprt = reinterpret_cast<em_bss_rprt_t *> (reinterpret_cast<unsigned char *> (bss_rprt) + sizeof(em_bss_rprt_t) + strlen(dm->m_bss[j].m_bss_info.ssid) + 1);
+        	bss_rprt = reinterpret_cast<em_bss_rprt_t *> (reinterpret_cast<unsigned char *> (bss_rprt) + sizeof(em_bss_rprt_t) + ssid_len);
 
         	rd_rprt->num_bss++;
     	}
@@ -1639,13 +1676,19 @@ int em_configuration_t::create_vendor_operational_bss_tlv(unsigned char *buff)
         radio->bss_num = 0;
         bss = radio->bss;
         for (bss_index = 0; bss_index < dm->get_num_bss(); bss_index++) {
-            if (memcmp(dm->m_bss[bss_index].m_bss_info.ruid.mac, radio->ruid, sizeof(mac_address_t)) != 0) {
+            em_bss_info_t *bss_info = &dm->m_bss[bss_index].m_bss_info;
+
+            if (memcmp(bss_info->ruid.mac, radio->ruid, sizeof(mac_address_t)) != 0) {
+                continue;
+            }
+            // Propagate only operational VAPs; presence on the wire means enabled.
+            if (bss_info->enabled == false) {
                 continue;
             }
             radio->bss_num++;
-            memcpy(bss->bssid, dm->m_bss[bss_index].m_bss_info.bssid.mac, sizeof(mac_address_t));
-            bss->haultype = static_cast<short unsigned int>(dm->m_bss[bss_index].m_bss_info.id.haul_type);
-            bss->vap_mode = static_cast<short unsigned int>(dm->m_bss[bss_index].m_bss_info.vap_mode);
+            memcpy(bss->bssid, bss_info->bssid.mac, sizeof(mac_address_t));
+            bss->haultype = static_cast<short unsigned int>(bss_info->id.haul_type);
+            bss->vap_mode = static_cast<short unsigned int>(bss_info->vap_mode);
             bss = reinterpret_cast<em_ap_vendor_operational_bss_t *>(reinterpret_cast<unsigned char *>(bss) + sizeof(em_ap_vendor_operational_bss_t));
             all_bss_len += sizeof(em_ap_vendor_operational_bss_t);
         }
@@ -1701,6 +1744,16 @@ void em_configuration_t::handle_ap_vendor_operational_bss(unsigned char *value, 
 	for (i = 0; i < ap->radios_num; i++) {
 		dm_easy_mesh_t::macbytes_to_string(radio->ruid, rd_mac_str);
 		em_printfout("Radio: %s", rd_mac_str);
+		// Vendor TLV carries the full set of operational VAPs per radio; a bSTA absent
+		// from it (disabled, or old entry after re-parenting) must not stay enabled.
+		for (j = 0; j < dm->get_num_bss(); j++) {
+			em_bss_info_t *bss_info = &dm->m_bss[j].m_bss_info;
+			if ((memcmp(bss_info->ruid.mac, radio->ruid, sizeof(mac_address_t)) == 0) &&
+			    (bss_info->vap_mode == em_vap_mode_sta) &&
+			    (bss_info->id.haul_type == em_haul_type_backhaul)) {
+				bss_info->enabled = false;
+			}
+		}
 		bss = radio->bss;
 		em_printfout("Number of bss: %d", radio->bss_num);
 		for (j = 0; j < radio->bss_num; j++) {
@@ -1721,6 +1774,12 @@ void em_configuration_t::handle_ap_vendor_operational_bss(unsigned char *value, 
 			memcpy(dm_bss->m_bss_info.bssid.mac, bss->bssid, sizeof(mac_address_t));
 			dm_bss->m_bss_info.id.haul_type = static_cast<em_haul_type_t> (bss->haultype);
 			dm_bss->m_bss_info.vap_mode = static_cast<em_vap_mode_t> (bss->vap_mode);
+			// AP Op BSS is AP-only; bSTA enabled state comes from this vendor TLV.
+			// Sender omits disabled VAPs, so presence means enabled (incl. zero BSSID).
+			if (dm_bss->m_bss_info.vap_mode == em_vap_mode_sta &&
+			    dm_bss->m_bss_info.id.haul_type == em_haul_type_backhaul) {
+				dm_bss->m_bss_info.enabled = true;
+			}
 
 			bss = reinterpret_cast<em_ap_vendor_operational_bss_t *>(reinterpret_cast<unsigned char *> (bss) + sizeof(em_ap_vendor_operational_bss_t));
 			all_bss_len += sizeof(em_ap_vendor_operational_bss_t);
@@ -1728,6 +1787,12 @@ void em_configuration_t::handle_ap_vendor_operational_bss(unsigned char *value, 
 
 		radio = reinterpret_cast<em_ap_vendor_op_bss_radio_t *>(reinterpret_cast<unsigned char *> (radio) + sizeof(em_ap_vendor_op_bss_radio_t) + all_bss_len);
 		all_bss_len = 0;
+	}
+
+	// bSTA entries are not in AP Operational BSS, so persist changes made here even when
+	// handle_ap_operational_bss() updates no AP BSS.
+	if (ap->radios_num > 0) {
+		dm->set_db_cfg_param(db_cfg_type_bss_list_update, "");
 	}
 }
 
@@ -2266,10 +2331,11 @@ void em_configuration_t::print_bss_configuration_report_tlv(unsigned char *value
 		bss_rprt = rd_rprt->bss_rprt;
 		for (j = 0; j < rd_rprt->num_bss; j++) {
 			dm_easy_mesh_t::macbytes_to_string(bss_rprt->bssid, bss_mac_str);
-			printf("%s:%d: BSSID: %s SSID: %s\n", __func__, __LINE__, bss_mac_str, bss_rprt->ssid);
-			
-			all_bss_len = all_bss_len + static_cast<unsigned int> (sizeof(em_bss_rprt_t) + strlen(bss_rprt->ssid) + 1);
-			bss_rprt = reinterpret_cast<em_bss_rprt_t *> (reinterpret_cast<unsigned char *> (bss_rprt) + sizeof(em_bss_rprt_t) + strlen(bss_rprt->ssid) + 1);
+			printf("%s:%d: BSSID: %s SSID: %.*s\n", __func__, __LINE__, bss_mac_str,
+				bss_rprt->ssid_len, bss_rprt->ssid);
+
+			all_bss_len = all_bss_len + static_cast<unsigned int>(sizeof(em_bss_rprt_t) + bss_rprt->ssid_len);
+			bss_rprt = reinterpret_cast<em_bss_rprt_t *> (reinterpret_cast<unsigned char *> (bss_rprt) + sizeof(em_bss_rprt_t) + bss_rprt->ssid_len);
 		}
 		rd_rprt = reinterpret_cast<em_radio_rprt_t *> (reinterpret_cast<unsigned char *> (rd_rprt) + sizeof(em_radio_rprt_t) + all_bss_len);
 		all_bss_len = 0;
@@ -2296,7 +2362,8 @@ void em_configuration_t::print_ap_operational_bss_tlv(unsigned char *value, unsi
 		printf("%s:%d Number of bss: %d\n", __func__, __LINE__, radio->bss_num);
 		for (j = 0; j < radio->bss_num; j++) {
 			dm_easy_mesh_t::macbytes_to_string(bss->bssid, bss_mac_str);
-			printf("%s:%d: BSS:%s SSID:%s, SSID Length: %d\n", __func__, __LINE__, bss_mac_str, bss->ssid, bss->ssid_len);
+			printf("%s:%d: BSS:%s SSID:%.*s, SSID Length: %d\n", __func__, __LINE__,
+				bss_mac_str, bss->ssid_len, bss->ssid, bss->ssid_len);
 
 			all_bss_len += static_cast<unsigned int> (sizeof(em_ap_operational_bss_t) + bss->ssid_len);
 			//printf("%s:%d: All BSS Len: %d\n", __func__, __LINE__, all_bss_len);
@@ -2495,7 +2562,8 @@ int em_configuration_t::handle_ap_operational_bss(unsigned char *buff, unsigned 
                 dm_bss->m_bss_info.ssid[sizeof(dm_bss->m_bss_info.ssid) - 1] = '\0';
             } else {
                 // SSID mismatch, stop processing further.
-                em_printfout("%s:%d:SSID mismatch. Stop proceeding. SSID=%s", __func__, __LINE__, bss->ssid);
+                // Use NUL-terminated ssid_buf; wire SSID is length-prefixed and not terminated.
+                em_printfout("%s:%d:SSID mismatch. Stop proceeding. SSID=%s", __func__, __LINE__, ssid_buf);
                 return -2;
             }
             dm_bss->m_bss_info.enabled = true;
