@@ -214,6 +214,9 @@ void dm_scan_result_list_t::delete_list()
     scan_result = get_first_scan_result();
     while (scan_result != NULL) {
         scan_result = get_next_scan_result(scan_result);
+        if (scan_result == NULL) {
+            break;
+        }
 
 		for (i = 0; i < scan_result->m_scan_result.num_neighbors; i++) {
 			dm_easy_mesh_t::macbytes_to_string(const_cast<unsigned char *>(scan_result->m_scan_result.id.dev_mac), dev_mac_str);

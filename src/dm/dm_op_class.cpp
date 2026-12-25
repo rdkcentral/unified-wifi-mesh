@@ -193,7 +193,14 @@ int dm_op_class_t::parse_op_class_id_from_key(const char *key, em_op_class_id_t 
     char *tmp, *remain;
     unsigned int i = 0;
 
-    strncpy(str, key, strlen(key) + 1);
+    if (key == NULL || id == NULL) {
+        return -1;
+    }
+
+    int key_length = snprintf(str, sizeof(str), "%s", key);
+    if (key_length < 0 || static_cast<size_t>(key_length) >= sizeof(str)) {
+        return -1;
+    }
     remain = str;
     while ((tmp = strchr(remain, '@')) != NULL) {
         if (i == 0) {
