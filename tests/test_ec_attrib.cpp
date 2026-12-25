@@ -12,8 +12,10 @@
 
 #include "em_crypto.h"
 #include "ec_util.h"
+#include "aes_siv.h"
 #include "test_utils.h"
 #include "util.h"
+#include <cstddef>
 
 class ECUtilAttributeTest : public ::testing::Test {
 protected:
@@ -509,6 +511,111 @@ TEST_F(ECUtilAttributeTest, WrapUnwrapDataAttributeAAD) {
     free(unwrapped_attribs);
     unwrapped_attribs = nullptr;
     unwrapped_len = 0;
+}
+
+// Independent AAD check: wrap/unwrap helpers must use the 6-byte DPP header
+// (OUI through Frame Type). A round-trip through the same helpers would also
+// pass with the old 8-byte Category/Action header.
+TEST_F(ECUtilAttributeTest, WrappedDataAADUsesSixByteDppHeader) {
+    size_t buffer_len = 0;
+    create_new_attrib_buf(buffer_len);
+    ASSERT_NE(buffer, nullptr);
+
+    uint8_t mock_key[32];
+    memset(mock_key, 0xAA, sizeof(mock_key));
+
+    uint8_t *wrap_plain = nullptr;
+    size_t wrap_plain_len = 0;
+    uint8_t wrapped_val = 0x99;
+    wrap_plain = ec_util::add_attrib(wrap_plain, &wrap_plain_len, ec_attrib_id_enrollee_nonce, wrapped_val);
+    ASSERT_NE(wrap_plain, nullptr);
+
+    uint8_t *non_wrapped = static_cast<uint8_t *>(malloc(buffer_len));
+    ASSERT_NE(non_wrapped, nullptr);
+    memcpy(non_wrapped, buffer, buffer_len);
+    const size_t non_wrapped_len = buffer_len;
+
+    auto create_wrapped_attrs = []() -> std::pair<uint8_t*, uint16_t> {
+        uint8_t* wrapped_buff = nullptr;
+        size_t wrapped_len = 0;
+        uint8_t data = 0x99;
+        wrapped_buff = ec_util::add_attrib(wrapped_buff, &wrapped_len, ec_attrib_id_enrollee_nonce, data);
+        return {wrapped_buff, static_cast<uint16_t>(wrapped_len)};
+    };
+
+    uint8_t* new_buff = ec_util::add_wrapped_data_attr(
+        frame, buffer, &buffer_len, true, mock_key, create_wrapped_attrs);
+    ASSERT_NE(new_buff, nullptr);
+    buffer = new_buff;
+
+    frame = ec_util::copy_attrs_to_frame(frame, buffer, buffer_len);
+    ASSERT_NE(frame, nullptr);
+
+    auto wrapped_attr = ec_util::get_attrib(frame->attributes, buffer_len, ec_attrib_id_wrapped_data);
+    ASSERT_NE(wrapped_attr, std::nullopt);
+    ASSERT_GT(wrapped_attr->length, AES_BLOCK_SIZE);
+
+    const uint8_t *dpp_hdr = reinterpret_cast<uint8_t *>(frame) + offsetof(ec_frame_t, oui);
+    const size_t dpp_hdr_len = offsetof(ec_frame_t, attributes) - offsetof(ec_frame_t, oui);
+    ASSERT_EQ(dpp_hdr_len, 6u);
+
+    const uint16_t wrapped_cipher_len = static_cast<uint16_t>(wrapped_attr->length - AES_BLOCK_SIZE);
+    ASSERT_EQ(wrapped_cipher_len, wrap_plain_len);
+    uint8_t *decrypted = static_cast<uint8_t *>(calloc(wrapped_cipher_len, 1));
+    ASSERT_NE(decrypted, nullptr);
+
+    siv_ctx ctx;
+    ASSERT_EQ(siv_init(&ctx, mock_key, SIV_256), 1);
+    EXPECT_EQ(siv_decrypt(&ctx, wrapped_attr->data + AES_BLOCK_SIZE, decrypted,
+                          static_cast<int>(wrapped_cipher_len), wrapped_attr->data, 2,
+                          dpp_hdr, static_cast<int>(dpp_hdr_len),
+                          non_wrapped, static_cast<int>(non_wrapped_len)), 1);
+    EXPECT_EQ(memcmp(decrypted, wrap_plain, wrap_plain_len), 0);
+
+    // Old 8-byte header (Category/Action + DPP header) must not authenticate.
+    EXPECT_NE(siv_decrypt(&ctx, wrapped_attr->data + AES_BLOCK_SIZE, decrypted,
+                          static_cast<int>(wrapped_cipher_len), wrapped_attr->data, 2,
+                          reinterpret_cast<uint8_t *>(frame),
+                          static_cast<int>(offsetof(ec_frame_t, attributes)),
+                          non_wrapped, static_cast<int>(non_wrapped_len)), 1);
+    siv_free(&ctx);
+
+    // Independently generate ciphertext with the 6-byte AAD and unwrap via helper.
+    uint8_t *indep_wrapped = static_cast<uint8_t *>(calloc(wrap_plain_len + AES_BLOCK_SIZE, 1));
+    ASSERT_NE(indep_wrapped, nullptr);
+    ASSERT_EQ(siv_init(&ctx, mock_key, SIV_256), 1);
+    ASSERT_EQ(siv_encrypt(&ctx, wrap_plain, indep_wrapped + AES_BLOCK_SIZE,
+                          static_cast<int>(wrap_plain_len), indep_wrapped, 2,
+                          dpp_hdr, static_cast<int>(dpp_hdr_len),
+                          non_wrapped, static_cast<int>(non_wrapped_len)), 1);
+    siv_free(&ctx);
+
+    size_t indep_buf_len = 0;
+    uint8_t *indep_buf = static_cast<uint8_t *>(malloc(non_wrapped_len));
+    ASSERT_NE(indep_buf, nullptr);
+    memcpy(indep_buf, non_wrapped, non_wrapped_len);
+    indep_buf_len = non_wrapped_len;
+    indep_buf = ec_util::add_attrib(indep_buf, &indep_buf_len, ec_attrib_id_wrapped_data,
+                                    static_cast<uint16_t>(wrap_plain_len + AES_BLOCK_SIZE), indep_wrapped);
+    ASSERT_NE(indep_buf, nullptr);
+
+    frame = ec_util::copy_attrs_to_frame(frame, indep_buf, indep_buf_len);
+    ASSERT_NE(frame, nullptr);
+    auto indep_attr = ec_util::get_attrib(frame->attributes, indep_buf_len, ec_attrib_id_wrapped_data);
+    ASSERT_NE(indep_attr, std::nullopt);
+
+    auto [unwrapped_attribs, unwrapped_len] = ec_util::unwrap_wrapped_attrib(*indep_attr, frame, true, mock_key);
+    ASSERT_NE(unwrapped_attribs, nullptr);
+    auto unwrapped_attr = ec_util::get_attrib(unwrapped_attribs, unwrapped_len, ec_attrib_id_enrollee_nonce);
+    ASSERT_NE(unwrapped_attr, std::nullopt);
+    EXPECT_EQ(unwrapped_attr->data[0], 0x99);
+
+    free(unwrapped_attribs);
+    free(indep_buf);
+    free(indep_wrapped);
+    free(decrypted);
+    free(non_wrapped);
+    free(wrap_plain);
 }
 
 // Test frame validation

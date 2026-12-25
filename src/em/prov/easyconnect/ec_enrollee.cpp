@@ -1385,12 +1385,6 @@ std::pair<uint8_t *, size_t> ec_enrollee_t::create_recfg_presence_announcement()
         return {};
     }
 
-    uint8_t a_nonce_buf[m_c_ctx.nonce_len];
-    if (!RAND_bytes(a_nonce_buf, m_c_ctx.nonce_len)) {
-        em_printfout("Failed to generate A-nonce");
-        return {};
-    }
-
     scoped_bn a_nonce(BN_new());
     scoped_ec_point A_NONCE(EC_POINT_new(m_c_ctx.group));
     // a-nonce * Ppk
@@ -1404,15 +1398,10 @@ std::pair<uint8_t *, size_t> ec_enrollee_t::create_recfg_presence_announcement()
         return {};
     }
 
-    // Convert the random bytes to a BIGNUM
-    if (!BN_bin2bn(a_nonce_buf, m_c_ctx.nonce_len, a_nonce.get())) {
-        em_printfout("Failed to convert a-nonce to BIGNUM");
-        return {};
-    }
-
-    // modulo to ensure the value is less than the order
-    if (!BN_mod(a_nonce.get(), a_nonce.get(), m_c_ctx.order, m_c_ctx.bn_ctx)) {
-        em_printfout("Failed to modulo a-nonce");
+    // Easy Connect 6.5.2: 0 ≤ a-nonce < q. Sample the full group order; protocol
+    // nonce_len is unrelated and must not constrain this scalar.
+    if (BN_rand_range(a_nonce.get(), m_c_ctx.order) != 1) {
+        em_printfout("Failed to generate A-nonce");
         return {};
     }
 
