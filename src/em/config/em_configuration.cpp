@@ -2076,6 +2076,12 @@ int em_configuration_t::handle_ap_operational_bss(unsigned char *buff, unsigned 
 
 int em_configuration_t::handle_topology_notification(unsigned char *buff, unsigned int len)
 {
+
+ const unsigned int min_hdr_len = static_cast<unsigned int>(sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
+    if (buff == NULL || len < min_hdr_len) {
+        em_printfout("Invalid topology notification buffer or length: %u", len);
+        return -1;
+}
     em_tlv_t *tlv;
     unsigned int tmp_len;
     mac_address_t dev_mac;
@@ -2083,26 +2089,39 @@ int em_configuration_t::handle_topology_notification(unsigned char *buff, unsign
     em_client_assoc_event_t *assoc_evt_tlv;
     em_bus_event_type_client_assoc_params_t    raw;
     char *errors[EM_MAX_TLV_MEMBERS] = {0};
-	em_printfout("Topology Notification received, length: %u", len);
+
+    em_printfout("Topology Notification received, length: %u", len);
 
 	if (em_msg_t(em_msg_type_topo_notif, get_peer_profile(reinterpret_cast<em_raw_hdr_t *>(buff)->src), buff, len).validate(errors) == 0) {
         em_printfout("Topology notification msg validation failed");
             
-        //return -1;
-    }       
+    } 
+    unsigned char *tlv_start = buff + min_hdr_len;
+    unsigned int tlv_total_len = len - min_hdr_len;      
         
     tlv =  reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     tmp_len = len - static_cast<unsigned int> (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
         
-    while ((tlv->type != em_tlv_type_eom) && (tmp_len > 0)) {
-        if (tlv->type == em_tlv_type_al_mac_address) {
-			memcpy(dev_mac, tlv->value, sizeof(mac_address_t));
-			found_dev_mac = true;
-			break;
+    while (tmp_len >= sizeof(em_tlv_t)) {
+        if (tlv->type == em_tlv_type_eom) break;
+        unsigned int tlv_val_len = ntohs(tlv->len);
+        unsigned int tlv_full_len = static_cast<unsigned int>(sizeof(em_tlv_t)) + tlv_val_len;
+        if (tlv_full_len > tmp_len) {
+            em_printfout("Malformed TLV length %u exceeds remaining %u", tlv_full_len, tmp_len);
+            return -1;
         }
-            
-		tmp_len -= static_cast<unsigned int> (sizeof(em_tlv_t) + htons(tlv->len));
-		tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+
+        if (tlv->type == em_tlv_type_al_mac_address) {
+            if (tlv_val_len < sizeof(mac_address_t)) {
+                em_printfout("AL MAC TLV too short: %u", tlv_val_len);
+                return -1;
+            }
+            memcpy(dev_mac, tlv->value, sizeof(mac_address_t));
+            found_dev_mac = true;
+            break;
+        }
+        tmp_len -= tlv_full_len;
+        tlv = reinterpret_cast<em_tlv_t *>(reinterpret_cast<unsigned char *>(tlv) + tlv_full_len);
     }
 
 	if (found_dev_mac == false) {
@@ -2121,17 +2140,23 @@ int em_configuration_t::handle_topology_notification(unsigned char *buff, unsign
                         util::mac_to_string(assoc_evt_tlv->cli_mac_address).c_str(),
                         util::mac_to_string(assoc_evt_tlv->bssid).c_str(), assoc_evt_tlv->assoc_event);
             }
-            get_mgr()->io_process(em_bus_event_type_sta_assoc, reinterpret_cast<unsigned char *> (&raw), sizeof(em_bus_event_type_client_assoc_params_t));
+            em_mgr_t *mgr = get_mgr();
+            if (mgr == NULL) {
+                em_printfout("Manager is NULL, cannot dispatch client assoc event");
+                return -1;
+            }
+            mgr->io_process(em_bus_event_type_sta_assoc,
+                            reinterpret_cast<unsigned char *>(&raw),
+                            sizeof(em_bus_event_type_client_assoc_params_t));
             break;
         }
-            
-		tmp_len -= static_cast<unsigned int> (sizeof(em_tlv_t) + htons(tlv->len));
-		tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+        tmp_len -= tlv_full_len;
+        tlv = reinterpret_cast<em_tlv_t *>(reinterpret_cast<unsigned char *>(tlv) + tlv_full_len);
     }
 
-	return 0;
+    return 0;
 }
-
+                                        
 dm_easy_mesh_t *em_configuration_t::get_peer_dm(const mac_address_t al_mac)
 {
     em_mgr_t *mgr = get_mgr();
