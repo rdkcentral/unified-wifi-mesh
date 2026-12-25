@@ -1921,17 +1921,22 @@ int em_channel_t::handle_channel_pref_rprt(unsigned char *buff, unsigned int len
     tlv = reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     tlv_len = static_cast<int> (len - (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)));
 
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    while (tlv_len >= static_cast<int>(sizeof(em_tlv_t)) && (tlv->type != em_tlv_type_eom)) {
+        unsigned int cur_tlv_len = ntohs(tlv->len);
+        if (tlv_len < static_cast<int>(sizeof(em_tlv_t) + cur_tlv_len)) {
+            em_printfout("Truncated TLV in Channel Preference Report");
+            return -1;
+        }
         if (tlv->type == em_tlv_type_channel_pref) {
-            handle_channel_pref_tlv_ctrl(tlv->value, htons(tlv->len));
+            handle_channel_pref_tlv_ctrl(tlv->value, cur_tlv_len);
         }
         if (tlv->type == em_tlv_eht_operations) {
-            handle_eht_operations_tlv(tlv->value, htons(tlv->len));
+            handle_eht_operations_tlv(tlv->value, cur_tlv_len);
             break;
         }
 
-        tlv_len -= static_cast<int> (sizeof(em_tlv_t) + htons(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+        tlv_len -= static_cast<int> (sizeof(em_tlv_t) + cur_tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + cur_tlv_len);
     }
 	set_state(em_state_ctrl_channel_queried);
 	return 0;
@@ -2084,7 +2089,12 @@ int em_channel_t::handle_channel_sel_rsp(unsigned char *buff, unsigned int len)
     tlv = reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
     tlv_len = static_cast<int> (len - (sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t)));
 
-    while ((tlv->type != em_tlv_type_eom) && (len > 0)) {
+    while (tlv_len >= static_cast<int>(sizeof(em_tlv_t)) && (tlv->type != em_tlv_type_eom)) {
+        unsigned int cur_tlv_len = ntohs(tlv->len);
+        if (tlv_len < static_cast<int>(sizeof(em_tlv_t) + cur_tlv_len)) {
+            em_printfout("Truncated TLV in Channel Selection Response");
+            return -1;
+        }
         if (tlv->type == em_tlv_type_channel_sel_resp) {
             em_channel_sel_rsp_t *rsp = reinterpret_cast<em_channel_sel_rsp_t *> (tlv->value);
             mac_address_t ruid;
@@ -2107,8 +2117,8 @@ int em_channel_t::handle_channel_sel_rsp(unsigned char *buff, unsigned int len)
             }
         }
 
-        tlv_len -= static_cast<int> (sizeof(em_tlv_t) + htons(tlv->len));
-        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + htons(tlv->len));
+        tlv_len -= static_cast<int> (sizeof(em_tlv_t) + cur_tlv_len);
+        tlv = reinterpret_cast<em_tlv_t *> (reinterpret_cast<unsigned char *> (tlv) + sizeof(em_tlv_t) + cur_tlv_len);
     }
 
     return 0;
@@ -2497,7 +2507,9 @@ void em_channel_t::process_msg(unsigned char *data, unsigned int len)
     
         case em_msg_type_channel_pref_rprt:
 		if (get_service_type() == em_service_type_ctrl) {
-			handle_channel_pref_rprt(data, len);
+			if (handle_channel_pref_rprt(data, len) != 0) {
+				break;
+			}
             std::vector<em_t*> em_radios;
             em_raw_hdr_t *hdr = reinterpret_cast<em_raw_hdr_t *>(data);
             get_mgr()->get_all_em_for_al_mac(hdr->src, em_radios);
