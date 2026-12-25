@@ -73,12 +73,12 @@ bool ec_ctrl_configurator_t::onboard_enrollee(ec_data_t *bootstrapping_data)
         return false;
     }
 
-    // Check if the MAC address is already in use
-    // TODO: Not sure what to do if the MAC address is already in use
+    // Re-onboarding the same MAC must replace any stale connection context
+    // (URI re-apply / ctrl restart mid-attempt previously failed with "already in use").
     std::string mac_str = util::mac_to_string(bootstrapping_data->mac_addr);
     if (m_connections.find(mac_str) != m_connections.end()) {
-        em_printfout("Bootstrapping data MAC address already in use");
-        return false;
+        em_printfout("Bootstrapping data MAC address already in use — replacing connection context");
+        m_connections.erase(mac_str);
     }
     // Create a new connection context
     ec_connection_context_t conn_ctx;
@@ -408,6 +408,8 @@ bool ec_ctrl_configurator_t::handle_proxied_config_result_frame(uint8_t *encap_f
     }
 
     std::string enrollee_mac = util::mac_to_string(src_mac);
+    em_printfout("DPP Config Result RX: Enrollee " MACSTRFMT " PA " MACSTRFMT " frame_len=%u",
+                 MAC2STR(src_mac), MAC2STR(src_al_mac), encap_frame_len);
 
     auto conn_ctx = get_conn_ctx(enrollee_mac);
     ASSERT_NOT_NULL(conn_ctx, false, "%s:%d: No connection context for Enrollee '" MACSTRFMT "'\n", __func__, __LINE__, MAC2STR(src_mac));
@@ -425,19 +427,29 @@ bool ec_ctrl_configurator_t::handle_proxied_config_result_frame(uint8_t *encap_f
     
     auto wrapped_attr = ec_util::get_attrib(frame->attributes, attrs_len, ec_attrib_id_wrapped_data);
     ASSERT_OPT_HAS_VALUE(wrapped_attr, false, "%s:%d: No wrapped data in Proxied DPP Configuration Result frame\n", __func__, __LINE__);
+    em_printfout("DPP Config Result: wrapped_len=%u", wrapped_attr->length);
 
-    // Unwrap with k_e
-    auto [unwrapped_attrs, unwrapped_attrs_len] = ec_util::unwrap_wrapped_attrib(*wrapped_attr, frame, false, e_ctx->ke);
+    // Unwrap with k_e. Configuration Result authenticates the DPP header
+    // (OUI, OUI type, crypto suite, frame type) and attributes before wrapped data.
+    auto [unwrapped_attrs, unwrapped_attrs_len] = ec_util::unwrap_wrapped_attrib(
+        *wrapped_attr, reinterpret_cast<uint8_t *>(frame) + 2, 6, frame->attributes, true, e_ctx->ke);
+    bool used_aad = (unwrapped_attrs != nullptr && unwrapped_attrs_len != 0);
+    if (!used_aad) {
+        auto no_aad = ec_util::unwrap_wrapped_attrib(*wrapped_attr, frame, false, e_ctx->ke);
+        unwrapped_attrs = no_aad.first;
+        unwrapped_attrs_len = no_aad.second;
+    }
     if (unwrapped_attrs == nullptr || unwrapped_attrs_len == 0) {
-        em_printfout("Failed to unwrap attributes.");
+        em_printfout("DPP Config Result: failed to decrypt wrapped data for Enrollee " MACSTRFMT, MAC2STR(src_mac));
         return false;
     }
+    em_printfout("DPP Config Result: decrypted ok (aad=%d), unwrapped_len=%u", used_aad ? 1 : 0, unwrapped_attrs_len);
 
     auto e_nonce_attr = ec_util::get_attrib(unwrapped_attrs, unwrapped_attrs_len, ec_attrib_id_enrollee_nonce);
     ASSERT_OPT_HAS_VALUE_FREE(e_nonce_attr, false, unwrapped_attrs, "%s:%d: DPP Configuration Result frame did not contain E-nonce\n", __func__, __LINE__);
 
     if (conn_ctx->nonce_len != e_nonce_attr->length || memcmp(e_ctx->e_nonce, e_nonce_attr->data, e_nonce_attr->length) != 0) {
-        em_printfout("E-nonce contained in DPP Configuration Result frame for '%s' does not match E-nonce in stored connection context.", enrollee_mac.c_str());
+        em_printfout("DPP Config Result: E-nonce mismatch for Enrollee " MACSTRFMT, MAC2STR(src_mac));
         free(unwrapped_attrs);
         return false;
     }
@@ -451,10 +463,15 @@ bool ec_ctrl_configurator_t::handle_proxied_config_result_frame(uint8_t *encap_f
     } else if (dpp_status == DPP_STATUS_CONFIG_REJECTED) {
         conn_ctx->is_easyconnect_dpp_complete = false;
     } else {
-        em_printfout("Invalid DPP Status %d (%s)", static_cast<int>(dpp_status), ec_util::status_code_to_string(dpp_status).c_str());
+        em_printfout("DPP Config Result: invalid status %d (%s) for Enrollee " MACSTRFMT,
+                     static_cast<int>(dpp_status), ec_util::status_code_to_string(dpp_status).c_str(), MAC2STR(src_mac));
         free(unwrapped_attrs);
         return false;
     }
+
+    em_printfout("DPP Config Result: Enrollee " MACSTRFMT " status=%s (%d) onboarded=%d",
+                 MAC2STR(src_mac), ec_util::status_code_to_string(dpp_status).c_str(),
+                 static_cast<int>(dpp_status), conn_ctx->is_easyconnect_dpp_complete ? 1 : 0);
 
     free(unwrapped_attrs);
     return true;
@@ -483,8 +500,15 @@ bool ec_ctrl_configurator_t::handle_proxied_conn_status_result_frame(uint8_t *en
     auto wrapped_attr = ec_util::get_attrib(frame->attributes, attrs_len, ec_attrib_id_wrapped_data);
     ASSERT_OPT_HAS_VALUE(wrapped_attr, false, "%s:%d: No wrapped data in Proxied DPP Configuration Result frame\n", __func__, __LINE__);
 
-    // Unwrap with k_e
-    auto [unwrapped_attrs, unwrapped_attrs_len] = ec_util::unwrap_wrapped_attrib(*wrapped_attr, frame, false, e_ctx->ke);
+    // Unwrap with k_e. Connection Status Result uses the same DPP header AAD
+    // as Configuration Result.
+    auto [unwrapped_attrs, unwrapped_attrs_len] = ec_util::unwrap_wrapped_attrib(
+        *wrapped_attr, reinterpret_cast<uint8_t *>(frame) + 2, 6, frame->attributes, true, e_ctx->ke);
+    if (unwrapped_attrs == nullptr || unwrapped_attrs_len == 0) {
+        auto no_aad = ec_util::unwrap_wrapped_attrib(*wrapped_attr, frame, false, e_ctx->ke);
+        unwrapped_attrs = no_aad.first;
+        unwrapped_attrs_len = no_aad.second;
+    }
     if (unwrapped_attrs == nullptr || unwrapped_attrs_len == 0) {
         em_printfout("Failed to unwrap attributes.");
         return false;
@@ -529,13 +553,19 @@ bool ec_ctrl_configurator_t::handle_proxied_dpp_configuration_request(uint8_t *e
     uint8_t session_dialog_token = initial_request_frame->base.dialog_token;
     auto wrapped_attrs = ec_util::get_attrib(initial_request_frame->query, initial_request_frame->query_len, ec_attrib_id_wrapped_data);
     ASSERT_OPT_HAS_VALUE(wrapped_attrs, false, "%s:%d: No wrapped data attribute found!\n", __func__, __LINE__);
-    
+
+    em_printfout("DPP Config Request RX: Enrollee " MACSTRFMT " PA " MACSTRFMT
+                 " dialog=%u gas_len=%u query_len=%u wrapped_len=%u",
+                 MAC2STR(src_mac), MAC2STR(src_al_mac), session_dialog_token, encap_frame_len,
+                 initial_request_frame->query_len, wrapped_attrs->length);
+
     ASSERT_NOT_NULL(e_ctx->ke, false, "%s:%d: Ephemeral context for Enrollee '" MACSTRFMT "' does not contain valid key 'ke'!\n", __func__, __LINE__, MAC2STR(src_mac));
     auto [unwrapped_attrs, unwrapped_attrs_len] = ec_util::unwrap_wrapped_attrib(*wrapped_attrs, initial_request_frame->query, false, e_ctx->ke);
     if (unwrapped_attrs == nullptr || unwrapped_attrs_len == 0) {
-        em_printfout("Failed to unwraped wrapped data, aborting!");
+        em_printfout("DPP Config Request: failed to decrypt wrapped data for Enrollee " MACSTRFMT, MAC2STR(src_mac));
         return false;
     }
+    em_printfout("DPP Config Request: decrypted wrapped data ok, unwrapped_len=%u", unwrapped_attrs_len);
     auto e_nonce_attr = ec_util::get_attrib(unwrapped_attrs, unwrapped_attrs_len, ec_attrib_id_enrollee_nonce);
     ASSERT_OPT_HAS_VALUE_FREE(e_nonce_attr, false, unwrapped_attrs, "%s:%d: No Enrollee nonce attribute found!\n", __func__, __LINE__);
     uint16_t e_nonce_len = e_nonce_attr->length;
@@ -553,21 +583,33 @@ bool ec_ctrl_configurator_t::handle_proxied_dpp_configuration_request(uint8_t *e
     memcpy(e_ctx->e_nonce, e_nonce_attr->data, e_nonce_len);
 
     auto proto_key_attr = ec_util::get_attrib(unwrapped_attrs, unwrapped_attrs_len, ec_attrib_id_init_proto_key);
-    // This is conditionally included if Configurator has requested the Enrollee to create a new keypair as part of Reconfiguration.
+    // netAccessKey for the Connector:
+    // - Reconfig / NEW_KEY: enrollee includes a fresh protocol key in the Config Request
+    // - Initial DPP: reuse the Auth Response protocol key (P_R) when Config Request omits one
+    SSL_KEY *nak = nullptr;
+    const char *nak_source = nullptr;
     if (proto_key_attr) {
-        // EC 6.3.1:
-        // The protocol key of the Enrollee is used as Network Access key (netAccessKey) later in the DPP Configuration and DPP Introduction protocol
-        // For initial auth/config, Configurator holds the Initator role and the Enrollee is the Respondor
-
-        EC_POINT* enrollee_public_nak = ec_crypto::decode_ec_point(*conn_ctx, proto_key_attr->data);
+        EC_POINT *enrollee_public_nak = ec_crypto::decode_ec_point(*conn_ctx, proto_key_attr->data);
         EM_ASSERT_NOT_NULL_FREE(enrollee_public_nak, false, unwrapped_attrs, "Failed to decode Enrollee protocol public key (NAK)!");
-        
-        SSL_KEY* nak = em_crypto_t::bundle_ec_key(conn_ctx->group, enrollee_public_nak);
+
+        nak = em_crypto_t::bundle_ec_key(conn_ctx->group, enrollee_public_nak);
+        EC_POINT_free(enrollee_public_nak);
         EM_ASSERT_NOT_NULL_FREE(nak, false, unwrapped_attrs, "Failed to bundle Enrollee protocol keypair into netAccessKey!");
-        
-        if (conn_ctx->enrollee_net_access_key) em_crypto_t::free_key(conn_ctx->enrollee_net_access_key);
-        conn_ctx->enrollee_net_access_key = nak;
+        nak_source = "Config Request protocol key";
+    } else if (e_ctx->public_resp_proto_key != nullptr) {
+        nak = em_crypto_t::bundle_ec_key(conn_ctx->group, e_ctx->public_resp_proto_key);
+        EM_ASSERT_NOT_NULL_FREE(nak, false, unwrapped_attrs, "Failed to bundle Enrollee authentication protocol key into netAccessKey!");
+        nak_source = "Auth Response P_R";
+    } else {
+        em_printfout("No Enrollee netAccessKey: Config Request has no protocol key and Auth Response P_R is missing");
+        free(unwrapped_attrs);
+        return false;
     }
+    if (conn_ctx->enrollee_net_access_key) {
+        em_crypto_t::free_key(conn_ctx->enrollee_net_access_key);
+    }
+    conn_ctx->enrollee_net_access_key = nak;
+    em_printfout("DPP Config Request: netAccessKey source=%s for Enrollee " MACSTRFMT, nak_source, MAC2STR(src_mac));
 
     auto dpp_config_request_obj_attr = ec_util::get_attrib(unwrapped_attrs, unwrapped_attrs_len, ec_attrib_id_dpp_config_req_obj);
     ASSERT_OPT_HAS_VALUE_FREE(dpp_config_request_obj_attr, false, unwrapped_attrs, "%s:%d: No DPP Configuration Request Object found in DPP Configuration Request frame!\n", __func__, __LINE__);
@@ -582,6 +624,9 @@ bool ec_ctrl_configurator_t::handle_proxied_dpp_configuration_request(uint8_t *e
 
     // Copy the DPP Configuration Request Object string to an std::string to free the unwrapped attributes
     std::string dpp_config_request_obj_str(reinterpret_cast<char *>(dpp_config_request_obj_attr->data), dpp_config_request_obj_attr->length);
+    em_printfout("DPP Config Request JSON (Enrollee " MACSTRFMT "): netRole=%s wi-fi_tech=%s\n%s",
+                 MAC2STR(src_mac), netRole->valuestring, wifi_tech->valuestring, dpp_config_request_obj_str.c_str());
+    cJSON_Delete(dpp_config_request_json);
     free(unwrapped_attrs);
 
     // If the Configurator does not want to configure the Enrollee, for example if the Enrollee wishes to be enrolled as an AP and
@@ -683,23 +728,27 @@ bool ec_ctrl_configurator_t::handle_proxied_dpp_configuration_request(uint8_t *e
     */
     auto [config_response_frame, config_response_frame_len] = create_config_response_frame(src_mac, src_al_mac, session_dialog_token, DPP_STATUS_OK, onboarding_sta_device);
     if (config_response_frame == nullptr || config_response_frame_len == 0) {
-        em_printfout("Failed to create Configuration Respone frame");
+        em_printfout("DPP Config Response: failed to build GAS frame for Enrollee " MACSTRFMT, MAC2STR(src_mac));
         return false;
     }
 
     auto [encap_response_frame, encap_response_frame_len] = ec_util::create_encap_dpp_tlv(true, src_mac, ec_frame_type_easymesh, config_response_frame, config_response_frame_len);
     ASSERT_NOT_NULL_FREE(encap_response_frame, {}, config_response_frame, "%s:%d: Failed to alloc DPP Configuration frame!\n", __func__, __LINE__);
 
+    em_printfout("DPP Config Response TX: Enrollee " MACSTRFMT " dialog=%u status=OK gas_len=%zu encap_tlv_len=%u via=%s",
+                 MAC2STR(src_mac), session_dialog_token, config_response_frame_len, encap_response_frame_len,
+                 conn_ctx->is_eth ? "Direct Encap" : "Proxied Encap");
+
     bool did_succeed = false;
     if (!conn_ctx->is_eth) {
         did_succeed = m_send_prox_encap_dpp_msg(encap_response_frame, encap_response_frame_len, nullptr, 0, src_al_mac);
         if (!did_succeed) {
-            em_printfout("Failed to send Proxied Encap DPP message containing DPP Configuration frame to '" MACSTRFMT "'", MAC2STR(src_mac));
+            em_printfout("DPP Config Response TX failed (Proxied Encap) for Enrollee " MACSTRFMT, MAC2STR(src_mac));
         }
     } else {
         did_succeed = m_send_dir_encap_dpp_msg(reinterpret_cast<uint8_t*>(config_response_frame), config_response_frame_len, src_mac);
         if (!did_succeed) {
-            em_printfout("Failed to send DPP Configuration Response frame via Direct Encap msg to Enrollee '" MACSTRFMT "'", MAC2STR(src_mac));
+            em_printfout("DPP Config Response TX failed (Direct Encap) for Enrollee " MACSTRFMT, MAC2STR(src_mac));
         }
     }
 
@@ -1740,7 +1789,7 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_config_response_fram
     }
     std::string ieee1905_config_obj_str = cjson_utils::stringify(ieee1905_config_obj);
     cJSON_Delete(ieee1905_config_obj);
-    em_printfout("IEEE1905 Configuration object:\n%s", ieee1905_config_obj_str.c_str());
+    em_printfout("DPP Config Response JSON (IEEE1905/mapAgent):\n%s", ieee1905_config_obj_str.c_str());
 
     std::string bsta_config_obj_str, fbss_config_obj_str;
     // If not STA onboarding (i.e. onboarding an AP Enrollee), create backhaul STA configuration object
@@ -1758,7 +1807,7 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_config_response_fram
         }
         bsta_config_obj_str = cjson_utils::stringify(bsta_config_obj);
         cJSON_Delete(bsta_config_obj);
-        em_printfout("bSTA Configuration object:\n%s", bsta_config_obj_str.c_str());
+        em_printfout("DPP Config Response JSON (bSTA/mapBackhaulSta):\n%s", bsta_config_obj_str.c_str());
     } else {
         // If STA onboarding, send fBSS credentials
         ASSERT_NOT_NULL(m_get_fbss_info, {}, "%s:%d: Enrollee '" MACSTRFMT "' requests STA onboarding (fBSS credentials) but fBSS config callback is nullptr!\n", __func__, __LINE__, MAC2STR(dest_mac));
@@ -1774,7 +1823,7 @@ std::pair<uint8_t *, size_t> ec_ctrl_configurator_t::create_config_response_fram
         }
         fbss_config_obj_str = cjson_utils::stringify(fbss_config_obj);
         cJSON_Delete(fbss_config_obj);
-        em_printfout("fBSS Configuration object:\n%s", fbss_config_obj_str.c_str());
+        em_printfout("DPP Config Response JSON (fBSS/sta):\n%s", fbss_config_obj_str.c_str());
     }
 
 
