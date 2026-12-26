@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <errno.h>
 #include <signal.h>
@@ -30,16 +31,19 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <cjson/cJSON.h>
 #include "em_agent.h"
 #include "em_ext_hooks.h"
+#include "em_eth.h"
 #include "em_msg.h"
 #include "ieee80211.h"
 #include "em_cmd_agent.h"
 #include "em_orch_agent.h"
+#include "em_cmd_backhaul_steer.h"
 #include "ec_util.h"
 #include "util.h"
 
@@ -52,6 +56,8 @@
 #endif
 
 #define RETRY_SLEEP_INTERVAL_IN_MS 1000
+#define EM_CFG_FILE_WAIT_RETRIES 60
+#define EM_CFG_DIR "/nvram"
 
 #define EMEX_AIRTIES_CLIENT_ID      "Device.Services.X_AIRTIES_Edge.AuthConfig.ClientID"
 #define EMEX_AIRTIES_CLIENT_SECRET  "Device.Services.X_AIRTIES_Edge.AuthConfig.ClientPassword"
@@ -247,6 +253,43 @@ void em_agent_t::handle_csa_beacon_frame(em_bus_event_t *evt)
     }
 }
 
+void em_agent_t::handle_ap_mld_update(em_bus_event_t *evt)
+{
+    em_bus_event_type_ap_mld_update_params_t update;
+    dm_easy_mesh_t *dm;
+    unsigned int i;
+
+    if (evt->data_len != sizeof(update)) {
+        em_printfout("Invalid AP MLD update length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&update, evt->u.raw_buff, sizeof(update));
+    if (update.num_ap_mld > em_haul_type_max) {
+        em_printfout("Invalid AP MLD update count: %u", update.num_ap_mld);
+        return;
+    }
+    dm = &m_data_model;
+    for (i = 0; i < update.num_ap_mld; i++) {
+        dm->apply_ap_mld_update(&update.info[i]);
+    }
+}
+
+void em_agent_t::handle_bsta_mld_update(em_bus_event_t *evt)
+{
+    em_bus_event_type_bsta_mld_update_params_t update;
+
+    if (evt->data_len != sizeof(update)) {
+        em_printfout("Invalid BSTA MLD update length: %u", evt->data_len);
+        return;
+    }
+    memcpy(&update, evt->u.raw_buff, sizeof(update));
+    if (update.clear) {
+        m_data_model.clear_bsta_mld_info();
+    } else {
+        m_data_model.update_bsta_mld_info(&update.info);
+    }
+}
+
 void em_agent_t::handle_m2ctrl_configuration(em_bus_event_t *evt)
 {
     unsigned int num;
@@ -403,6 +446,19 @@ void em_agent_t::handle_recv_assoc_status(em_bus_event_t *event)
         return;
     }
     rdk_sta_data_t *sta_data = reinterpret_cast<rdk_sta_data_t *>(event->u.raw_buff);
+
+    // Deliver the result to any EM node that has a BH Steering operation in flight.
+    // This cancels the 10-second timeout and sends the actual BH Steering Response.
+    em_t *em = static_cast<em_t *>(hash_map_get_first(m_em_map));
+    while (em != nullptr) {
+        if (em->handle_bh_steer_result(sta_data->bss_info.bssid,
+                                        static_cast<int>(sta_data->stats.connect_status))) {
+            // The steer is answered, its timeout is not needed any more.
+            m_orch->cancel_command(em_cmd_type_backhaul_steer);
+            break;  // Found the pending node, stop iterating
+        }
+        em = static_cast<em_t *>(hash_map_get_next(m_em_map, em));
+    }
 
     // Only the `ec_manager_t` (which belongs only to the AL node) needs to get live association status at this time
     em_t *al_node = get_al_node();
@@ -1192,13 +1248,13 @@ bool em_agent_t::send_scan_request(em_scan_params_t* scan_params, bool perform_f
 
     memcpy(scan_data.ruid, scan_params->ruid, sizeof(mac_address_t));
 
-    scan_data.num_operating_classes = scan_params->num_op_classes;
-    for (i = 0; i < scan_params->num_op_classes; i++) {
+    scan_data.num_operating_classes = std::min(scan_params->num_op_classes, static_cast<unsigned int>(EM_MAX_OPERATING_CLASS));
+    for (i = 0; i < scan_params->num_op_classes && i < EM_MAX_OPERATING_CLASS; i++) {
         scan_data.operating_classes[i].operating_class = scan_params->op_class[i].op_class;
-        scan_data.operating_classes[i].num_channels = scan_params->op_class[i].num_channels;
+        scan_data.operating_classes[i].num_channels = std::min(scan_params->op_class[i].num_channels, static_cast<unsigned int>(EM_MAX_CHANNELS));
         printf("Op Class: %d ", scan_params->op_class[i].op_class);
         printf("Channels: ");
-        for (j = 0; j < scan_params->op_class[i].num_channels; j++) {
+        for (j = 0; j < scan_params->op_class[i].num_channels && j < EM_MAX_CHANNELS; j++) {
             scan_data.operating_classes[i].channels[j] = scan_params->op_class[i].channels[j];
             printf("%d ", scan_params->op_class[i].channels[j]);
         }
@@ -1341,30 +1397,13 @@ void em_agent_t::send_beacon_query(em_bus_event_t *evt)
     beacon_req->opClass = query_params->op_class;
     beacon_req->channel = query_params->channel_num;
 
-    // channel_num==0 means current channel; 255 is wildcard (all channels).
-    // Passive mode avoids probe-request transmission on off-channel/DFS channels.
-    bool is_off_channel = true;
-    if (query_params->channel_num == 0) {
-        is_off_channel = false;
-    } else if (query_params->channel_num != 255) {
-        em_bss_info_t *bss_info = m_data_model.get_bss_info_with_mac(query_params->bssid);
-        if (bss_info != NULL) {
-            for (unsigned int i = 0; i < m_data_model.m_num_opclass; i++) {
-                em_op_class_info_t *oc = &m_data_model.m_op_class[i].m_op_class_info;
-                if (memcmp(oc->id.ruid, bss_info->ruid.mac, sizeof(mac_address_t)) == 0 &&
-                        oc->id.type == em_op_class_type_current && oc->channel != 0) {
-                    is_off_channel = (query_params->channel_num != static_cast<unsigned char>(oc->channel));
-                    break;
-                }
-            }
-        }
-    }
-    // Measurement mode: 0=Passive, 1=Active
-    beacon_req->mode = is_off_channel ? 0 : 1;
-    em_printfout("Beacon Query: channel=%u is_off_channel=%d mode=%u",
-        query_params->channel_num, (int)is_off_channel, beacon_req->mode);
+    // The Beacon Metrics Query TLV carries neither the measurement mode nor the duration.
+    // An active measurement of 20 TU is requested on every channel.
+    beacon_req->mode = 1;           // Active
+    beacon_req->duration = 20;      // TU
+    em_printfout("Beacon Query: channel=%u mode=%u duration=%u",
+        query_params->channel_num, beacon_req->mode, beacon_req->duration);
 
-    beacon_req->duration = 200;
     memcpy(beacon_req->bssid, query_params->bssid, sizeof(mac_address_t));
     beacon_req->ssidPresent = (query_params->ssid_len > 0);
     if (beacon_req->ssidPresent) {
@@ -1515,6 +1554,65 @@ void em_agent_t::handle_vendor_data(em_bus_event_t *evt)
     }
 }
 
+void em_agent_t::handle_backhaul_steer(em_bus_event_t *evt)
+{
+    em_t *al_node = get_al_node();
+    if (al_node == nullptr) {
+        em_printfout("AL node is nullptr, cannot handle BH Steer request");
+        return;
+    }
+
+    // Start, result and timeout of the steer are all handled on this thread.
+    em_bh_steering_req_t *bh_req = reinterpret_cast<em_bh_steering_req_t *>(evt->u.raw_buff);
+    if (al_node->is_bh_steer_repeated(bh_req) == true) {
+        em_printfout("BH Steering Request repeated while the steer is in progress");
+        return;
+    }
+
+    // A different request replaces the steer in progress: its timeout goes with it.
+    // The steer is recorded before the request is handed over.
+    m_orch->cancel_command(em_cmd_type_backhaul_steer);
+    al_node->begin_bh_steer(bh_req);
+
+    wifi_bus_desc_t *desc = get_bus_descriptor();
+    if (desc == NULL) {
+        em_printfout("Bus descriptor is null, cannot forward BH Steer request");
+        al_node->handle_bh_steer_timeout();
+        return;
+    }
+
+    raw_data_t l_bus_data;
+    memset(&l_bus_data, 0, sizeof(raw_data_t));
+    l_bus_data.data_type = bus_data_type_bytes;
+    l_bus_data.raw_data.bytes = (void *)evt->u.raw_buff;
+    l_bus_data.raw_data_len = sizeof(em_bh_steering_req_t);
+
+    int bus_rc = desc->bus_set_fn(&m_bus_hdl, WIFI_EM_BACKHAUL_STEER, &l_bus_data);
+    if (bus_rc != 0) {
+        // Forward to OneWifi failed: fail now instead of waiting for the timeout.
+        em_printfout("bus_set_fn failed for path " WIFI_EM_BACKHAUL_STEER " rc=%d; failing BH steer immediately", bus_rc);
+        al_node->handle_bh_steer_timeout();
+        return;
+    }
+
+    // Submit orchestration command to track timeout for the pending BH steer.
+    em_cmd_backhaul_steer_params_t params{};
+    memcpy(params.sta_mac, bh_req->bh_sta_mac_addr, sizeof(mac_address_t));
+    memcpy(params.target_bssid, bh_req->target_bssid, sizeof(bssid_t));
+    params.op_class = bh_req->op_class;
+    params.channel = bh_req->channel_numb;
+
+    em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
+    pcmd[0] = new em_cmd_backhaul_steer_t(params, em_service_type_agent);
+    if (m_orch->submit_commands(pcmd, 1) > 0) {
+        em_printfout("Submitted BH steer command for agent-side orchestration");
+    } else {
+        // Nothing tracks the timeout: fail now.
+        em_printfout("BH steer command not submitted; failing BH steer immediately");
+        al_node->handle_bh_steer_timeout();
+    }
+}
+
 void em_agent_t::handle_bus_event(em_bus_event_t *evt)
 {   
 
@@ -1544,8 +1642,16 @@ void em_agent_t::handle_bus_event(em_bus_event_t *evt)
         case em_bus_event_type_m2ctrl_configuration:
             handle_m2ctrl_configuration(evt);
             break;
+
+        case em_bus_event_type_ap_mld_update:
+            handle_ap_mld_update(evt);
+            break;
+
+        case em_bus_event_type_bsta_mld_update:
+            handle_bsta_mld_update(evt);
+            break;
 		
-		case em_bus_event_type_onewifi_private_cb:
+	case em_bus_event_type_onewifi_private_cb:
             handle_onewifi_private_cb(evt);
             break;
         case em_bus_event_type_onewifi_mesh_sta_cb:
@@ -1646,6 +1752,14 @@ void em_agent_t::handle_bus_event(em_bus_event_t *evt)
             handle_vendor_data(evt);
             break;
 
+        case em_bus_event_type_backhaul_change:
+           handle_backhaul_change(evt);
+           break;
+        
+        case em_bus_event_type_backhaul_steer:
+            handle_backhaul_steer(evt);
+            break;
+
         default:
             break;
     }    
@@ -1680,9 +1794,90 @@ void em_agent_t::handle_5s_tick()
 #endif
 }
 
+void em_agent_t::sync_associated_clients()
+{
+    wifi_bus_desc_t *desc;
+    raw_data_t data;
+    bus_error_t rc;
+    unsigned int num_radios = 0;
+    unsigned int events;
+    em_t *em;
+
+    em = static_cast<em_t *>(hash_map_get_first(m_em_map));
+    while (em != NULL) {
+        if (em->is_al_interface_em() == false) {
+            if (em->get_state() != em_state_agent_configured) {
+                return;
+            }
+            num_radios++;
+        }
+        em = static_cast<em_t *>(hash_map_get_next(m_em_map, em));
+    }
+
+    if ((num_radios == 0) || ((desc = get_bus_descriptor()) == NULL)) {
+        return;
+    }
+
+    pthread_mutex_lock(&m_sta_list_mutex);
+    events = m_sta_list_events;
+    pthread_mutex_unlock(&m_sta_list_mutex);
+
+    memset(&data, 0, sizeof(raw_data_t));
+    if ((rc = desc->bus_data_get_fn(&m_bus_hdl, WIFI_WEBCONFIG_GET_ASSOC, &data)) != bus_error_success) {
+        em_printfout("Associated clients read failed, error: %d, trying again", rc);
+        return;
+    }
+
+    pthread_mutex_lock(&m_sta_list_mutex);
+    if (events != m_sta_list_events) {
+        // a list published during the read is newer than the list read and is queued before it
+        em_printfout("Associated clients changed during the read, trying again");
+    } else if ((data.raw_data.bytes == NULL) || (data.raw_data_len == 0) || (data.raw_data_len > EM_MAX_EVENT_DATA_LEN)) {
+        m_assoc_clients_synced = true;
+        em_printfout("Associated clients read from OneWifi cannot be used, len: %u", data.raw_data_len);
+    } else {
+        m_assoc_clients_synced = true;
+        em_printfout("Associated clients read from OneWifi, len: %u", data.raw_data_len);
+        io_process(em_bus_event_type_sta_list, reinterpret_cast<unsigned char *>(data.raw_data.bytes), data.raw_data_len);
+    }
+    pthread_mutex_unlock(&m_sta_list_mutex);
+
+    if (desc->bus_data_free_fn != NULL) {
+        desc->bus_data_free_fn(&data);
+    } else {
+        free(data.raw_data.bytes);
+    }
+}
+
 void em_agent_t::handle_2s_tick()
 {
+    if (m_eth_backhaul_delivery_pending && m_eth_backhaul_state_known) {
+        const int rc = publish_backhaul_status();
+        if (rc == 1) {
+            m_eth_backhaul_delivery_pending = false;
+            em_printfout("EM_BH: retry succeeded ethernet_active=%u", m_eth_backhaul_active);
+        }
+        else
+            em_printfout("EM_BH: retry failed rc=%d ethernet_active=%u", rc, m_eth_backhaul_active);
+    }
 
+    if (m_assoc_clients_synced == false) {
+        sync_associated_clients();
+    }
+    /* The change detectors consume their snapshot, so keep the notification pending until it is sent */
+    bool link_changed = em_eth_link_changed();
+    bool neigh_changed = em_eth_neighbors_changed();
+
+    m_eth_notif_pending = m_eth_notif_pending || link_changed || neigh_changed;
+    if (m_eth_notif_pending) {
+        em_t *al_em = get_al_node();
+        if (al_em != NULL) {
+            em_printfout("Ethernet topology changed, sending Topology Notification");
+            if (al_em->send_topology_notification() >= 0) {
+                m_eth_notif_pending = false;
+            }
+        }
+    }
 }
 
 void em_agent_t::handle_1s_tick()
@@ -1970,7 +2165,7 @@ void em_agent_t::input_listener()
             if (access(EM_CFG_FILE, F_OK) != -1) {
                 em_printfout("Check that OneWifi is running.");
             } else {
-                em_printfout("EasymeshCfg.json does not exist. Generate via the unified-wifi-mesh CLI/TUI (if co-located) or by adding the `--interface` flag to the agent (if not)");
+                em_printfout("%s does not exist; it is created by the platform service start-up script", EM_CFG_FILE);
             }
         }
     }
@@ -2387,7 +2582,10 @@ void em_agent_t::sta_cb(char *event_name, bus_data_prop_t *data, void *userData)
 {
     (void)userData;
     //printf("%s:%d Recv data from onewifi:\r\n%s\r\n", __func__, __LINE__, reinterpret_cast<char *>(data->value.raw_data.bytes));
+    pthread_mutex_lock(&g_agent.m_sta_list_mutex);
+    g_agent.m_sta_list_events++;
     g_agent.io_process(em_bus_event_type_sta_list, reinterpret_cast<unsigned char *>(data->value.raw_data.bytes), data->value.raw_data_len);
+    pthread_mutex_unlock(&g_agent.m_sta_list_mutex);
 
 }
 
@@ -2819,6 +3017,11 @@ em_t *em_agent_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em
             em_printfout("Sending Unassoc STA Link Metrics response");
             break;
 
+        case em_msg_type_bh_steering_req:
+        case em_msg_type_bh_steering_rsp:
+            em = al_em;
+            break;
+
         default:
             em_printfout("Frame: %d not handled in agent", htons(cmdu->type));
             em = NULL;
@@ -2850,72 +3053,123 @@ void em_agent_t::start_complete()
 
 }
 
-bool em_agent_t::try_create_default_em_cfg(std::string interface)
+bool em_agent_t::update_em_cfg(const mac_address_t al_mac)
 {
+    static const mac_address_t zero_mac = {0};
+    if (memcmp(al_mac, zero_mac, sizeof(mac_address_t)) == 0) {
+        em_printfout("Not updating %s, AL MAC is all zeros", EM_CFG_FILE);
+        return false;
+    }
+    const std::string mac_str = util::mac_to_string(al_mac);
 
-    std::string em_cfg_file_path = EM_CFG_FILE;
+    // The file is created by the platform service start-up script, which runs
+    // independently of the agent, so wait for it instead of failing at once.
+    FILE *fp = fopen(EM_CFG_FILE, "r");
+    for (unsigned int retry = 0; (fp == NULL) && (errno == ENOENT) && (retry < EM_CFG_FILE_WAIT_RETRIES); retry++) {
+        em_printfout("Waiting for %s to be created by the start-up script, retry %u", EM_CFG_FILE, retry + 1);
+        usleep(RETRY_SLEEP_INTERVAL_IN_MS * 1000);
+        fp = fopen(EM_CFG_FILE, "r");
+    }
+    if (fp == NULL) {
+        em_util_error_print(EM_STDOUT, "Could not open %s: %s, it is created by the platform service start-up script\n",
+            EM_CFG_FILE, strerror(errno));
+        return false;
+    }
+    std::string content;
+    char buf[256];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        content.append(buf, n);
+    }
 
-    
-    if (access(em_cfg_file_path.c_str(), F_OK) == 0) {
-        // EM_CFG_FILE already exists
-        printf("%s:%d: EasymeshCfg.json already exists, not overriding.\n", __func__, __LINE__);
+    cJSON *root = cJSON_Parse(content.c_str());
+    if (!cJSON_IsObject(root)) {
+        em_util_error_print(EM_STDOUT, "Could not parse %s as a JSON object, not overwriting it\n", EM_CFG_FILE);
+        cJSON_Delete(root);
+        fclose(fp);
+        return false;
+    }
+
+    cJSON *cur = cJSON_GetObjectItem(root, "AL_MAC_ADDR");
+    if (!cJSON_IsString(cur)) {
+        em_util_error_print(EM_STDOUT, "%s has no AL_MAC_ADDR string, not updating it\n", EM_CFG_FILE);
+        cJSON_Delete(root);
+        fclose(fp);
+        return false;
+    }
+    if ((cur->valuestring != NULL) && (strcasecmp(cur->valuestring, mac_str.c_str()) == 0)) {
+        cJSON_Delete(root);
+        fclose(fp);
         return true;
     }
 
-    printf("%s:%d: Creating default EasymeshCfg.json for interface: %s\n", __func__, __LINE__, interface.c_str());
-    mac_address_t if_mac = {0};
-    if (dm_easy_mesh_t::mac_address_from_name(interface.c_str(), if_mac) < 0){
-        printf("%s:%d: Failed to get MAC address for interface: %s\n", __func__, __LINE__, interface.c_str());
-        return false;
-    }
-
-    mac_addr_str_t mac_str;
-    if (!dm_easy_mesh_t::macbytes_to_string(if_mac, mac_str)){
-        printf("%s:%d: Failed to convert MAC address to string\n", __func__, __LINE__);
-        return false;
-    }
-    printf("%s:%d: Interface MAC address: %s\n", __func__, __LINE__, mac_str);
-
-    FILE *fp = fopen(em_cfg_file_path.c_str(), "w");
-    if (fp == NULL) {
-        printf("%s:%d: Failed to create default EasymeshCfg.json\n", __func__, __LINE__);
-        return false;
-    }
-
-    cJSON *root = cJSON_CreateObject();
-    if (root == NULL) {
-        printf("%s:%d: Failed to create root JSON object\n", __func__, __LINE__);
-        fclose(fp);
-        return false;
-    }
-    cJSON *al_mac = cJSON_CreateString(mac_str);
-    if (al_mac == NULL) {
-        printf("%s:%d: Failed to create AL_MAC_ADDR JSON object\n", __func__, __LINE__);
-        fclose(fp);
+    cJSON *val = cJSON_CreateString(mac_str.c_str());
+    if (val == NULL) {
         cJSON_Delete(root);
-        return false;
-    }
-    cJSON *colocated_mode = cJSON_CreateNumber(0);
-    if (colocated_mode == NULL) {
-        printf("%s:%d: Failed to create Colocated_mode JSON object\n", __func__, __LINE__);
         fclose(fp);
-        cJSON_Delete(root);
         return false;
     }
-
-    cJSON_AddItemToObject(root, "AL_MAC_ADDR", al_mac);
-    cJSON_AddItemToObject(root, "Colocated_mode", colocated_mode);
+    cJSON_ReplaceItemInObject(root, "AL_MAC_ADDR", val);
 
     char *json_str = cJSON_Print(root);
-    fprintf(fp, "%s", json_str);
-    fclose(fp);
     cJSON_Delete(root);
+    if (json_str == NULL) {
+        fclose(fp);
+        return false;
+    }
 
-    printf("%s:%d: Created default EasymeshCfg.json for interface: %s\n", __func__, __LINE__, interface.c_str());
-    printf("%s\n", json_str);
-
+    // Publish a complete replacement with an atomic rename so readers never see a
+    // partial file and a failed update leaves the old file intact.
+    std::string out = std::string(json_str) + "\n";
     free(json_str);
 
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0) {
+        em_util_error_print(EM_STDOUT, "Could not stat %s: %s\n", EM_CFG_FILE, strerror(errno));
+        fclose(fp);
+        return false;
+    }
+    fclose(fp);
+
+    char tmp_path[] = EM_CFG_FILE ".XXXXXX";
+    int fd = mkstemp(tmp_path);
+    if (fd < 0) {
+        em_util_error_print(EM_STDOUT, "Could not create temp file for %s: %s\n", EM_CFG_FILE, strerror(errno));
+        return false;
+    }
+
+    const char *p = out.c_str();
+    size_t left = out.size();
+    bool ok = true;
+    while (ok && (left > 0)) {
+        ssize_t w = write(fd, p, left);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = false;
+        } else {
+            p += w;
+            left -= static_cast<size_t>(w);
+        }
+    }
+    ok = ok && (fchmod(fd, st.st_mode & 07777) == 0) && (fchown(fd, st.st_uid, st.st_gid) == 0);
+    ok = ok && (fsync(fd) == 0);
+    ok = (close(fd) == 0) && ok;
+    ok = ok && (rename(tmp_path, EM_CFG_FILE) == 0);
+    if (!ok) {
+        em_util_error_print(EM_STDOUT, "Failed to update %s: %s\n", EM_CFG_FILE, strerror(errno));
+        unlink(tmp_path);
+        return false;
+    }
+
+    int dir_fd = open(EM_CFG_DIR, O_RDONLY | O_DIRECTORY);
+    if (dir_fd >= 0) {
+        fsync(dir_fd);
+        close(dir_fd);
+    }
+
+    em_printfout("Updated %s with AL_MAC_ADDR %s", EM_CFG_FILE, mac_str.c_str());
     return true;
 }
 
@@ -3110,6 +3364,85 @@ bool em_agent_t::try_start_dpp_onboarding()  {
     return true;
 }
 
+void em_agent_t::handle_backhaul_change(em_bus_event_t *evt)
+{
+    if (evt == nullptr || evt->data_len != sizeof(em_backhaul_interface_notify_t)) {
+        em_printfout("EM_BH: invalid event length=%u expected=%zu",
+                     evt ? evt->data_len : 0U, sizeof(em_backhaul_interface_notify_t));
+        return;
+    }
+
+    em_backhaul_interface_notify_t bh = {};
+    memcpy(&bh, evt->u.raw_buff, sizeof(bh));
+
+    if (bh.ethernet_backhaul_active) {
+        if (memchr(bh.ifname, '\0', sizeof(bh.ifname)) == nullptr || bh.ifname[0] == '\0' ||
+            bh.ifindex == 0 || bh.root_port == 0 || bh.port_state != em_stp_monitor_t::STP_FORWARDING ||
+            (bh.mac_addr[0] & 0x01)) {
+            em_printfout("EM_BH: rejected invalid forwarding root event");
+            return;
+        }
+        constexpr uint8_t zero_mac[ETH_ALEN] = {};
+        if (memcmp(bh.mac_addr, zero_mac, ETH_ALEN) == 0) {
+            em_printfout("EM_BH: rejected zero MAC for interface=%s", bh.ifname);
+            return;
+        }
+     }
+
+    if (m_eth_backhaul_state_known && m_eth_backhaul_active == bh.ethernet_backhaul_active) {
+        em_printfout("EM_BH: duplicate state=%u ignored", bh.ethernet_backhaul_active);
+        return;
+    }
+
+    m_eth_backhaul_state_known = true;
+    m_eth_backhaul_active = bh.ethernet_backhaul_active;
+    em_printfout("EM_BH: transition ethernet_active=%u ifname=%s root_port=%u",
+                 m_eth_backhaul_active, m_eth_backhaul_active ? bh.ifname : "<none>", bh.root_port);
+
+    const int rc = publish_backhaul_status();
+    m_eth_backhaul_delivery_pending = (rc != 1);
+    if (rc != 1)
+        em_printfout("EM_BH: publish failed rc=%d; retry scheduled", rc);
+    else
+        em_printfout("EM_BH: status subdoc submitted ethernet_active=%u", m_eth_backhaul_active);
+}
+
+int em_agent_t::publish_backhaul_status()
+{
+    wifi_bus_desc_t *desc = get_bus_descriptor();
+    if (desc == nullptr || desc->bus_set_fn == nullptr) {
+        em_printfout("EM_BH: bus descriptor unavailable; will retry");
+        return -1;
+    }
+
+    cJSON *json = cJSON_CreateObject();
+    if (json == nullptr)
+        return -1;
+
+    bool ok = cJSON_AddStringToObject(json, "Version", "1.0") != nullptr &&
+        cJSON_AddStringToObject(json, "SubDocName", "mesh backhaul status") != nullptr &&
+        cJSON_AddStringToObject(json, "BackhaulType",
+        m_eth_backhaul_active ? "Ethernet" : "Wireless") != nullptr;
+
+    char *wire = ok ? cJSON_PrintUnformatted(json) : nullptr;
+    cJSON_Delete(json);
+    if (wire == nullptr)
+        return -1;
+
+    raw_data_t data = {};
+    data.data_type = bus_data_type_string;
+    data.raw_data.bytes = wire;
+
+    const size_t length = strlen(wire);
+    data.raw_data_len = length;
+
+    const int rc = desc->bus_set_fn(&m_bus_hdl, WIFI_WEBCONFIG_DOC_DATA_SOUTH, &data);
+    em_printfout("EM_BH: status publish type=%s rc=%d bytes=%zu", m_eth_backhaul_active ? "Ethernet" : "Wireless", rc, length);
+    
+    cJSON_free(wire);
+    return rc == 0 ? 1 : -1;
+}
+
 em_agent_t::em_agent_t()
     : m_orch(nullptr), m_data_model(), m_data_model_path{}, m_agent_cmd(nullptr), m_simulator(), m_bus_hdl{}
 {
@@ -3140,8 +3473,18 @@ AlServiceAccessPoint* em_agent_t::al_sap_register(const std::string& data_socket
             std::cout << std::hex << static_cast<int>(byte) << " ";
         }
         std::cout << std::dec << std::endl;
+
+        mac_address_t al_mac;
+        memcpy(al_mac, g_al_mac_sap.data(), sizeof(mac_address_t));
+        if (!update_em_cfg(al_mac)) {
+            em_printfout("Failed to store the AL MAC in %s", EM_CFG_FILE);
+            delete sap;
+            return nullptr;
+        }
     } else {
         std::cout << "Registration failed with error: " << static_cast<int>(result) << std::endl;
+        delete sap;
+        return nullptr;
     }
 
     return sap;
@@ -3157,28 +3500,13 @@ int main(int argc, const char *argv[])
     }
 
     if ((args.size() == 1) && (args[0] == "--help" || args[0] == "-h")) {
-        printf("Usage: %s [data-model-path] [--interface=al_mac_iface] [--start-dpp-onboard] [--regen-dpp-uri]\n", argv[0]);
+        printf("Usage: %s [data-model-path] [--start-dpp-onboard] [--regen-dpp-uri]\n", argv[0]);
         return 0;
     }
 
     std::string data_model_path = "";
 
-    bool interface_found = false;
-
     for (auto arg : args) {
-        if (arg.find("--interface=") != std::string::npos && !interface_found) {
-            std::string interface = arg.substr(strlen("--interface="));
-            if (interface.empty()) {
-                printf("Invalid interface name\n");
-                return -1;
-            }
-            if (!g_agent.try_create_default_em_cfg(interface)) {
-                printf("Failed to create default EasymeshCfg.json\n");
-                return -1;
-            }
-            interface_found = true;
-            continue;
-        }
         if (arg == "--start-dpp-onboard") {
             g_agent.do_start_dpp_onboarding = true;
             continue;
@@ -3206,6 +3534,10 @@ int main(int argc, const char *argv[])
     if (g_agent.init(data_model_path.empty() ? NULL : data_model_path.c_str()) == 0) {
 #ifdef AL_SAP
     g_sap = g_agent.al_sap_register();
+    if (nullptr == g_sap) {
+        em_printfout("AL SAP registration failed, exiting");
+        return -1;
+    }
 #endif
         g_agent.start();
     }
