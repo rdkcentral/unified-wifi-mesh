@@ -2576,8 +2576,21 @@ int em_configuration_t::handle_topology_notification(unsigned char *buff, unsign
 		return -1;
 	}
 
-    while ((tlv->type != em_tlv_type_eom) && (tmp_len > 0)) {
+    while (tmp_len >= sizeof(em_tlv_t)) {
+        if (tlv->type == em_tlv_type_eom) {
+            break;
+        }
+        unsigned int tlv_val_len = ntohs(tlv->len);
+        unsigned int tlv_full_len = static_cast<unsigned int>(sizeof(em_tlv_t)) + tlv_val_len;
+        if (tlv_full_len > tmp_len) {
+            em_printfout("Malformed TLV length %u exceeds remaining %u", tlv_full_len, tmp_len);
+            return -1;
+        }
         if (tlv->type == em_tlv_type_client_assoc_event) {
+            if (tlv_val_len < sizeof(em_client_assoc_event_t)) {
+                em_printfout("Client assoc event TLV too short: %u", tlv_val_len);
+                return -1;
+            }
             client_event_found = true;
             assoc_evt_tlv = reinterpret_cast<em_client_assoc_event_t *> (tlv->value);
             memcpy(raw.dev, dev_mac, sizeof(mac_address_t));
@@ -2593,7 +2606,6 @@ int em_configuration_t::handle_topology_notification(unsigned char *buff, unsign
                 em_printfout("Manager is NULL, cannot dispatch client assoc event");
                 return -1;
             }
-            client_event_found = true;
             mgr->io_process(em_bus_event_type_sta_assoc,
                             reinterpret_cast<unsigned char *>(&raw),
                             sizeof(em_bus_event_type_client_assoc_params_t));
