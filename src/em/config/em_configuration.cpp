@@ -2467,11 +2467,19 @@ int em_configuration_t::handle_ap_operational_bss(unsigned char *buff, unsigned 
         bss = radio->bss;
         all_bss_len = 0;
         for (j = 0; j < radio->bss_num; j++) {
+            if (dm->m_num_bss > EM_MAX_BSSS) {
+                em_printfout("%s:%d: Max BSS array limit (%u) exceeded",
+                    __func__, __LINE__, static_cast<unsigned int>(EM_MAX_BSSS));
+                return -1;
+            }
             dm_bss = dm->get_bss(radio->ruid, bss->bssid);
 		
 			if (dm_bss == NULL) {
 				if (dm->m_num_bss >= EM_MAX_BSSS) {
 				    em_printfout("%s:%d: Max BSS array limit (%u) reached", __func__, __LINE__, static_cast<unsigned int>(EM_MAX_BSSS));
+				    if (updated_at_least_one_bss) {
+				        dm->set_db_cfg_param(db_cfg_type_bss_list_update, "");
+				    }
 				    return -1;
 				}
 				dm_bss = &dm->m_bss[dm->m_num_bss];
