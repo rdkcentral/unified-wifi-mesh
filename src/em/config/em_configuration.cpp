@@ -2470,11 +2470,16 @@ int em_configuration_t::handle_ap_operational_bss(unsigned char *buff, unsigned 
             dm_bss = dm->get_bss(radio->ruid, bss->bssid);
 		
 			if (dm_bss == NULL) {
+				if (dm->m_num_bss >= EM_MAX_BSSS) {
+				    em_printfout("%s:%d: Max BSS array limit (%u) reached", __func__, __LINE__, static_cast<unsigned int>(EM_MAX_BSSS));
+				    return -1;
+				}
 				dm_bss = &dm->m_bss[dm->m_num_bss];
 				dm_bss->init();
 
 				// fill up id first
-				strncpy(dm_bss->m_bss_info.id.net_id, dm->m_device.m_device_info.id.net_id, sizeof(em_long_string_t));
+				strncpy(dm_bss->m_bss_info.id.net_id, dm->m_device.m_device_info.id.net_id, sizeof(em_long_string_t) - 1);
+				dm_bss->m_bss_info.id.net_id[sizeof(em_long_string_t) - 1] = '\0';
 				memcpy(dm_bss->m_bss_info.id.dev_mac, dm->m_device.m_device_info.intf.mac, sizeof(mac_address_t));
 				memcpy(dm_bss->m_bss_info.id.ruid, radio->ruid, sizeof(mac_address_t));
 				memcpy(dm_bss->m_bss_info.id.bssid, bss->bssid, sizeof(mac_address_t));
@@ -2495,11 +2500,12 @@ int em_configuration_t::handle_ap_operational_bss(unsigned char *buff, unsigned 
                 dm_bss->m_bss_info.ssid[sizeof(dm_bss->m_bss_info.ssid) - 1] = '\0';
             } else {
                 // SSID mismatch, stop processing further.
-                em_printfout("%s:%d:SSID mismatch. Stop proceeding. SSID=%s", __func__, __LINE__, bss->ssid);
+                em_printfout("%s:%d:SSID mismatch. Stop proceeding. SSID=%s", __func__, __LINE__, ssid_buf);
                 return -2;
             }
             dm_bss->m_bss_info.enabled = true;
-            strncpy(dm_bss->m_bss_info.timestamp, time_date, sizeof(em_long_string_t));
+            strncpy(dm_bss->m_bss_info.timestamp, time_date, sizeof(em_long_string_t) - 1);
+            dm_bss->m_bss_info.timestamp[sizeof(em_long_string_t) - 1] = '\0';
 
 			updated_at_least_one_bss = true;
 			
