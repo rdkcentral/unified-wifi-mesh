@@ -908,8 +908,7 @@ int em_configuration_t::create_operational_bss_tlv_topology(unsigned char *buff)
             }
             radio->bss_num++;
             memcpy(bss->bssid, dm->m_bss[bss_index].m_bss_info.bssid.mac, sizeof(mac_address_t));
-            strncpy(bss->ssid, dm->m_bss[bss_index].m_bss_info.ssid, sizeof(ssid_t));
-            bss->ssid_len = static_cast<unsigned char>(strlen(dm->m_bss[bss_index].m_bss_info.ssid) + 1);
+            em_configuration_t::encode_operational_bss_ssid(bss->ssid, sizeof(ssid_t), dm->m_bss[bss_index].m_bss_info.ssid, bss->ssid_len);
             all_bss_len += static_cast<unsigned int>(sizeof(em_ap_operational_bss_t) + bss->ssid_len);
             bss = reinterpret_cast<em_ap_operational_bss_t *>(reinterpret_cast<unsigned char *>(bss) + sizeof(em_ap_operational_bss_t) + bss->ssid_len);
         }
