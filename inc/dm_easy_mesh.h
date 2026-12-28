@@ -2835,7 +2835,6 @@ public:
 	 * @note Ensure that all resources are properly released before the object is destroyed.
 	 */
 	virtual ~dm_easy_mesh_t();
-
 };
 
 #endif
