@@ -967,7 +967,7 @@ void em_orch_ctrl_t::on_em_cmd_fini(em_cmd_t *pcmd, em_t *em)
     if (!topo->is_bh_reconfig_failed()) {
         topo->set_bh_processed(true);
     }
-    if (!topo->is_bh_reconfig_failed() && dm != NULL && !dm->get_colocated() &&
+    if (dm != NULL && !dm->get_colocated() &&
         topo->is_wireless_backhaul() &&
         em->get_state() == em_state_ctrl_wsc_m2_sent) {
         em->set_state(em_state_ctrl_wsc_m1_pending);

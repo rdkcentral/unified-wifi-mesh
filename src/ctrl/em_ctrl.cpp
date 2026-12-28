@@ -512,7 +512,24 @@ void em_ctrl_t::handle_set_ssid_list(em_bus_event_t *evt)
         m_orch->is_cmd_type_in_progress(em_cmd_type_set_bh_cfg) == true ||
         (g_network_topology != NULL && g_network_topology->is_bh_reconfig_active())) {
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
-    } else if ((ret = m_data_model.analyze_set_ssid(evt, pcmd)) <= 0) {
+        return;
+    }
+
+    // CLI requests contain every haul type; route changed backhaul credentials
+    // and retries after a failed reconfiguration through SetBhCfg.
+    ret = m_data_model.set_ssid_requires_bh_cfg(evt);
+    if (ret < 0) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_invalid_input);
+        return;
+    }
+    if (ret > 0 ||
+        (g_network_topology != NULL && g_network_topology->is_bh_reconfig_failed())) {
+        em_printfout("SetSSID: routing backhaul reconfiguration through SetBhCfg");
+        handle_set_bh_cfg(evt);
+        return;
+    }
+
+    if ((ret = m_data_model.analyze_set_ssid(evt, pcmd)) <= 0) {
         if (ret == EM_PARSE_ERR_NO_CHANGE) {
         	m_ctrl_cmd->send_result(em_cmd_out_status_no_change);
 		} else {
@@ -555,7 +572,7 @@ void em_ctrl_t::handle_set_bh_cfg(em_bus_event_t *evt)
 
     // A running SetSSID would otherwise send the new backhaul credentials in M2
     // before the M8/topology ordering is applied.
-    if (m_orch->is_cmd_type_in_progress(evt) == true ||
+    if (m_orch->is_cmd_type_in_progress(em_cmd_type_set_bh_cfg) == true ||
         m_orch->is_cmd_type_in_progress(em_cmd_type_set_ssid) == true) {
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
         return;

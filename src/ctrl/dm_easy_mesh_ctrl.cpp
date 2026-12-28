@@ -5373,6 +5373,39 @@ int dm_easy_mesh_ctrl_t::analyze_set_radio(em_bus_event_t *evt, em_cmd_t *pcmd[]
 
 }
 
+int dm_easy_mesh_ctrl_t::set_ssid_requires_bh_cfg(em_bus_event_t *evt)
+{
+    dm_easy_mesh_t desired;
+    int ret = desired.decode_config(&evt->u.subdoc, "SetSSID");
+    if (ret < 0) {
+        return ret;
+    }
+
+    dm_easy_mesh_t *current = m_data_model_list.get_first_dm();
+    em_network_ssid_info_t *requested =
+        desired.get_network_ssid_info_by_haul_type(em_haul_type_backhaul);
+    em_network_ssid_info_t *stored = current != NULL
+        ? current->get_network_ssid_info_by_haul_type(em_haul_type_backhaul) : NULL;
+    if (requested == NULL || stored == NULL) {
+        em_printfout("SetSSID: cannot determine current/requested backhaul credentials");
+        return EM_PARSE_ERR_CONFIG;
+    }
+
+    if (strcmp(requested->ssid, stored->ssid) != 0 ||
+        strcmp(requested->pass_phrase, stored->pass_phrase) != 0 ||
+        strcmp(requested->auth_type, stored->auth_type) != 0 ||
+        requested->num_akms != stored->num_akms) {
+        return 1;
+    }
+    for (unsigned int i = 0; i < requested->num_akms; i++) {
+        if (strcmp(requested->akm[i], stored->akm[i]) != 0) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 int dm_easy_mesh_ctrl_t::analyze_set_ssid(em_bus_event_t *evt, em_cmd_t *pcmd[])
 {
     int ret;
@@ -5437,7 +5470,9 @@ int dm_easy_mesh_ctrl_t::analyze_set_bh_cfg(em_bus_event_t *evt, dm_easy_mesh_t 
 	int bit_mask = 0;
 
     subdoc = &evt->u.subdoc;
-	if ((ret = dm_out->decode_config(subdoc, "SetBhCfg")) < 0) {
+    // Rerouted CLI requests retain their original SetSSID JSON envelope.
+    const char *key = evt->type == em_bus_event_type_set_ssid ? "SetSSID" : "SetBhCfg";
+	if ((ret = dm_out->decode_config(subdoc, key)) < 0) {
 		return ret;
 	}
 
@@ -12456,6 +12491,44 @@ bus_error_t dm_easy_mesh_ctrl_t::bus_set_cb_fwd(char *event_name, raw_data_t *p_
     return err;
 }
 
+bool dm_easy_mesh_ctrl_t::update_agent_topology(dm_easy_mesh_t *dm)
+{
+    const std::string dev_mac_str = util::mac_to_string(dm->m_device.m_device_info.intf.mac);
+    em_network_topo_t *topo = g_network_topology->find_topology(dm);
+    em_network_topo_t *child_topos[EM_MAX_NETWORKS] = {};
+    unsigned int num_child_topos = 0;
+    bool bh_processed = false;
+    bool bh_failed = false;
+
+    if (topo != NULL) {
+        em_printfout("Update dev_mac:%s num_bss:%d already in topology.",
+            dev_mac_str.c_str(), dm->get_num_bss());
+        // Reparenting recreates this node, but must not restart its
+        // backhaul reconfiguration or discard a recorded failure.
+        bh_processed = topo->is_bh_reconfig_complete();
+        bh_failed = topo->is_bh_reconfig_failed();
+        if (!g_network_topology->remove(dm, child_topos, &num_child_topos)) {
+            em_printfout("Failed to remove existing topology for dev_mac:%s", dev_mac_str.c_str());
+            return false;
+        }
+    } else {
+        em_printfout("New dev_mac:%s num_bss:%d added in topology.",
+            dev_mac_str.c_str(), dm->get_num_bss());
+    }
+
+    g_network_topology->add(dm, child_topos, num_child_topos);
+    topo = g_network_topology->find_topology(dm);
+    if (topo == NULL) {
+        em_printfout("Failed to add topology for dev_mac:%s", dev_mac_str.c_str());
+        return false;
+    }
+    topo->set_bh_processed(bh_processed);
+    if (bh_failed) {
+        topo->mark_bh_reconfig_failed();
+    }
+    return true;
+}
+
 void dm_easy_mesh_ctrl_t::update_network_topology()
 {
     dm_easy_mesh_t *dm;
@@ -12464,22 +12537,11 @@ void dm_easy_mesh_ctrl_t::update_network_topology()
     em_printfout("-----Updating network topology <start>-------");
     dm = get_first_dm();
     while (dm != NULL) {
-        if (dm->is_controller() == false) {
-            std::string dev_mac_str = util::mac_to_string(dm->m_device.m_device_info.intf.mac);
-            if (g_network_topology->find_topology(dm) == NULL) {
-                em_printfout("New dev_mac:%s num_bss:%d added in topology.",
-                    dev_mac_str.c_str(), dm->get_num_bss());
-                g_network_topology->add(dm);
-            } else {
-                //Update the existing topology with the latest information.
-                em_printfout("Update dev_mac:%s num_bss:%d already in topology.",
-                    dev_mac_str.c_str(), dm->get_num_bss());
-                em_network_topo_t *child_topos[EM_MAX_NETWORKS];
-                unsigned int num_child_topos = 0;
-                memset(child_topos, 0, sizeof(child_topos));
-                g_network_topology->remove(dm, child_topos, &num_child_topos);
-                g_network_topology->add(dm, child_topos, num_child_topos);
+        if (dm->is_controller() == false && !update_agent_topology(dm)) {
+            if (g_network_topology->is_bh_reconfig_active()) {
+                g_network_topology->mark_bh_reconfig_failed();
             }
+            return;
         }
         dm = get_next_dm(dm);
     }

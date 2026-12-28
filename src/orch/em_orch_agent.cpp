@@ -113,6 +113,7 @@ void em_orch_agent_t::orch_transient(em_cmd_t *pcmd, em_t *em)
                 }
             }
         }
+    }
     // The Backhaul Steering Response is due 10 seconds after the request
     if ((stats->time > EM_MAX_CMD_GEN_TTL) ||
         ((pcmd->get_type() == em_cmd_type_backhaul_steer) && (stats->time >= EM_MAX_CMD_GEN_TTL))) {

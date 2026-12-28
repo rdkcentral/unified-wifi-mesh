@@ -242,6 +242,12 @@ private:
 	em_network_topo_t   *m_topology;
 
 	/**!
+	 * @brief Refreshes one agent's topology node, preserving children and backhaul progress.
+	 * @returns true on success, or false after logging a topology update failure.
+	 */
+	bool update_agent_topology(dm_easy_mesh_t *dm);
+
+	/**!
 	 * @brief Sets the device list.
 	 *
 	 * This function updates the device list with the provided JSON object.
@@ -424,11 +430,17 @@ public:
 	int analyze_set_ssid(em_bus_event_t *evt, em_cmd_t *cmd[]);
 
 	/**!
+	 * @brief Checks whether a SetSSID request changes backhaul credentials without updating state.
+	 * @returns 1 if SetBhCfg is required, 0 otherwise, or a negative parse/configuration error.
+	 */
+	int set_ssid_requires_bh_cfg(em_bus_event_t *evt);
+
+	/**!
 	 * @brief Analyzes and sets the backhaul configuration based on the provided event and command.
 	 *
 	 * This function processes the event and command to determine the appropriate backhaul configuration settings.
 	 *
-	 * @param[in] evt Pointer to the event structure containing backhaul configuration details.
+	 * @param[in] evt SetBhCfg event, or a SetSSID event routed here for backhaul credential changes.
 	 * @param[out] dm_out Pointer to the dm_easy_mesh_t structure where the backhaul configuration will be updated.
 	 *
 	 * @returns int Status code indicating success or failure of the operation.
@@ -1882,6 +1894,8 @@ public:
 	 *
 	 * This function is responsible for updating the current network topology
 	 * based on the latest configuration and status of the mesh network.
+	 * Existing agents retain their backhaul reconfiguration progress when
+	 * their topology nodes are recreated or moved to another parent.
 	 *
 	 * @note Ensure that the network configuration is properly initialized
 	 * before calling this function.
