@@ -2302,7 +2302,7 @@ public:
 	 * @returns int return the hex value of respective security mode.
 	 *
 	 */
-	uint32_t get_Auth_type_hex(const char *security_mode);
+	uint32_t get_Auth_type_hex(const char *security_mode, size_t max_len = sizeof(em_string_t));
     //void test_topology_response_msg() { send_topology_response_msg(); }
     
 	/**!
