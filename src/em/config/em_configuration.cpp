@@ -6535,8 +6535,10 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
 }
 
 uint32_t em_configuration_t::get_Auth_type_hex(const char *security_mode) {
+    const size_t mode_len = strnlen(security_mode, sizeof(em_short_string_t));
     for (size_t i = 0; i < sizeof(securityTypeMap)/sizeof(securityTypeMap[0]); i++) {
-        if (strcmp(security_mode, securityTypeMap[i].name) == 0) {
+        if ((strlen(securityTypeMap[i].name) == mode_len) &&
+            (strncmp(security_mode, securityTypeMap[i].name, mode_len) == 0)) {
             return securityTypeMap[i].hex;
         }
     }
