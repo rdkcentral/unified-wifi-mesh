@@ -24,6 +24,8 @@
 #include "em_cmd.h"
 #include "dm_easy_mesh.h"
 #include <iomanip>
+#include <memory>
+#include <string>
 
 #ifdef AL_SAP
 #include "al_service_access_point.h"
@@ -6977,6 +6979,97 @@ TEST(dm_easy_mesh_t, find_sta_valid_match)
     }
     mesh.deinit();
     std::cout << "Exiting find_sta_valid_match test" << std::endl;
+}
+
+/**
+ * @brief find_sta_by_reported_mac() matches the Client MLD MAC directly, like find_sta()
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Add a STA keyed on its MAC and look it up with that MAC and BSSID | sta = AA:BB:CC:DD:EE:01, bssid = 11:22:33:44:55:66 | Non-null result with the same id | Should Pass |
+ */
+TEST(dm_easy_mesh_t, find_sta_by_reported_mac_direct_match)
+{
+    dm_easy_mesh_t mesh;
+    mesh.init();
+    populate_sta(mesh, "AA:BB:CC:DD:EE:01", "11:22:33:44:55:66", "66:55:44:33:22:11");
+
+    mac_address_t sta_mac {};
+    bssid_t bssid {};
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("AA:BB:CC:DD:EE:01"), sta_mac);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("11:22:33:44:55:66"), bssid);
+
+    dm_sta_t *result = mesh.find_sta_by_reported_mac(sta_mac, bssid);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(memcmp(result->m_sta_info.id, sta_mac, sizeof(mac_address_t)), 0);
+    mesh.deinit();
+}
+
+/**
+ * @brief find_sta_by_reported_mac() resolves an Affiliated STA MAC to the Client MLD STA
+ *
+ * Link metrics TLVs carry the Affiliated STA MAC while the data model is keyed on the Client MLD MAC.
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Add a STA keyed on the MLD MAC and register its affiliated STA in the assoc STA MLD table | mld = AA:BB:CC:DD:EE:01, link = AA:BB:CC:DD:EE:02, bssid = 11:22:33:44:55:66 | MLD info updated | Should be successful |
+ * | 02 | Look up with the link MAC and BSSID | link MAC, bssid | Returns the STA keyed on the MLD MAC | Should Pass |
+ * | 03 | Look up with the link MAC and another BSSID | link MAC, other bssid | nullptr | Should Pass |
+ */
+TEST(dm_easy_mesh_t, find_sta_by_reported_mac_resolves_affiliated_sta_mac)
+{
+    dm_easy_mesh_t mesh;
+    mesh.init();
+    populate_sta(mesh, "AA:BB:CC:DD:EE:01", "11:22:33:44:55:66", "66:55:44:33:22:11");
+
+    mac_address_t mld_mac {}, link_mac {};
+    bssid_t bssid {}, other_bssid {};
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("AA:BB:CC:DD:EE:01"), mld_mac);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("AA:BB:CC:DD:EE:02"), link_mac);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("11:22:33:44:55:66"), bssid);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("11:22:33:44:55:77"), other_bssid);
+
+    em_assoc_sta_mld_info_t mld_info {};
+    memcpy(mld_info.mac_addr, mld_mac, sizeof(mac_address_t));
+    mld_info.num_affiliated_sta = 1;
+    memcpy(mld_info.affiliated_sta[0].bssid, bssid, sizeof(mac_address_t));
+    memcpy(mld_info.affiliated_sta[0].link_addr, link_mac, sizeof(mac_address_t));
+    mesh.update_assoc_sta_mld_info(&mld_info);
+
+    EXPECT_EQ(mesh.find_sta(link_mac, bssid), nullptr);
+
+    dm_sta_t *result = mesh.find_sta_by_reported_mac(link_mac, bssid);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(memcmp(result->m_sta_info.id, mld_mac, sizeof(mac_address_t)), 0);
+
+    EXPECT_EQ(mesh.find_sta_by_reported_mac(link_mac, other_bssid), nullptr);
+    mesh.deinit();
+}
+
+/**
+ * @brief find_sta_by_reported_mac() returns nullptr for a MAC that is neither a STA nor a known Affiliated STA
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Add a STA keyed on its MAC, no assoc STA MLD info | sta = AA:BB:CC:DD:EE:01, bssid = 11:22:33:44:55:66 | STA stored | Should be successful |
+ * | 02 | Look up with an unknown MAC and the same BSSID | unknown = AA:BB:CC:DD:EE:03 | nullptr | Should Pass |
+ */
+TEST(dm_easy_mesh_t, find_sta_by_reported_mac_unknown_mac)
+{
+    dm_easy_mesh_t mesh;
+    mesh.init();
+    populate_sta(mesh, "AA:BB:CC:DD:EE:01", "11:22:33:44:55:66", "66:55:44:33:22:11");
+
+    mac_address_t unknown_mac {};
+    bssid_t bssid {};
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("AA:BB:CC:DD:EE:03"), unknown_mac);
+    dm_easy_mesh_t::string_to_macbytes(const_cast<char *>("11:22:33:44:55:66"), bssid);
+
+    EXPECT_EQ(mesh.find_sta_by_reported_mac(unknown_mac, bssid), nullptr);
+    mesh.deinit();
 }
 
 /**
@@ -14003,11 +14096,11 @@ TEST(dm_easy_mesh_t, get_num_bss_zero_value)
 }
 
 /**
- * @brief Verify that get_num_bss returns the maximum BSS value when set to UINT_MAX
+ * @brief Verify that get_num_bss clamps an oversized BSS count to EM_MAX_BSSS
  *
  * This test sets the m_num_bss member of the dm_easy_mesh_t instance to UINT_MAX and verifies that the static
- * method get_num_bss correctly returns this maximum value. It ensures that the API properly handles and returns the
- * maximum unsigned integer value without any overflow or reset.
+ * method get_num_bss returns EM_MAX_BSSS, the capacity of the BSS array, instead of the raw count. It ensures that
+ * callers which iterate up to the returned count cannot read past the array.
  *
  * **Test Group ID:** Basic: 01@n
  * **Test Case ID:** 338@n
@@ -14021,8 +14114,8 @@ TEST(dm_easy_mesh_t, get_num_bss_zero_value)
  * | Variation / Step | Description                                                                       | Test Data                                            | Expected Result                                          | Notes         |
  * | :--------------: | --------------------------------------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------- | ------------- |
  * | 01               | Initialize the dm_easy_mesh_t instance and set m_num_bss to UINT_MAX              | dmInstance.m_num_bss = UINT_MAX                        | dmInstance created with m_num_bss initialized to UINT_MAX | Should be successful |
- * | 02               | Invoke the get_num_bss API with the instance pointer                              | Input: pointer = &dmInstance                           | API returns UINT_MAX                                     | Should Pass   |
- * | 03               | Validate the returned value using EXPECT_EQ                                       | Input: returnedValue = result from get_num_bss, expected UINT_MAX | EXPECT_EQ asserts returned value equals UINT_MAX         | Should Pass   |
+ * | 02               | Invoke the get_num_bss API with the instance pointer                              | Input: pointer = &dmInstance                           | API returns EM_MAX_BSSS                                  | Should Pass   |
+ * | 03               | Validate the returned value using EXPECT_EQ                                       | Input: returnedValue = result from get_num_bss, expected EM_MAX_BSSS | EXPECT_EQ asserts returned value equals EM_MAX_BSSS      | Should Pass   |
  */
 TEST(dm_easy_mesh_t, get_num_bss_max_value)
 {
@@ -14032,7 +14125,7 @@ TEST(dm_easy_mesh_t, get_num_bss_max_value)
     std::cout << "Invoking get_num_bss with m_num_bss set to: " << dmInstance.m_num_bss << std::endl;
     unsigned int returnedValue = dm_easy_mesh_t::get_num_bss(static_cast<void*>(&dmInstance));
     std::cout << "Returned value from get_num_bss: " << returnedValue << std::endl;
-    EXPECT_EQ(returnedValue, UINT_MAX);
+    EXPECT_EQ(returnedValue, static_cast<unsigned int>(EM_MAX_BSSS));
     std::cout << "Exiting get_num_bss_max_value test" << std::endl;
 }
 
@@ -22923,4 +23016,346 @@ TEST(dm_easy_mesh_t, UpdateScanResults_negative_Static_NullScanResult)
         dm_easy_mesh_t::update_scan_results(&dm, nullptr);
     });
     std::cout << "Exiting UpdateScanResults_negative_Static_NullScanResult test" << std::endl;
+}
+/*
+ * dm_easy_mesh_t::encode_config_reset(): interface name formatting and NetworkSSIDList count limit.
+ *
+ * Each case encodes into a heap subdoc, parses the produced JSON and checks it, so a name read that runs into the
+ * neighbouring fields, or an SSID list longer than EM_MAX_NET_SSIDS, shows up as a wrong string or entry count.
+ */
+namespace {
+const char kResetKey[] = "wfa-dataelements:Reset";
+
+class ResetEncoding {
+public:
+    dm_easy_mesh_t *dm;
+    em_subdoc_info_t *subdoc;
+    cJSON *root;
+    int ret;
+
+    ResetEncoding() : dm(new dm_easy_mesh_t()), subdoc(NULL), root(NULL), ret(-1) {
+        subdoc = static_cast<em_subdoc_info_t *>(calloc(1, sizeof(em_subdoc_info_t) + EM_IO_BUFF_SZ));
+    }
+    ~ResetEncoding() {
+        cJSON_Delete(root);
+        free(subdoc);
+        delete dm;
+    }
+
+    void encode() {
+        ASSERT_NE(subdoc, nullptr);
+        ret = dm->encode_config_reset(subdoc, kResetKey);
+        root = cJSON_Parse(subdoc->buff);
+    }
+    cJSON *network() const { return root ? cJSON_GetObjectItem(root, kResetKey) : NULL; }
+    cJSON *interface_list() const {
+        cJSON *net = network();
+        cJSON *interfaces = net ? cJSON_GetObjectItem(net, "Interfaces") : NULL;
+        return interfaces ? cJSON_GetObjectItem(interfaces, "List") : NULL;
+    }
+    cJSON *ssid_list() const {
+        cJSON *net = network();
+        return net ? cJSON_GetObjectItem(net, "NetworkSSIDList") : NULL;
+    }
+
+    void set_interface(unsigned int index, const char *name_bytes, size_t name_len, const unsigned char mac[6]) {
+        em_interface_t *intf = &dm->m_interfaces[index];
+        memset(intf, 0, sizeof(*intf));
+        memcpy(intf->name, name_bytes, name_len);
+        memcpy(intf->mac, mac, 6);
+    }
+    void set_ssids(unsigned int declared_count) {
+        for (unsigned int i = 0; i < EM_MAX_NET_SSIDS; i++) {
+            char ssid[16];
+            snprintf(ssid, sizeof(ssid), "ssid%u", i);
+            strncpy(dm->m_network_ssid[i].get_network_ssid_info()->ssid, ssid,
+                    sizeof(dm->m_network_ssid[i].get_network_ssid_info()->ssid) - 1);
+        }
+        dm->m_num_net_ssids = declared_count;
+    }
+};
+
+/* the value of the first object member of interface entry `index` ("First Preference", "Second Preference", ...) */
+std::string interface_entry(cJSON *list, int index) {
+    cJSON *entry = cJSON_GetArrayItem(list, index);
+    if (entry == NULL || entry->child == NULL || !cJSON_IsString(entry->child)) {
+        return "<missing>";
+    }
+    return entry->child->valuestring;
+}
+}  // namespace
+
+TEST(dm_easy_mesh_t, encode_config_reset_interfaceNameWithTerminator) {
+    ResetEncoding enc;
+    const unsigned char mac[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 };
+    enc.set_interface(0, "eth0", 4, mac);
+    enc.dm->m_num_interfaces = 1;
+    enc.encode();
+    ASSERT_EQ(enc.ret, 0);
+    cJSON *list = enc.interface_list();
+    ASSERT_NE(list, nullptr);
+    ASSERT_EQ(cJSON_GetArraySize(list), 1);
+    EXPECT_EQ(interface_entry(list, 0), "02:00:00:00:00:01 (eth0)");
+    cJSON *first = cJSON_GetArrayItem(list, 0);
+    EXPECT_STREQ(first->child->string, "First Preference");
+}
+
+/* the name fills all 32 bytes without a terminator, the bytes behind it (the MAC) are printable and non-zero */
+TEST(dm_easy_mesh_t, encode_config_reset_interfaceNameWithoutTerminator) {
+    ResetEncoding enc;
+    const unsigned char mac[6] = { 'B', 'C', 'D', 'E', 'F', 'G' };
+    char name[sizeof(enc.dm->m_interfaces[0].name)];
+    memset(name, 'A', sizeof(name));
+    enc.set_interface(0, name, sizeof(name), mac);
+    enc.dm->m_num_interfaces = 1;
+    enc.encode();
+    ASSERT_EQ(enc.ret, 0);
+    cJSON *list = enc.interface_list();
+    ASSERT_NE(list, nullptr);
+    ASSERT_EQ(cJSON_GetArraySize(list), 1);
+    std::string expected = "42:43:44:45:46:47 (" + std::string(sizeof(name), 'A') + ")";
+    EXPECT_EQ(interface_entry(list, 0), expected);
+}
+
+TEST(dm_easy_mesh_t, encode_config_reset_allInterfacesWithoutTerminator) {
+    ResetEncoding enc;
+    const unsigned char mac[6] = { 'B', 'C', 'D', 'E', 'F', 'G' };
+    char name[sizeof(enc.dm->m_interfaces[0].name)];
+    memset(name, 'A', sizeof(name));
+    for (unsigned int i = 0; i < EM_MAX_INTERFACES; i++) {
+        enc.set_interface(i, name, sizeof(name), mac);
+    }
+    enc.dm->m_num_interfaces = EM_MAX_INTERFACES;
+    enc.encode();
+    ASSERT_EQ(enc.ret, 0);
+    cJSON *list = enc.interface_list();
+    ASSERT_NE(list, nullptr);
+    ASSERT_EQ(cJSON_GetArraySize(list), static_cast<int>(EM_MAX_INTERFACES));
+    std::string expected = "42:43:44:45:46:47 (" + std::string(sizeof(name), 'A') + ")";
+    for (int i = 0; i < cJSON_GetArraySize(list); i++) {
+        EXPECT_EQ(interface_entry(list, i), expected) << "interface " << i;
+    }
+}
+
+/* declared SSID counts: valid, equal to the array size, one above it and far above it; the encoder must stop at EM_MAX_NET_SSIDS */
+TEST(dm_easy_mesh_t, encode_config_reset_ssidCountWithinLimit) {
+    for (unsigned int count : { 0u, 1u, 3u, static_cast<unsigned int>(EM_MAX_NET_SSIDS) }) {
+        ResetEncoding enc;
+        enc.set_ssids(count);
+        enc.encode();
+        ASSERT_EQ(enc.ret, 0) << "count " << count;
+        cJSON *list = enc.ssid_list();
+        ASSERT_NE(list, nullptr) << "count " << count;
+        ASSERT_EQ(cJSON_GetArraySize(list), static_cast<int>(count)) << "count " << count;
+        for (unsigned int i = 0; i < count; i++) {
+            cJSON *ssid = cJSON_GetObjectItem(cJSON_GetArrayItem(list, static_cast<int>(i)), "SSID");
+            ASSERT_NE(ssid, nullptr);
+            EXPECT_STREQ(ssid->valuestring, ("ssid" + std::to_string(i)).c_str());
+        }
+    }
+}
+
+TEST(dm_easy_mesh_t, encode_config_reset_ssidCountAboveLimitIsClamped) {
+    for (unsigned int count : { static_cast<unsigned int>(EM_MAX_NET_SSIDS) + 1u, 100u, 0xFFFFFFFFu }) {
+        ResetEncoding enc;
+        enc.set_ssids(count);
+        enc.encode();
+        ASSERT_EQ(enc.ret, 0) << "count " << count;
+        cJSON *list = enc.ssid_list();
+        ASSERT_NE(list, nullptr) << "count " << count;
+        ASSERT_EQ(cJSON_GetArraySize(list), static_cast<int>(EM_MAX_NET_SSIDS)) << "count " << count;
+        for (int i = 0; i < static_cast<int>(EM_MAX_NET_SSIDS); i++) {
+            cJSON *ssid = cJSON_GetObjectItem(cJSON_GetArrayItem(list, i), "SSID");
+            ASSERT_NE(ssid, nullptr);
+            EXPECT_STREQ(ssid->valuestring, ("ssid" + std::to_string(i)).c_str());
+        }
+    }
+}
+
+/**
+ * @brief Verify string_to_macbytes() ignores NULL arguments instead of dereferencing them.
+ *
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | NULL key with a valid destination | key = NULL, bmac = sentinel 0xA5 x6 | Returns without crashing, destination unchanged | Should be successful |
+ * | 02 | Valid key with a NULL destination | key = "AA:BB:CC:DD:EE:01", bmac = NULL | Returns without crashing | Should be successful |
+ * | 03 | Both arguments NULL | key = NULL, bmac = NULL | Returns without crashing | Should be successful |
+ * | 04 | Valid key (colon and plain forms) with a valid destination | "AA:BB:CC:DD:EE:01", "aabbccddee01" | Destination holds AA BB CC DD EE 01 | Should be successful |
+ */
+TEST(dm_easy_mesh_t, string_to_macbytes_null_key_leaves_destination_unchanged)
+{
+    mac_address_t bmac;
+    memset(bmac, 0xA5, sizeof(bmac));
+    dm_easy_mesh_t::string_to_macbytes(nullptr, bmac);
+    for (size_t i = 0; i < sizeof(mac_address_t); i++) {
+        EXPECT_EQ(bmac[i], 0xA5) << "byte " << i;
+    }
+}
+
+TEST(dm_easy_mesh_t, string_to_macbytes_null_destination_is_ignored)
+{
+    char key[] = "AA:BB:CC:DD:EE:01";
+    EXPECT_NO_FATAL_FAILURE(dm_easy_mesh_t::string_to_macbytes(key, nullptr));
+}
+
+TEST(dm_easy_mesh_t, string_to_macbytes_both_null_is_ignored)
+{
+    EXPECT_NO_FATAL_FAILURE(dm_easy_mesh_t::string_to_macbytes(nullptr, nullptr));
+}
+
+TEST(dm_easy_mesh_t, string_to_macbytes_valid_key_still_converts)
+{
+    const unsigned char expected[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
+    char colon[] = "AA:BB:CC:DD:EE:01";
+    char plain[] = "aabbccddee01";
+    mac_address_t bmac;
+
+    memset(bmac, 0, sizeof(bmac));
+    dm_easy_mesh_t::string_to_macbytes(colon, bmac);
+    EXPECT_EQ(memcmp(bmac, expected, sizeof(expected)), 0);
+
+    memset(bmac, 0, sizeof(bmac));
+    dm_easy_mesh_t::string_to_macbytes(plain, bmac);
+    EXPECT_EQ(memcmp(bmac, expected, sizeof(expected)), 0);
+}
+
+/*
+ * dm_easy_mesh_t::print_config(): every count the function loops over is limited to its array capacity.
+ *
+ * print_config() only logs, so each case captures stdout and counts the lines it printed: with a declared count at capacity,
+ * one above it and far above it, exactly `capacity` entries must be logged (and the valid ones must be among them).
+ * The object is a heap allocation, so a read past its end is reported by AddressSanitizer as well.
+ */
+namespace {
+size_t count_lines_with(const std::string &out, const std::string &needle) {
+    size_t n = 0;
+    for (size_t pos = out.find(needle); pos != std::string::npos; pos = out.find(needle, pos + needle.size())) {
+        n++;
+    }
+    return n;
+}
+
+/* the numbers in "channels=[36 36 ... ]" of the first channel scan line */
+size_t channels_logged(const std::string &out) {
+    size_t begin = out.find("channels=[");
+    if (begin == std::string::npos) {
+        return 0;
+    }
+    begin += strlen("channels=[");
+    size_t end = out.find(']', begin);
+    size_t n = 0;
+    for (size_t i = begin; i < end; i++) {
+        if (out[i] == ' ') {
+            n++;
+        }
+    }
+    return n;
+}
+
+std::string print_config_output(dm_easy_mesh_t *mesh) {
+    testing::internal::CaptureStdout();
+    mesh->print_config();
+    return testing::internal::GetCapturedStdout();
+}
+
+/* one radio capability entry with `op_classes_num` scan op classes of `channels_num` channels (36) each */
+void fill_scan_cap(dm_easy_mesh_t *mesh, unsigned int radio, unsigned int op_classes_num, unsigned int channels_num) {
+    em_channel_scan_cap_radio_t *scan = &mesh->m_radio_cap[radio].get_radio_cap_info()->ch_scan;
+    scan->op_classes_num = static_cast<unsigned char>(op_classes_num);
+    for (unsigned int k = 0; k < EM_MAX_OPCLASS; k++) {
+        scan->op_classes[k].op_class = 115;
+        scan->op_classes[k].num = static_cast<unsigned char>(channels_num);
+        for (unsigned int c = 0; c < EM_MAX_CHANNELS_IN_LIST; c++) {
+            scan->op_classes[k].channels.channel[c] = 36;
+        }
+    }
+}
+}  // namespace
+
+TEST(dm_easy_mesh_t, print_config_netSsidCountIsLimitedToTheArray) {
+    for (unsigned int count : { static_cast<unsigned int>(EM_MAX_NET_SSIDS), EM_MAX_NET_SSIDS + 1u, 100u, 0xFFFFFFFFu }) {
+        std::unique_ptr<dm_easy_mesh_t> mesh(new dm_easy_mesh_t());
+        mesh->init();
+        for (unsigned int i = 0; i < EM_MAX_NET_SSIDS; i++) {
+            snprintf(mesh->m_network_ssid[i].m_network_ssid_info.ssid, sizeof(mesh->m_network_ssid[i].m_network_ssid_info.ssid), "SSID_%u", i);
+        }
+        mesh->m_num_net_ssids = count;
+        std::string out = print_config_output(mesh.get());
+        EXPECT_EQ(count_lines_with(out, "Data Model SSID["), static_cast<size_t>(EM_MAX_NET_SSIDS)) << "count " << count;
+        EXPECT_NE(out.find("SSID_0"), std::string::npos) << "count " << count;
+        EXPECT_NE(out.find("SSID_4"), std::string::npos) << "count " << count;
+        mesh->deinit();
+    }
+}
+
+TEST(dm_easy_mesh_t, print_config_bssCountIsLimitedToTheArray) {
+    for (unsigned int count : { static_cast<unsigned int>(EM_MAX_BSSS), EM_MAX_BSSS + 1u, 1000u, 0xFFFFFFFFu }) {
+        std::unique_ptr<dm_easy_mesh_t> mesh(new dm_easy_mesh_t());
+        mesh->init();
+        mesh->m_num_bss = count;
+        std::string out = print_config_output(mesh.get());
+        EXPECT_EQ(count_lines_with(out, "Radio Mac : "), static_cast<size_t>(EM_MAX_BSSS)) << "count " << count;
+        mesh->deinit();
+    }
+}
+
+/* the radio list and the radio capability list share m_num_radios */
+TEST(dm_easy_mesh_t, print_config_radioCountIsLimitedToTheArrays) {
+    for (unsigned int count : { static_cast<unsigned int>(EM_MAX_BANDS), EM_MAX_BANDS + 1u, 100u, 0xFFFFFFFFu }) {
+        std::unique_ptr<dm_easy_mesh_t> mesh(new dm_easy_mesh_t());
+        mesh->init();
+        mesh->m_num_radios = count;
+        std::string out = print_config_output(mesh.get());
+        EXPECT_EQ(count_lines_with(out, "Radio Mac: "), static_cast<size_t>(EM_MAX_BANDS)) << "count " << count;
+        EXPECT_EQ(count_lines_with(out, "Cap Radio["), static_cast<size_t>(EM_MAX_BANDS)) << "count " << count;
+        mesh->deinit();
+    }
+}
+
+TEST(dm_easy_mesh_t, print_config_scanOpClassCountIsLimitedToTheArray) {
+    for (unsigned int count : { static_cast<unsigned int>(EM_MAX_OPCLASS), EM_MAX_OPCLASS + 1u, 255u }) {
+        std::unique_ptr<dm_easy_mesh_t> mesh(new dm_easy_mesh_t());
+        mesh->init();
+        mesh->m_num_radios = 1;
+        fill_scan_cap(mesh.get(), 0, count, 4);
+        std::string out = print_config_output(mesh.get());
+        EXPECT_EQ(count_lines_with(out, "ch_scan op_class["), static_cast<size_t>(EM_MAX_OPCLASS)) << "count " << count;
+        EXPECT_NE(out.find("ch_scan op_class[63]"), std::string::npos) << "count " << count;
+        EXPECT_EQ(out.find("ch_scan op_class[64]"), std::string::npos) << "count " << count;
+        mesh->deinit();
+    }
+}
+
+TEST(dm_easy_mesh_t, print_config_scanChannelCountIsLimitedToTheArray) {
+    for (unsigned int count : { static_cast<unsigned int>(EM_MAX_CHANNELS_IN_LIST), EM_MAX_CHANNELS_IN_LIST + 1u, 255u }) {
+        std::unique_ptr<dm_easy_mesh_t> mesh(new dm_easy_mesh_t());
+        mesh->init();
+        mesh->m_num_radios = 1;
+        fill_scan_cap(mesh.get(), 0, 1, count);
+        std::string out = print_config_output(mesh.get());
+        EXPECT_EQ(channels_logged(out), static_cast<size_t>(EM_MAX_CHANNELS_IN_LIST)) << "count " << count;
+        mesh->deinit();
+    }
+}
+
+/* counts that fit are logged completely */
+TEST(dm_easy_mesh_t, print_config_countsWithinCapacityAreLoggedCompletely) {
+    std::unique_ptr<dm_easy_mesh_t> mesh(new dm_easy_mesh_t());
+    mesh->init();
+    for (unsigned int i = 0; i < 3; i++) {
+        snprintf(mesh->m_network_ssid[i].m_network_ssid_info.ssid, sizeof(mesh->m_network_ssid[i].m_network_ssid_info.ssid), "SSID_%u", i);
+    }
+    mesh->m_num_net_ssids = 3;
+    mesh->m_num_bss = 2;
+    mesh->m_num_radios = 2;
+    fill_scan_cap(mesh.get(), 0, 5, 7);
+    fill_scan_cap(mesh.get(), 1, 5, 7);
+    std::string out = print_config_output(mesh.get());
+    EXPECT_EQ(count_lines_with(out, "Data Model SSID["), 3u);
+    EXPECT_EQ(count_lines_with(out, "Radio Mac : "), 2u);
+    EXPECT_EQ(count_lines_with(out, "Radio Mac: "), 2u);
+    EXPECT_EQ(count_lines_with(out, "Cap Radio["), 2u);
+    EXPECT_EQ(count_lines_with(out, "ch_scan op_class["), 10u);
+    EXPECT_EQ(channels_logged(out), 7u);
+    mesh->deinit();
 }

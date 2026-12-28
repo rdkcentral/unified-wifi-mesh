@@ -38,6 +38,7 @@
 #define DEVICE_WIFI_DATAELEMENTS_FAILED_CONNECTION               "Device.WiFi.DataElements.FailedConnectionEvent.FailedConnection!"
 #define DEVICE_WIFI_DATAELEMENTS_NETWORK_METRICS_UPDATED         "Device.WiFi.DataElements.Network.X_AIRTIES_MetricsUpdated!"
 #define DEVICE_WIFI_DATAELEMENTS_DISASSOCIATION                  "Device.WiFi.DataElements.DisassociationEvent.Disassociated!"
+#define DEVICE_WIFI_DATAELEMENTS_BACKHAUL_CHANGE                 "Device.WiFi.DataElements.Network.BackhaulChange!"
 
 #define LIST_OF_DEFINITION_NAME "List_Of_Def"
 #define MAX_NUM_OF_OBJECTS_NAME "Num_Of_Objects"
@@ -229,6 +230,15 @@ typedef struct {
 #define DE_XETH_IF_ERRSSNT      DE_XETH_IF_STATS        "ErrorsSent"
 #define DE_XETH_IF_ERRSRCV      DE_XETH_IF_STATS        "ErrorsReceived"
 #define DE_XETH_IF_MCPCKTSRCV   DE_XETH_IF_STATS        "MulticastPacketsReceived"
+#define DE_XETH_IF_DEVNOE       DE_XETH_IF              "DeviceNumberOfEntries"
+#define DE_XETH_IF_DEV          DE_XETH_IF              "Device.{i}."
+#define DE_XETH_IF_DEV_TABLE    DE_XETH_IF              "Device.{i}"
+#define DE_XETH_IF_DEV_MACADDR  DE_XETH_IF_DEV          "MACAddress"
+#define DE_XETH_IF_APDEVNOE     DE_XETH_IF              "APDeviceNumberOfEntries"
+#define DE_XETH_IF_APDEV        DE_XETH_IF              "APDevice.{i}."
+#define DE_XETH_IF_APDEV_TABLE  DE_XETH_IF              "APDevice.{i}"
+#define DE_XETH_IF_APDEV_MAC    DE_XETH_IF_APDEV        "MACAddress"
+#define DE_XETH_IF_APDEV_UPSTRM DE_XETH_IF_APDEV        "Upstream"
 /* Device.WiFi.DataElements.Network.Device.CACStatus */
 #define DE_DEVICE_CACSTAT       DE_NETWORK_DEVICE       "CACStatus.{i}."
 #define DE_CACSTAT_TABLE        DE_NETWORK_DEVICE       "CACStatus.{i}"

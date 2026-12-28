@@ -1039,10 +1039,13 @@ bool ec_ctrl_configurator_t::handle_recfg_announcement(ec_frame_t *encap_frame, 
         em_printfout("Malformed Reconfiguration Authentication Announcement frame");
         return false;
     }
+    if (len < EC_FRAME_BASE_SIZE) {
+        em_printfout("Malformed Reconfiguration Authentication Announcement frame length: %zu", len);
+        return false;
+    }
     std::string enrollee_mac = util::mac_to_string(sa);
 
-
-    size_t attrs_len = len - EC_FRAME_BASE_SIZE;
+    size_t attrs_len = static_cast<size_t>(len) - EC_FRAME_BASE_SIZE;
 
     ec_frame_t *frame = reinterpret_cast<ec_frame_t *>(encap_frame);
     auto conf_c_sign_key_attr = ec_util::get_attrib(frame->attributes, attrs_len, ec_attrib_id_C_sign_key_hash);

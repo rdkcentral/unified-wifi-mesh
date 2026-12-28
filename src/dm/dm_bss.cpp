@@ -76,6 +76,10 @@ int dm_bss_t::decode(const cJSON *obj, void *parent_id)
         snprintf(m_bss_info.timestamp, sizeof(m_bss_info.timestamp), "%s", cJSON_GetStringValue(tmp));
     }
 
+    if ((tmp = cJSON_GetObjectItem(obj, "VapMode")) != NULL) {
+        m_bss_info.vap_mode = static_cast<em_vap_mode_t>(tmp->valueint);
+    }
+
     if ((tmp = cJSON_GetObjectItem(obj, "UnicastBytesReceived")) != NULL) {
         m_bss_info.unicast_bytes_rcvd = static_cast<unsigned int> (tmp->valuedouble);
     }
@@ -188,7 +192,7 @@ void dm_bss_t::encode(cJSON *obj, bool summary)
 {
     mac_addr_str_t  mac_str;
     unsigned short i;
-	em_short_string_t	haul_type_str;
+	em_short_string_t       haul_type_str = {0};
 
     dm_easy_mesh_t::macbytes_to_string(m_bss_info.bssid.mac, mac_str);
     cJSON_AddStringToObject(obj, "BSSID", mac_str);
@@ -252,14 +256,17 @@ void dm_bss_t::encode(cJSON *obj, bool summary)
     cJSON_AddBoolToObject(obj, "TransmittedBSSID", m_bss_info.transmitted_bssid);
 
     cJSON *fronthaul_akmsArray = cJSON_CreateArray();
-    for (i = 0; i < m_bss_info.num_fronthaul_akms; i++) {
+    unsigned int num_fronthaul_akms = m_bss_info.num_fronthaul_akms > EM_MAX_AKMS ? EM_MAX_AKMS : m_bss_info.num_fronthaul_akms;
+    unsigned int num_backhaul_akms = m_bss_info.num_backhaul_akms > EM_MAX_AKMS ? EM_MAX_AKMS : m_bss_info.num_backhaul_akms;
+
+    for (i = 0; i < num_fronthaul_akms; i++) {
         cJSON_AddItemToArray(fronthaul_akmsArray, cJSON_CreateString(m_bss_info.fronthaul_akm[i]));
     }
     // Add the array to the object
     cJSON_AddItemToObject(obj, "FronthaulAKMsAllowed", fronthaul_akmsArray);
 
     cJSON *backhaul_akmsArray = cJSON_CreateArray();
-    for (i = 0; i < m_bss_info.num_backhaul_akms; i++) {
+    for (i = 0; i < num_backhaul_akms; i++) {
         cJSON_AddItemToArray(backhaul_akmsArray, cJSON_CreateString(m_bss_info.backhaul_akm[i]));
     }
 
@@ -267,10 +274,11 @@ void dm_bss_t::encode(cJSON *obj, bool summary)
     cJSON_AddItemToObject(obj, "BackhaulAKMsAllowed", backhaul_akmsArray);
 
     // Add vendor elements (ExtraVendorIEs) as hex string
-    char vendor_ies[2 * m_bss_info.vendor_elements_len + 1] = {0};
-    if (m_bss_info.vendor_elements_len > 0) {
+    size_t vendor_elements_len = m_bss_info.vendor_elements_len > sizeof(m_bss_info.vendor_elements) ? sizeof(m_bss_info.vendor_elements) : m_bss_info.vendor_elements_len;
+    char vendor_ies[2 * vendor_elements_len + 1] = {0};
+    if (vendor_elements_len > 0) {
         memset(vendor_ies, 0, sizeof(vendor_ies));
-        for (unsigned int i = 0; i < m_bss_info.vendor_elements_len; i++) {
+        for (unsigned int i = 0; i < vendor_elements_len; i++) {
             unsigned int offset = i * 2;
             snprintf(vendor_ies + offset, sizeof(vendor_ies) - offset, "%02x", m_bss_info.vendor_elements[i]);
         }

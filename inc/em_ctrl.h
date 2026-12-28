@@ -498,6 +498,7 @@ public:
 	void handle_sta_cap_update(em_bus_event_t *evt);
 	void handle_sta_mld_update(em_bus_event_t *evt);
 	void handle_ap_mld_update(em_bus_event_t *evt);
+	void handle_bsta_mld_update(em_bus_event_t *evt);
 	void handle_topo_publish(em_bus_event_t *evt);
 
 	/**!
@@ -612,6 +613,20 @@ public:
 	 * @note Ensure that the event structure is properly initialized before calling this function.
 	 */
 	void handle_beacon_metrics_query(em_bus_event_t *evt);
+
+	/**!
+	 * @brief Handles the backhaul steering request event.
+	 *
+	 * @param[in] evt Pointer to the bus event containing backhaul steering parameters.
+	 */
+	void handle_backhaul_steer(em_bus_event_t *evt);
+
+	/**!
+	 * @brief Publishes the Backhaul Steering outcome as the BackhaulChange event.
+	 *
+	 * @param[in] evt Bus event carrying an em_bh_steer_result_t.
+	 */
+	void handle_bh_steer_result(em_bus_event_t *evt);
 
 	/**!
 	 * @brief 

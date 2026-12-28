@@ -47,6 +47,7 @@ endif
 onewifi_em_ctrl_SOURCES =  \
      $(top_srcdir)/src/em/em.cpp \
      $(top_srcdir)/src/em/em_mgr.cpp \
+     $(top_srcdir)/src/em/em_bh_arbitration.cpp \
      $(top_srcdir)/src/em/em_msg.cpp \
      $(top_srcdir)/src/em/em_onewifi.cpp \
      $(top_srcdir)/src/em/em_sm.cpp \
@@ -107,6 +108,7 @@ onewifi_em_ctrl_SOURCES =  \
      $(top_srcdir)/src/cmd/em_cmd_get_mld_config.cpp \
      $(top_srcdir)/src/cmd/em_cmd_bsta_cap.cpp \
      $(top_srcdir)/src/cmd/em_cmd_unassoc_sta_query.cpp \
+     $(top_srcdir)/src/cmd/em_cmd_backhaul_steer.cpp \
      $(top_srcdir)/src/ctrl/dm_easy_mesh_ctrl.cpp \
      $(top_srcdir)/src/ctrl/em_cmd_ctrl.cpp \
      $(top_srcdir)/src/ctrl/em_ctrl.cpp \
@@ -257,6 +259,8 @@ onewifi_em_ctrl_test_SOURCES = $(onewifi_em_ctrl_SOURCES) \
 	$(top_srcdir)/tests/test_l1_em_ctrl.cpp \
 	$(top_srcdir)/tests/test_l1_dm_easy_mesh_list.cpp \
 	$(top_srcdir)/tests/test_l1_akms_allowed.cpp \
+	$(top_srcdir)/tests/test_l1_dm_bss_encode.cpp \
+	$(top_srcdir)/tests/test_l1_em_mgr_create_node.cpp \
 	$(top_srcdir)/tests/test_l1_cmd_clientsteer.cpp \
 	$(top_srcdir)/tests/test_l1_analyze_remove_device.cpp \
 	$(top_srcdir)/tests/test_l1_cmd_steerwifibh.cpp \
@@ -266,7 +270,8 @@ onewifi_em_ctrl_test_SOURCES = $(onewifi_em_ctrl_SOURCES) \
 	$(top_srcdir)/tests/test_l1_wf6ap_tget_params.cpp \
 	$(top_srcdir)/tests/test_l1_radio_get_inner.cpp \
 	$(top_srcdir)/tests/test_l1_bstamld_get_inner.cpp \
-	$(top_srcdir)/tests/test_l1_cmd_disassociate.cpp
+	$(top_srcdir)/tests/test_l1_cmd_disassociate.cpp \
+	$(top_srcdir)/tests/test_l1_em_cmd_backhaul_steer.cpp
 
 onewifi_em_ctrl_test_CPPFLAGS = $(onewifi_em_ctrl_CPPFLAGS) \
                                 -I$(PKG_CONFIG_SYSROOT_DIR)$(includedir)/gtest \

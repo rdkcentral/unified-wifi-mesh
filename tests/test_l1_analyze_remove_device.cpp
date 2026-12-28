@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 #include "em_ctrl.h"
+#include "em_cmd.h"
 
 /*
  * dm_easy_mesh_ctrl_t::analyze_remove_device() input validation and capacity checks.

@@ -24,10 +24,19 @@
 
 class em_steering_t {
 
-    unsigned int m_client_steering_req_tx_cnt;
-    unsigned int m_client_assoc_ctrl_req_tx_cnt;
+	unsigned int m_client_steering_req_tx_cnt;
+	unsigned int m_client_assoc_ctrl_req_tx_cnt;
 
-    
+	// BH Steering pending context: on the agent the steer handed to OneWifi, on the
+	// controller the request whose response is awaited.
+	// The steer is tracked on its own: other messages change the state of the node while it runs.
+	// Start, result and timeout all run on the manager thread.
+	bool          m_bh_steer_in_progress;
+	mac_address_t m_bh_steer_pending_sta_mac;
+	bssid_t       m_bh_steer_pending_bssid;
+	unsigned char m_bh_steer_pending_op_class;
+	unsigned char m_bh_steer_pending_channel;
+
 	/**!
 	 * @brief Sends a client steering request message.
 	 *
@@ -40,7 +49,59 @@ class em_steering_t {
 	 * @note Ensure that the client is ready to receive the steering request before calling this function.
 	 */
 	int send_client_steering_req_msg();
-    
+
+	/**!
+	 * @brief Sends a 1905 Backhaul Steering Request message.
+	 *
+	 * @returns int bytes sent on success, -1 on failure.
+	 */
+	int send_bh_steering_req_msg();
+
+	/**!
+	 * @brief Sends a 1905 Backhaul Steering Response message (agent side).
+	 *
+	 * @param[in] sta_mac      Backhaul STA MAC address.
+	 * @param[in] target_bssid Target BSSID from the steering request.
+	 * @param[in] result_code  0x00 = success, 0x01 = failure.
+	 * @param[in] error_reason Error Code TLV Reason_Code per 17.2.36
+	 *                         (0x04/0x05/0x06). Only used when result_code == 0x01.
+	 *
+	 * @returns int bytes sent on success, -1 on failure.
+	 */
+	int send_bh_steering_rsp_msg(mac_address_t sta_mac, unsigned char *target_bssid,
+		unsigned char result_code, unsigned char error_reason = 0x00);
+
+	/**!
+	 * @brief Handles a received Backhaul Steering Request (agent side).
+	 *
+	 * @param[in] buff Buffer containing the raw message.
+	 * @param[in] len Length of the message.
+	 *
+	 * @returns int 0 on success, -1 on failure.
+	 */
+	int handle_bh_steering_req(unsigned char *buff, unsigned int len);
+
+	/**!
+	 * @brief Handles a received Backhaul Steering Response.
+	 *
+	 * @param[in] buff Buffer containing the raw message.
+	 * @param[in] len Length of the message.
+	 *
+	 * @returns int 0 on success, -1 on failure.
+	 */
+	int handle_bh_steering_rsp(unsigned char *buff, unsigned int len);
+
+	/**!
+	 * @brief Sends a 1905 ACK message from the controller to the agent.
+	 *
+	 * Used after the controller receives a Backhaul Steering Response
+	 *
+	 * @param[in] msg_id CMDU message ID of the Response being acknowledged.
+	 *
+	 * @returns int bytes sent on success, -1 on failure.
+	 */
+	int send_1905_ack_to_agent(unsigned short msg_id);
+
 	/**!
 	 * @brief Sends a client association control request message.
 	 *
@@ -236,7 +297,7 @@ class em_steering_t {
 	short create_btm_request_tlv(unsigned char *buff);
 
 public:
-	
+
 	/**!
 	 * @brief Retrieves the manager instance.
 	 *
@@ -317,6 +378,77 @@ public:
 
 public:
 
+	/**!
+	 * @brief Delivers a BH Steering result received from OneWifi via AssociationStatus.
+	 *
+	 * Called when an AssociationStatus event arrives while BH Steering is in flight.
+	 * Cancels the 10-second timeout and sends the actual BH Steering Response based on
+	 * the connection outcome.
+	 *
+	 * @param[in] connected_bssid BSSID that the backhaul STA connected to (or attempted).
+	 * @param[in] connect_status  Raw wifi_connection_status_t value from OneWifi.
+	 *
+	 * @returns true  if this node had a pending BH steer and handled the result.
+	 * @returns false if no BH steer is in flight on this node (caller should try next node).
+	 */
+	bool handle_bh_steer_result(const bssid_t connected_bssid, int connect_status);
+
+	/**!
+	 * @brief Ends the BH steer in progress with a failure BH Steering Response.
+	 *
+	 * Used when no result will come from OneWifi: the orchestration timer expired,
+	 * the request could not be handed over, or a new request replaced the steer.
+	 * Does nothing when no steer is in progress.
+	 */
+	void handle_bh_steer_timeout();
+
+	/**!
+	 * @brief Tells whether a request repeats the BH steer in progress.
+	 *
+	 * @param[in] bh_req The request received from the controller.
+	 *
+	 * @returns true when STA, target BSSID, operating class and channel match the steer in progress.
+	 */
+	bool is_bh_steer_repeated(const em_bh_steering_req_t *bh_req);
+
+	/**!
+	 * @brief Records a Backhaul Steering Request as the steer in progress.
+	 *
+	 * A steer still in progress is replaced and answered as failed.
+	 *
+	 * @param[in] bh_req The request received from the controller.
+	 */
+	void begin_bh_steer(const em_bh_steering_req_t *bh_req);
+
+	/**!
+	 * @brief Controller: starts the wait for the Backhaul Steering Response of a request.
+	 *
+	 * @param[in] sta_mac      Backhaul STA of the request.
+	 * @param[in] target_bssid Target BSS of the request.
+	 */
+	void begin_bh_steer_wait(const mac_address_t sta_mac, const bssid_t target_bssid);
+
+	/**!
+	 * @brief Controller: ends the wait when the result belongs to the request in progress.
+	 *
+	 * @param[in] sta_mac      Backhaul STA of the result.
+	 * @param[in] target_bssid Target BSS of the result.
+	 *
+	 * @returns true when this node waited for this result.
+	 */
+	bool end_bh_steer_wait(const mac_address_t sta_mac, const bssid_t target_bssid);
+
+	/**!
+	 * @brief Tells whether a BH steer waits for its result.
+	 *
+	 * @returns true while a BH steer is in progress.
+	 */
+	bool is_bh_steer_in_progress() { return m_bh_steer_in_progress; }
+
+	/**!
+	 * @brief Ends the pending BH steer and takes the node out of the pending state.
+	 */
+	void end_bh_steer();
     
 	/**!
 	 * @brief Retrieves the client steering request transmission count.

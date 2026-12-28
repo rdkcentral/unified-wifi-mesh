@@ -21,6 +21,7 @@
 #include <arpa/inet.h>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <stdio.h>
 #include <string.h>
@@ -57,6 +58,8 @@ public:
     void set_state(em_state_t state) override { m_state = state; }
 
     using em_metrics_t::handle_unassoc_sta_link_metrics_tlv;
+    using em_metrics_t::create_assoc_sta_link_metrics_tlv;
+    using em_metrics_t::create_assoc_ext_sta_link_metrics_tlv;
 
     int send_frame(unsigned char* /*buff*/, unsigned int /*len*/, bool /*multicast*/ = false) override {
         // Dummy: do nothing and pretend success. 
@@ -627,6 +630,123 @@ TEST_F(EmMetricsTest, UnassocStaLinkMetrics_ZeroStaThenOneSta)
     emMetrics->process_msg(response.data(), static_cast<unsigned int>(response.size()));
 
     EXPECT_EQ(dm.m_num_unassoc_sta_metrics, 1u);
+}
+
+/*
+ * STA_MAC of the Associated STA Link Metrics (17.2.24) and Extended Link Metrics (17.2.62) TLVs.
+ * For an MLD client it is the Affiliated STA MAC on the reported BSSID (link_mac); id stays the
+ * Client MLD MAC. For a non-MLD client link_mac is zero and STA_MAC is id.
+ */
+static const mac_address_t link_metrics_sta_id   = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01};
+static const mac_address_t link_metrics_link_mac = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02};
+static const mac_address_t link_metrics_bssid    = {0x02, 0x11, 0x22, 0x33, 0x44, 0x66};
+
+static std::unique_ptr<dm_sta_t> make_link_metrics_sta(bool mld)
+{
+    em_sta_info_t info;
+    std::memset(&info, 0, sizeof(info));
+    std::memcpy(info.id, link_metrics_sta_id, sizeof(mac_address_t));
+    std::memcpy(info.bssid, link_metrics_bssid, sizeof(mac_address_t));
+    if (mld) {
+        std::memcpy(info.link_mac, link_metrics_link_mac, sizeof(mac_address_t));
+    }
+    info.rcpi = 0x96;
+    info.est_dl_rate = 1200;
+    info.last_dl_rate = 2400;
+    return std::unique_ptr<dm_sta_t>(new dm_sta_t(&info));
+}
+
+/**
+ * @brief Associated STA Link Metrics TLV of an MLD client carries the Affiliated STA MAC
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Build the TLV for a STA whose link_mac is set | id = 02:aa:bb:cc:dd:01, link_mac = 02:aa:bb:cc:dd:02 | STA_MAC = link_mac (not id), one BSSID entry with the STA's BSSID, rate and RCPI | Should Pass |
+ */
+TEST_F(EmMetricsTest, AssocStaLinkMetricsTlv_MldStaReportsLinkMac)
+{
+    std::unique_ptr<dm_sta_t> sta = make_link_metrics_sta(true);
+    unsigned char buff[64] = {};
+
+    short len = emMetrics->create_assoc_sta_link_metrics_tlv(buff, sta->m_sta_info.id, sta.get());
+
+    auto *tlv = reinterpret_cast<em_assoc_sta_link_metrics_t *>(buff);
+    ASSERT_EQ(len, static_cast<short>(sizeof(em_assoc_sta_link_metrics_t) + sizeof(em_assoc_link_metrics_t)));
+    EXPECT_EQ(std::memcmp(tlv->sta_mac, link_metrics_link_mac, sizeof(mac_address_t)), 0);
+    EXPECT_NE(std::memcmp(tlv->sta_mac, link_metrics_sta_id, sizeof(mac_address_t)), 0);
+    EXPECT_EQ(tlv->num_bssids, 1);
+    EXPECT_EQ(std::memcmp(tlv->assoc_link_metrics[0].bssid, link_metrics_bssid, sizeof(bssid_t)), 0);
+    EXPECT_EQ(ntohl(tlv->assoc_link_metrics[0].est_mac_data_rate_dl), 1200u);
+    EXPECT_EQ(tlv->assoc_link_metrics[0].rcpi, 0x96);
+}
+
+/**
+ * @brief Associated STA Link Metrics TLV of a non-MLD client carries its STA MAC
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Build the TLV for a STA whose link_mac is zero | id = 02:aa:bb:cc:dd:01, link_mac = 00:00:00:00:00:00 | STA_MAC = id, one BSSID entry | Should Pass |
+ */
+TEST_F(EmMetricsTest, AssocStaLinkMetricsTlv_NonMldStaReportsStaMac)
+{
+    std::unique_ptr<dm_sta_t> sta = make_link_metrics_sta(false);
+    unsigned char buff[64] = {};
+
+    short len = emMetrics->create_assoc_sta_link_metrics_tlv(buff, sta->m_sta_info.id, sta.get());
+
+    auto *tlv = reinterpret_cast<em_assoc_sta_link_metrics_t *>(buff);
+    ASSERT_EQ(len, static_cast<short>(sizeof(em_assoc_sta_link_metrics_t) + sizeof(em_assoc_link_metrics_t)));
+    EXPECT_EQ(std::memcmp(tlv->sta_mac, link_metrics_sta_id, sizeof(mac_address_t)), 0);
+    EXPECT_EQ(tlv->num_bssids, 1);
+    EXPECT_EQ(std::memcmp(tlv->assoc_link_metrics[0].bssid, link_metrics_bssid, sizeof(bssid_t)), 0);
+}
+
+/**
+ * @brief Associated STA Extended Link Metrics TLV of an MLD client carries the Affiliated STA MAC
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Build the TLV for a STA whose link_mac is set | id = 02:aa:bb:cc:dd:01, link_mac = 02:aa:bb:cc:dd:02 | STA_MAC = link_mac (not id), one BSSID entry with the STA's BSSID and rate | Should Pass |
+ */
+TEST_F(EmMetricsTest, AssocStaExtLinkMetricsTlv_MldStaReportsLinkMac)
+{
+    std::unique_ptr<dm_sta_t> sta = make_link_metrics_sta(true);
+    unsigned char buff[64] = {};
+
+    short len = emMetrics->create_assoc_ext_sta_link_metrics_tlv(buff, sta->m_sta_info.id, sta.get());
+
+    auto *tlv = reinterpret_cast<em_assoc_sta_ext_link_metrics_t *>(buff);
+    ASSERT_EQ(len, static_cast<short>(sizeof(em_assoc_sta_ext_link_metrics_t) + sizeof(em_assoc_ext_link_metrics_t)));
+    EXPECT_EQ(std::memcmp(tlv->sta_mac, link_metrics_link_mac, sizeof(mac_address_t)), 0);
+    EXPECT_NE(std::memcmp(tlv->sta_mac, link_metrics_sta_id, sizeof(mac_address_t)), 0);
+    EXPECT_EQ(tlv->num_bssids, 1);
+    EXPECT_EQ(std::memcmp(tlv->assoc_ext_link_metrics[0].bssid, link_metrics_bssid, sizeof(bssid_t)), 0);
+    EXPECT_EQ(ntohl(tlv->assoc_ext_link_metrics[0].last_data_dl_rate), 2400u);
+}
+
+/**
+ * @brief Associated STA Extended Link Metrics TLV of a non-MLD client carries its STA MAC
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :----: | --------- | ---------- |-------------- | ----- |
+ * | 01 | Build the TLV for a STA whose link_mac is zero | id = 02:aa:bb:cc:dd:01, link_mac = 00:00:00:00:00:00 | STA_MAC = id, one BSSID entry | Should Pass |
+ */
+TEST_F(EmMetricsTest, AssocStaExtLinkMetricsTlv_NonMldStaReportsStaMac)
+{
+    std::unique_ptr<dm_sta_t> sta = make_link_metrics_sta(false);
+    unsigned char buff[64] = {};
+
+    short len = emMetrics->create_assoc_ext_sta_link_metrics_tlv(buff, sta->m_sta_info.id, sta.get());
+
+    auto *tlv = reinterpret_cast<em_assoc_sta_ext_link_metrics_t *>(buff);
+    ASSERT_EQ(len, static_cast<short>(sizeof(em_assoc_sta_ext_link_metrics_t) + sizeof(em_assoc_ext_link_metrics_t)));
+    EXPECT_EQ(std::memcmp(tlv->sta_mac, link_metrics_sta_id, sizeof(mac_address_t)), 0);
+    EXPECT_EQ(tlv->num_bssids, 1);
+    EXPECT_EQ(std::memcmp(tlv->assoc_ext_link_metrics[0].bssid, link_metrics_bssid, sizeof(bssid_t)), 0);
 }
 
 /**

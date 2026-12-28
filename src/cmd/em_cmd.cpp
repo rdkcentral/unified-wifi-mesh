@@ -486,6 +486,11 @@ void em_cmd_t::init()
             m_svc = em_service_type_ctrl;
             break;
 
+        case em_cmd_type_backhaul_steer:
+            strncpy(m_name, "steer_backhaul", strlen("steer_backhaul") + 1);
+            m_svc = em_service_type_ctrl;
+            break;
+
         default:
             snprintf(m_name, sizeof(m_name), "%s", "unknown");
             m_svc = em_service_type_none;
@@ -543,6 +548,10 @@ const char *em_cmd_t::get_bus_event_type_str(em_bus_event_type_t type)
         BUS_EVENT_TYPE_2S(em_bus_event_type_client_assoc_ctrl_req)
         BUS_EVENT_TYPE_2S(em_bus_event_type_beacon_query)
         BUS_EVENT_TYPE_2S(em_bus_event_type_set_bh_cfg)
+        BUS_EVENT_TYPE_2S(em_bus_event_type_backhaul_steer)
+        BUS_EVENT_TYPE_2S(em_bus_event_type_bh_steer_result)
+        BUS_EVENT_TYPE_2S(em_bus_event_type_ap_mld_update)
+        BUS_EVENT_TYPE_2S(em_bus_event_type_bsta_mld_update)
        
         default:
            break;
@@ -625,6 +634,7 @@ const char *em_cmd_t::get_orch_op_str(dm_orch_type_t type)
         ORCH_TYPE_2S(dm_orch_type_vendor_data)
         ORCH_TYPE_2S(dm_orch_type_client_assoc)
         ORCH_TYPE_2S(dm_orch_type_beacon_query)
+        ORCH_TYPE_2S(dm_orch_type_backhaul_steer)
 
         default:
            break;
@@ -687,6 +697,7 @@ const char *em_cmd_t::get_cmd_type_str(em_cmd_type_t type)
         CMD_TYPE_2S(em_cmd_type_vendor_data)
         CMD_TYPE_2S(em_cmd_type_client_assoc_ctrl_req)
         CMD_TYPE_2S(em_cmd_type_set_bh_cfg)
+        CMD_TYPE_2S(em_cmd_type_backhaul_steer)
 
         default:
            break;
@@ -859,6 +870,8 @@ em_cmd_type_t em_cmd_t::bus_2_cmd_type(em_bus_event_type_t etype)
 
         case em_bus_event_type_set_bh_cfg:
             type = em_cmd_type_set_bh_cfg;
+        case em_bus_event_type_backhaul_steer:
+            type = em_cmd_type_backhaul_steer;
             break;
 
         default:
@@ -927,6 +940,10 @@ em_bus_event_type_t em_cmd_t::cmd_2_bus_event_type(em_cmd_type_t ctype)
 
         case em_cmd_type_client_assoc_ctrl_req:
             type = em_bus_event_type_client_assoc_ctrl_req;
+            break;
+
+        case em_cmd_type_backhaul_steer:
+            type = em_bus_event_type_backhaul_steer;
             break;
 
         default:
