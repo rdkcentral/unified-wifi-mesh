@@ -20,24 +20,13 @@
 #include <cstring>
 #include "em_configuration.h"
 
-namespace {
-
-size_t encode_bounded_ssid(char *dst, size_t dst_size, const char *src, unsigned char &out_len) {
-    size_t copy_len = strnlen(src, dst_size - 1);
-    memcpy(dst, src, copy_len);
-    dst[copy_len] = '\0';
-    out_len = static_cast<unsigned char>(copy_len + 1);
-    return copy_len;
-}
-
-}  // namespace
 
 TEST(OperationalBssTlvSsidTest, EmptySsid) {
     ssid_t dst;
     memset(dst, 0x5A, sizeof(dst));
     unsigned char encoded_len = 0;
 
-    size_t copied = encode_bounded_ssid(dst, sizeof(ssid_t), "", encoded_len);
+    size_t copied = em_configuration_t::encode_operational_bss_ssid(dst, sizeof(ssid_t), "", encoded_len);
     EXPECT_EQ(copied, 0u);
     EXPECT_EQ(dst[0], '\0');
     EXPECT_EQ(encoded_len, 1u);
@@ -49,7 +38,7 @@ TEST(OperationalBssTlvSsidTest, NormalSsid) {
     unsigned char encoded_len = 0;
 
     const char *src = "HomeMesh";
-    size_t copied = encode_bounded_ssid(dst, sizeof(ssid_t), src, encoded_len);
+    size_t copied = em_configuration_t::encode_operational_bss_ssid(dst, sizeof(ssid_t), src, encoded_len);
     EXPECT_EQ(copied, strlen(src));
     EXPECT_EQ(memcmp(dst, src, strlen(src)), 0);
     EXPECT_EQ(dst[strlen(src)], '\0');
@@ -65,7 +54,7 @@ TEST(OperationalBssTlvSsidTest, MaxThirtyTwoCharSsid) {
     memset(src, 'A', 32);
     src[32] = '\0';
 
-    size_t copied = encode_bounded_ssid(dst, sizeof(ssid_t), src, encoded_len);
+    size_t copied = em_configuration_t::encode_operational_bss_ssid(dst, sizeof(ssid_t), src, encoded_len);
     EXPECT_EQ(copied, 32u);
     EXPECT_EQ(memcmp(dst, src, 32), 0);
     EXPECT_EQ(dst[32], '\0');
@@ -80,7 +69,7 @@ TEST(OperationalBssTlvSsidTest, UnterminatedOverlongSsid) {
     char src[64];
     memset(src, 'B', sizeof(src));
 
-    size_t copied = encode_bounded_ssid(dst, sizeof(ssid_t), src, encoded_len);
+    size_t copied = em_configuration_t::encode_operational_bss_ssid(dst, sizeof(ssid_t), src, encoded_len);
     EXPECT_EQ(copied, sizeof(ssid_t) - 1);
     EXPECT_EQ(memcmp(dst, src, sizeof(ssid_t) - 1), 0);
     EXPECT_EQ(dst[sizeof(ssid_t) - 1], '\0');

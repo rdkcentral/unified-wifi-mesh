@@ -816,6 +816,15 @@ int em_configuration_t::send_topology_query_msg(unsigned short *query_id)
 	return static_cast<int> (len);
 }
 
+size_t em_configuration_t::encode_operational_bss_ssid(char *dst, size_t dst_size, const char *src, unsigned char &out_len)
+{
+    size_t copy_len = strnlen(src, dst_size - 1);
+    memcpy(dst, src, copy_len);
+    dst[copy_len] = '\0';
+    out_len = static_cast<unsigned char>(copy_len + 1);
+    return copy_len;
+}
+
 int em_configuration_t::create_operational_bss_tlv(unsigned char *buff)
 {
     em_tlv_t *tlv;
@@ -849,10 +858,7 @@ int em_configuration_t::create_operational_bss_tlv(unsigned char *buff)
         	}
         	radio->bss_num++;
         	memcpy(bss->bssid, dm->m_bss[j].m_bss_info.bssid.mac, sizeof(mac_address_t));
-        	size_t ssid_copy_len = strnlen(dm->m_bss[j].m_bss_info.ssid, sizeof(ssid_t) - 1);
-        	memcpy(bss->ssid, dm->m_bss[j].m_bss_info.ssid, ssid_copy_len);
-        	bss->ssid[ssid_copy_len] = '\0';
-        	bss->ssid_len = static_cast<unsigned char>(ssid_copy_len + 1);
+        	em_configuration_t::encode_operational_bss_ssid(bss->ssid, sizeof(ssid_t), dm->m_bss[j].m_bss_info.ssid, bss->ssid_len);
         	all_bss_len += static_cast<unsigned int> (sizeof(em_ap_operational_bss_t) + bss->ssid_len);
         	bss = reinterpret_cast<em_ap_operational_bss_t *>(reinterpret_cast<unsigned char *> (bss) + sizeof(em_ap_operational_bss_t) + bss->ssid_len);
 		}
