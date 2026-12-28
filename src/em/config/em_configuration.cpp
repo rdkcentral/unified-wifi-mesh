@@ -2499,7 +2499,8 @@ int em_configuration_t::handle_ap_operational_bss(unsigned char *buff, unsigned 
                 return -2;
             }
             dm_bss->m_bss_info.enabled = true;
-            strncpy(dm_bss->m_bss_info.timestamp, time_date, sizeof(em_long_string_t));
+            strncpy(dm_bss->m_bss_info.timestamp, time_date, sizeof(dm_bss->m_bss_info.timestamp) - 1);
+            dm_bss->m_bss_info.timestamp[sizeof(dm_bss->m_bss_info.timestamp) - 1] = '\0';
 
 			updated_at_least_one_bss = true;
 			
