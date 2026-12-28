@@ -3010,6 +3010,76 @@ em_bss_info_t* dm_easy_mesh_t::get_bsta_bss_info()
     return NULL;
 }
 
+em_bss_info_t* dm_easy_mesh_t::get_bss_info_for_freq(unsigned int freq, em_vap_mode_t vap_mode, em_haul_type_t haul_type)
+{
+    em_freq_band_t band;
+
+    if (freq >= 2400 && freq <= 2500) {
+        band = em_freq_band_24;
+    } else if (freq >= 5150 && freq <= 5895) {
+        band = em_freq_band_5;
+    } else if (freq >= 5925 && freq <= 7125) {
+        band = em_freq_band_6;
+    } else {
+        return NULL;
+    }
+
+    for (unsigned int i = 0; i < m_num_bss; i++) {
+        em_bss_info_t *bss_info = this->get_bss_info(i);
+        if (!bss_info) continue;
+        if (bss_info->id.haul_type != haul_type || bss_info->vap_mode != vap_mode) {
+            continue;
+        }
+        auto radio = this->get_radio(bss_info->ruid.mac);
+        if (!radio || !radio->m_radio_info.enabled || !bss_info->enabled) {
+            continue;
+        }
+        if (radio->m_radio_info.band != band) {
+            continue;
+        }
+        return bss_info;
+    }
+    return NULL;
+}
+
+em_bss_info_t* dm_easy_mesh_t::get_backhaul_bss_info_for_freq(unsigned int freq, em_vap_mode_t vap_mode)
+{
+    return get_bss_info_for_freq(freq, vap_mode, em_haul_type_backhaul);
+}
+
+em_bss_info_t* dm_easy_mesh_t::get_fronthaul_ap_bss_info_for_freq(unsigned int freq)
+{
+    return get_bss_info_for_freq(freq, em_vap_mode_ap, em_haul_type_fronthaul);
+}
+
+em_bss_info_t* dm_easy_mesh_t::get_bsta_bss_info_for_freq(unsigned int freq)
+{
+    return get_backhaul_bss_info_for_freq(freq, em_vap_mode_sta);
+}
+
+em_bss_info_t* dm_easy_mesh_t::get_fronthaul_ap_bss_info()
+{
+    for (unsigned int i = 0; i < m_num_bss; i++) {
+        em_bss_info_t *bss_info = get_bss_info(i);
+        if (bss_info == nullptr ||
+            bss_info->id.haul_type != em_haul_type_fronthaul ||
+            bss_info->vap_mode != em_vap_mode_ap ||
+            !bss_info->enabled) {
+            continue;
+        }
+        auto radio = get_radio(bss_info->ruid.mac);
+        if (radio != nullptr && radio->m_radio_info.enabled) {
+            return bss_info;
+        }
+    }
+    return nullptr;
+}
+
+em_bss_info_t* dm_easy_mesh_t::get_backhaul_ap_bss_info_for_freq(unsigned int freq)
+{
+    return get_backhaul_bss_info_for_freq(freq, em_vap_mode_ap);
+}
+
 em_bss_info_t* dm_easy_mesh_t::get_associated_bsta_bss_info()
 {
     for (unsigned int i = 0; i < m_num_bss; i++) {

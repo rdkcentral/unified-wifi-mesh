@@ -1361,6 +1361,63 @@ public:
 	em_bss_info_t* get_bsta_bss_info();
 
 	/**!
+	 * @brief Retrieves the enabled backhaul bSTA whose radio operates in the band of the given frequency.
+	 *
+	 * mt7996 only allows remain-on-channel on the radio a vif belongs to, so an off-channel
+	 * action frame (e.g. DPP Presence Announcement) must be sent from the bSTA of the matching band
+	 * (e.g. 5 GHz ch 44 / 149 -> 5 GHz bSTA).
+	 *
+	 * @param[in] freq Frequency in MHz.
+	 *
+	 * @returns A pointer to the em_bss_info_t structure, NULL if no bSTA of that band is found.
+	 */
+	em_bss_info_t* get_bsta_bss_info_for_freq(unsigned int freq);
+
+	/**!
+	 * @brief Retrieves an enabled fronthaul AP BSS.
+	 */
+	em_bss_info_t* get_fronthaul_ap_bss_info();
+
+	/**!
+	 * @brief Retrieves the enabled backhaul AP BSS on the radio whose band contains the given frequency.
+	 *
+	 * @param[in] freq Frequency in MHz (2.4, 5 or 6 GHz).
+	 *
+	 * @returns A pointer to the em_bss_info_t structure, NULL if the band is unsupported or no backhaul AP is found.
+	 */
+	em_bss_info_t* get_backhaul_ap_bss_info_for_freq(unsigned int freq);
+
+	/**!
+	 * @brief Retrieves the enabled backhaul BSS of the given VAP mode on the radio whose band contains the frequency.
+	 *
+	 * @param[in] freq Frequency in MHz (2.4, 5 or 6 GHz).
+	 * @param[in] vap_mode em_vap_mode_sta (bSTA) or em_vap_mode_ap (backhaul AP).
+	 *
+	 * @returns A pointer to the em_bss_info_t structure, NULL if the band is unsupported or no BSS is found.
+	 */
+	em_bss_info_t* get_backhaul_bss_info_for_freq(unsigned int freq, em_vap_mode_t vap_mode);
+
+	/**!
+	 * @brief Retrieves the enabled fronthaul AP BSS on the radio whose band contains the given frequency.
+	 *
+	 * @param[in] freq Frequency in MHz (2.4, 5 or 6 GHz).
+	 *
+	 * @returns A pointer to the em_bss_info_t structure, NULL if the band is unsupported or no fronthaul AP is found.
+	 */
+	em_bss_info_t* get_fronthaul_ap_bss_info_for_freq(unsigned int freq);
+
+	/**!
+	 * @brief Retrieves the enabled BSS of the given VAP mode and haul type on the radio whose band contains the frequency.
+	 *
+	 * @param[in] freq Frequency in MHz (2.4, 5 or 6 GHz).
+	 * @param[in] vap_mode em_vap_mode_sta or em_vap_mode_ap.
+	 * @param[in] haul_type The haul type the BSS must have.
+	 *
+	 * @returns A pointer to the em_bss_info_t structure, NULL if the band is unsupported or no BSS is found.
+	 */
+	em_bss_info_t* get_bss_info_for_freq(unsigned int freq, em_vap_mode_t vap_mode, em_haul_type_t haul_type);
+
+	/**!
 	 * @brief Retrieves the enabled bSTA BSS that is associated to an upstream AP (non-zero BSSID).
 	 *        Falls back to get_bsta_bss_info() when none is associated.
 	 *

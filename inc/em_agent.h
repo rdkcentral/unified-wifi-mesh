@@ -214,6 +214,18 @@ class em_agent_t : public em_mgr_t {
 	void handle_recv_wfa_action_frame(em_bus_event_t *evt);
 
 	/**
+	 * @brief Finds the local BSS a received action/GAS frame is addressed to.
+	 *
+	 * Matches an AP BSSID, or the own MAC (sta_mac) of a backhaul STA; for STA entries bssid.mac holds
+	 * the upstream BSSID, so frames addressed to the DPP Enrollee bSTA are only found via sta_mac.
+	 *
+	 * @param[in] da Destination MAC address of the frame.
+	 *
+	 * @returns Pointer to the matching BSS info, or NULL if none.
+	 */
+	em_bss_info_t *find_bss_for_rx_da(mac_address_t da);
+
+	/**
 	 * @brief Handles the reception of BSS info reports from OneWifi
 	 * 
 	 * Used for DPP for building the Enrollee's channel list for Reconfiguration Announcement
