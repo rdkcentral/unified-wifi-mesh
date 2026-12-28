@@ -1195,7 +1195,8 @@ int em_configuration_t::create_ap_mld_config_tlv(unsigned char *buff,
         ap_mld->ap_mld_mac_addr_valid = ap_mld_info.mac_addr_valid;
 
         ap_mld->ssid_len = static_cast<unsigned char>(sizeof(ssid_t));
-        strncpy(ap_mld->ssid, ap_mld_info.ssid, ap_mld->ssid_len);
+        strncpy(ap_mld->ssid, ap_mld_info.ssid, sizeof(ap_mld->ssid) - 1);
+        ap_mld->ssid[sizeof(ap_mld->ssid) - 1] = '\0';
 
         memcpy(ap_mld->ap_mld_mac_addr, ap_mld_info.mac_addr, sizeof(mac_address_t));
         ap_mld->str = ap_mld_info.str;
