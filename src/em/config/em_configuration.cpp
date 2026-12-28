@@ -950,8 +950,10 @@ int em_configuration_t::create_bss_config_rprt_tlv(unsigned char *buff)
         	}
         	bss_rprt_len += sizeof(em_bss_rprt_t);
         	memcpy(bss_rprt->bssid, dm->m_bss[j].m_bss_info.bssid.mac, sizeof(bssid_t));
-        	bss_rprt->ssid_len = static_cast<unsigned char> (strlen(dm->m_bss[j].m_bss_info.ssid) + 1);
-            strncpy(bss_rprt->ssid, dm->m_bss[j].m_bss_info.ssid, sizeof(ssid_t));
+        	size_t ssid_copy_len = strnlen(dm->m_bss[j].m_bss_info.ssid, sizeof(ssid_t) - 1);
+        	memcpy(bss_rprt->ssid, dm->m_bss[j].m_bss_info.ssid, ssid_copy_len);
+        	bss_rprt->ssid[ssid_copy_len] = '\0';
+        	bss_rprt->ssid_len = static_cast<unsigned char>(ssid_copy_len + 1);
 	
     	    bss_rprt_len += bss_rprt->ssid_len;
 
