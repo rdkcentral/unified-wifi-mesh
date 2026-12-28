@@ -2477,7 +2477,8 @@ int em_configuration_t::handle_ap_operational_bss(unsigned char *buff, unsigned 
 				dm_bss->init();
 
 				// fill up id first
-				strncpy(dm_bss->m_bss_info.id.net_id, dm->m_device.m_device_info.id.net_id, sizeof(em_long_string_t));
+				strncpy(dm_bss->m_bss_info.id.net_id, dm->m_device.m_device_info.id.net_id, sizeof(dm_bss->m_bss_info.id.net_id) - 1);
+                                dm_bss->m_bss_info.id.net_id[sizeof(dm_bss->m_bss_info.id.net_id) - 1] = '\0';
 				memcpy(dm_bss->m_bss_info.id.dev_mac, dm->m_device.m_device_info.intf.mac, sizeof(mac_address_t));
 				memcpy(dm_bss->m_bss_info.id.ruid, radio->ruid, sizeof(mac_address_t));
 				memcpy(dm_bss->m_bss_info.id.bssid, bss->bssid, sizeof(mac_address_t));
