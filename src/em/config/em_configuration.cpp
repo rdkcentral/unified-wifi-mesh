@@ -6359,7 +6359,7 @@ int em_configuration_t::handle_agent_list_msg(uint8_t *buff, unsigned int len, u
 }
 
 int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_type_t haul_type)
- {
+{
 
     if (buff == NULL) {
         em_printfout("create_encrypted_settings: buff is NULL");
@@ -6400,9 +6400,9 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
 
     for (i = 0; i < dm->get_num_radios(); i++) {
         radio = dm->get_radio(i);
-     if (radio == NULL) {
+        if (radio == NULL) {
             continue;
-     }
+        }
 
         if (memcmp(radio->m_radio_info.id.ruid, get_radio_interface_mac(), sizeof(mac_address_t)) == 0) {
             radio_exists = true;
@@ -6565,8 +6565,6 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
         em_printfout("%s:%d: iv generate failed", __func__, __LINE__);
         return 0;
     }
-
-
 
     memcpy(buff, iv, AES_BLOCK_SIZE);
 
