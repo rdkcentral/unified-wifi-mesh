@@ -646,6 +646,18 @@ Authentication Request frame without replying to it.
     ASSERT_OPT_HAS_VALUE(pub_init_proto_key_attr, false, "%s:%d No public initiator protocol key attribute found\n", __func__, __LINE__);
     ASSERT_EQUALS(pub_init_proto_key_attr->length, BN_num_bytes(m_c_ctx.prime) * 2, false, "%s:%d Invalid public initiator protocol key length\n", __func__, __LINE__);
 
+    constexpr auto PENDING_AUTH_TIMEOUT = std::chrono::seconds(10);
+    const auto now = std::chrono::steady_clock::now();
+    if (!m_pending_auth_p_i.empty() && now - m_pending_auth_time < PENDING_AUTH_TIMEOUT &&
+        m_pending_auth_p_i.size() == pub_init_proto_key_attr->length &&
+        memcmp(m_pending_auth_p_i.data(), pub_init_proto_key_attr->data, pub_init_proto_key_attr->length) == 0) {
+        em_printfout("Duplicate Authentication Request (same P_I) while waiting for Authentication Confirm, ignoring");
+        return true;
+    }
+    if (!m_pending_auth_p_i.empty()) {
+        em_printfout("New Authentication Request (different P_I or pending exchange timed out), restarting exchange");
+    }
+
     if (m_eph_ctx().public_init_proto_key) {
         EC_POINT_free(m_eph_ctx().public_init_proto_key);
     }
@@ -754,6 +766,11 @@ Authentication Request frame without replying to it.
     bool did_succeed = send_phy_frame(src_mac, resp_frame, resp_len, m_selected_freq);
     if (did_succeed){
         em_printfout("Successfully sent DPP Status OK response frame to '" MACSTRFMT "'", MAC2STR(src_mac));
+        m_pending_auth_p_i.assign(pub_init_proto_key_attr->data, pub_init_proto_key_attr->data + pub_init_proto_key_attr->length);
+        m_pending_auth_time = std::chrono::steady_clock::now();
+        em_printfout("Authentication exchange pending Confirm, P_I fingerprint=%02x%02x%02x%02x",
+            pub_init_proto_key_attr->data[0], pub_init_proto_key_attr->data[1],
+            pub_init_proto_key_attr->data[2], pub_init_proto_key_attr->data[3]);
     } else {
         em_printfout("Failed to send DPP Status OK response frame to '" MACSTRFMT "'", MAC2STR(src_mac));
     }
@@ -764,6 +781,12 @@ Authentication Request frame without replying to it.
 bool ec_enrollee_t::handle_auth_confirm(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN])
 {
     size_t attrs_len = len - EC_FRAME_BASE_SIZE;
+
+    // The exchange this confirm belongs to is no longer pending
+    if (!m_pending_auth_p_i.empty()) {
+        em_printfout("Authentication Confirm received from " MACSTRFMT ", clearing pending exchange", MAC2STR(src_mac));
+    }
+    m_pending_auth_p_i.clear();
 
     auto status_attrib = ec_util::get_attrib(frame->attributes, attrs_len, ec_attrib_id_dpp_status);
     ASSERT_OPT_HAS_VALUE(status_attrib, false, "%s:%d: No DPP status attribute found\n", __func__, __LINE__);

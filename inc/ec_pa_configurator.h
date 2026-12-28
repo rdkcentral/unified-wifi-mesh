@@ -5,6 +5,7 @@
 #include "util.h"
 
 #include <map>
+#include <chrono>
 #include <vector>
 
 class ec_pa_configurator_t : public ec_configurator_t {
@@ -169,6 +170,13 @@ private:
      * Map from Chirp Hash to DPP Authentication Request
      */
     std::map<std::string, std::vector<uint8_t>> m_chirp_hash_frame_map = {};
+
+	 /**
+     * @brief Last time a Presence Announcement with a given hash was acted on. The same chirp can be
+     *        delivered several times back to back; acting on each one starts parallel Authentication
+     *        exchanges that overwrite each other's keys on the Enrollee.
+     */
+    std::map<std::string, std::chrono::steady_clock::time_point> m_last_presence_time = {};
 
 	/**
 	 * @brief Map of stored DPP Reconfiguration Authentication Requests

@@ -45,6 +45,15 @@ bool ec_pa_configurator_t::handle_presence_announcement(ec_frame_t *frame, size_
     // If a Proxy Agent receives a DPP Presence Announcement frame, the Proxy Agent shall check if the bootstrapping
     // key hash in the DPP Presence Announcement frame matches any values of bootstrapping key hash of a stored DPP 
     // Authentication Request frame received from the Multi-AP Controller. 
+    constexpr auto PRESENCE_DEDUP_WINDOW = std::chrono::seconds(2);
+    const auto now = std::chrono::steady_clock::now();
+    auto last_presence = m_last_presence_time.find(B_r_hash_str);
+    if (last_presence != m_last_presence_time.end() && now - last_presence->second < PRESENCE_DEDUP_WINDOW) {
+        em_printfout("Duplicate DPP Presence Announcement for hash '%s', already handled. Ignoring", B_r_hash_str.c_str());
+        return true;
+    }
+    m_last_presence_time[B_r_hash_str] = now;
+
     bool sent = false;
     auto hash_frame_iter = m_chirp_hash_frame_map.find(B_r_hash_str);
     if (hash_frame_iter == m_chirp_hash_frame_map.end()) {
@@ -65,6 +74,11 @@ bool ec_pa_configurator_t::handle_presence_announcement(ec_frame_t *frame, size_
         em_printfout("Found matching hash value for '%s' in the DPP Presence Announcement frame", B_r_hash_str.c_str());
         std::vector<uint8_t> encap_frame_vec  = hash_frame_iter->second;
         sent = m_send_action_frame(src_mac, encap_frame_vec.data(), encap_frame_vec.size(), 0, 0);
+        // The stored request is single use: its nonces/keys belong to one exchange
+        if (sent) {
+            em_printfout("Erasing used cached Authentication Request for hash '%s'", B_r_hash_str.c_str());
+            m_chirp_hash_frame_map.erase(hash_frame_iter);
+        }
     }
 
     return sent;	
@@ -319,6 +333,9 @@ bool ec_pa_configurator_t::process_proxy_encap_dpp_msg(em_encap_dpp_t *encap_tlv
             
             // Store the encap frame keyed by the chirp hash in the map
             std::vector<uint8_t> encap_frame_vec(encap_frame, encap_frame + encap_frame_len);
+            if (m_chirp_hash_frame_map.count(chirp_hash_str) != 0) {
+                em_printfout("Replacing already cached Authentication Request for hash '%s'", chirp_hash_str.c_str());
+            }
             m_chirp_hash_frame_map[chirp_hash_str] = encap_frame_vec;
             did_finish = true;
             break;

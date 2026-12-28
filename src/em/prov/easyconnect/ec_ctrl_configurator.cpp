@@ -121,6 +121,17 @@ bool ec_ctrl_configurator_t::process_chirp_notification(em_dpp_chirp_value_t *ch
     }
 
     std::string mac_str = util::mac_to_string(mac);
+    
+    constexpr auto CHIRP_DEDUP_WINDOW = std::chrono::seconds(5);
+    const auto now = std::chrono::steady_clock::now();
+    auto last_chirp = m_last_chirp_time.find(mac_str);
+    if (last_chirp != m_last_chirp_time.end() && now - last_chirp->second < CHIRP_DEDUP_WINDOW) {
+        em_printfout("Duplicate Chirp Notification for Enrollee '%s', authentication already started. Ignoring", mac_str.c_str());
+        free(hash);
+        return true;
+    }
+    m_last_chirp_time[mac_str] = now;
+
     ec_connection_context_t* c_ctx = get_conn_ctx(mac_str);
     if (c_ctx == NULL) {
         // We couldn't find a connection context for this MAC. Maybe the bootstrapping data doesn't include the MAC?

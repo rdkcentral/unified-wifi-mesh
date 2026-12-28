@@ -3,6 +3,8 @@
 
 #include "ec_configurator.h"
 #include <unordered_map>
+#include <chrono>
+#include <string>
 
 // forward decl
 struct cJSON;
@@ -201,6 +203,10 @@ public:
 
 private:
     // Private member variables can be added here
+
+    // Last Chirp Notification handled per Enrollee MAC; duplicates inside the window are dropped so
+    // only one Authentication exchange (one set of nonces/keys) runs per Enrollee
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_last_chirp_time = {};
 
     const ec_dpp_capabilities_t m_dpp_caps = {{
         .enrollee = 0,

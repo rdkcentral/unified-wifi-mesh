@@ -14,6 +14,7 @@
 #include <vector>
 #include <unordered_set>
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 struct cJSON;
@@ -592,6 +593,11 @@ private:
 
 
     ec_connection_context_t m_c_ctx = {};
+
+    // P_I of the Authentication Request whose response is awaiting an Authentication Confirm. A repeat
+    // of the same request must not restart the exchange: new R-nonce/P_R/ke would invalidate the confirm.
+    std::vector<uint8_t> m_pending_auth_p_i = {};
+    std::chrono::steady_clock::time_point m_pending_auth_time = {};
 
     
 	/**
