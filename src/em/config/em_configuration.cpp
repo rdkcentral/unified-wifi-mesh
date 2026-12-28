@@ -1385,7 +1385,7 @@ short em_configuration_t::create_vendor_eth_interface_tlv(unsigned char *buff, s
         }
         p.port_id = cfg.second;
         /* port id + MAC + name length + name + two flag octets */
-        size_t sz = 1 + sizeof(mac_address_t) + 1 + strlen(p.name) + 2;
+        size_t sz = 1 + sizeof(mac_address_t) + 1 + strnlen(p.name, sizeof(p.name)) + 2;
         if ((ports.size() >= EM_MAX_ETH_PORTS) || ((total + sz) > max_len)) {
             break;
         }
@@ -1403,7 +1403,7 @@ short em_configuration_t::create_vendor_eth_interface_tlv(unsigned char *buff, s
     unsigned char *ptr = vendor->data + sizeof(tlv_id);
     *ptr++ = static_cast<unsigned char> (ports.size());
     for (const auto &p : ports) {
-        size_t name_len = strlen(p.name);
+        size_t name_len = strnlen(p.name, sizeof(p.name));
         *ptr++ = p.port_id;
         memcpy(ptr, p.mac, sizeof(mac_address_t));
         ptr += sizeof(mac_address_t);
