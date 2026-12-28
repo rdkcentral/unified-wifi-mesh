@@ -5563,8 +5563,10 @@ void em_configuration_t::store_akm_suite_cap(dm_easy_mesh_t *dm, unsigned char *
         if (profile != NULL) {
             uint16_t auth_flags = 0;
             bool auth_known = false;
+            const size_t auth_type_len = strnlen(profile->auth_type, sizeof(profile->auth_type));
             for (size_t s = 0; s < sizeof(securityTypeMap)/sizeof(securityTypeMap[0]); s++) {
-                if (strcmp(profile->auth_type, securityTypeMap[s].name) == 0) {
+                if ((strlen(securityTypeMap[s].name) == auth_type_len) &&
+                    (strncmp(profile->auth_type, securityTypeMap[s].name, auth_type_len) == 0)) {
                     auth_flags = static_cast<uint16_t>(securityTypeMap[s].hex);
                     auth_known = true;
                     break;
