@@ -430,8 +430,10 @@ short em_policy_cfg_t::create_vendor_policy_cfg_tlv(unsigned char *buff)
         dm_policy_t *policy = policy_ap;
         em_printfout(" Vendor Policy cfg TLV for metrics report policy ");
         *cursor++ = static_cast<unsigned char> (vendor_ext_attr_id_policy_sta_marker);
-        size_t marker_len = strlen(policy->m_policy.managed_sta_marker) + 1;
-        strncpy(reinterpret_cast<char *> (cursor), policy->m_policy.managed_sta_marker, marker_len);
+        size_t marker_str_len = strnlen(policy->m_policy.managed_sta_marker, sizeof(policy->m_policy.managed_sta_marker) - 1);
+        size_t marker_len = marker_str_len + 1;
+        memcpy(cursor, policy->m_policy.managed_sta_marker, marker_str_len);
+        cursor[marker_str_len] = '\0';
         size_t attr_len = sizeof(unsigned char) + marker_len;
         len += attr_len;
         cursor += marker_len;
