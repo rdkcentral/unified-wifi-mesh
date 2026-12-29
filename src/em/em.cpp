@@ -1003,12 +1003,12 @@ bool em_t::bsta_connect_bss(const std::string& ssid, const std::string passphras
     }
 
     memset(bsta_info->ssid, 0, sizeof(bsta_info->ssid));
-    strcpy(bsta_info->ssid, ssid.c_str());
+    strncpy(bsta_info->ssid, ssid.c_str(), sizeof(bsta_info->ssid) - 1);
 
     memcpy(bsta_info->bssid.mac, bssid, sizeof(bssid_t));
 
     memset(bsta_info->mesh_sta_passphrase, 0, sizeof(bsta_info->mesh_sta_passphrase));
-    strcpy(bsta_info->mesh_sta_passphrase, passphrase.c_str());
+    strncpy(bsta_info->mesh_sta_passphrase, passphrase.c_str(), sizeof(bsta_info->mesh_sta_passphrase) - 1);
 
     // Kick out of disconnected steady state (will fail if not in that state)
     m_mgr->set_disconnected_scan_none_state();
