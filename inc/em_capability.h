@@ -628,13 +628,13 @@ class em_capability_t {
 	 *
 	 * @param[out] buff Pointer to the buffer where the TLV will be stored.
 	 * @param[in] sta MAC address of the station.
-	 * @param[in] bssid BSSID of the network.
+	 * @param[in] reason Error Code reason from EasyMesh 6.1 17.2.36.
 	 *
 	 * @returns short The length of the TLV written to the buffer.
 	 *
 	 * @note Ensure the buffer is large enough to hold the TLV data.
 	 */
-	short create_error_code_tlv(unsigned char *buff, mac_address_t sta, bssid_t bssid);
+	short create_error_code_tlv(unsigned char *buff, mac_address_t sta, unsigned char reason);
     
 	/**!
 	 * @brief Creates a client capability TLV (Type-Length-Value) structure.
@@ -645,6 +645,7 @@ class em_capability_t {
 	 * @param[out] buff Pointer to the buffer where the TLV will be created.
 	 * @param[in] sta MAC address of the station.
 	 * @param[in] bssid BSSID of the network.
+	 * @param[out] reason Set to the Error Code reason when the result is 0x01.
 	 *
 	 * @returns A short integer indicating the success or failure of the TLV creation.
 	 * @retval 0 on success.
@@ -652,7 +653,7 @@ class em_capability_t {
 	 *
 	 * @note Ensure that the buffer is sufficiently large to hold the TLV structure.
 	 */
-	short create_client_cap_tlv(unsigned char *buff, mac_address_t sta, bssid_t bssid);
+	short create_client_cap_tlv(unsigned char *buff, mac_address_t sta, bssid_t bssid, unsigned char *reason);
     
 	/**!
 	 * @brief Creates a client information TLV (Type-Length-Value) structure.

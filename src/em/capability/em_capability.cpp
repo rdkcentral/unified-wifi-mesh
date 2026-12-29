@@ -539,7 +539,154 @@ int em_capability_t::send_client_cap_query()
     return static_cast<int> (len);
 }
 
-short em_capability_t::create_client_cap_tlv(unsigned char *buff, mac_address_t sta, bssid_t bssid)
+static bool mac_is_zero(const mac_address_t mac)
+{
+    static const mac_address_t zero_mac = {};
+
+    return (mac == NULL) || (memcmp(mac, zero_mac, sizeof(mac_address_t)) == 0);
+}
+
+/*
+ * get_associated_bsta_bss_info() returns the first enabled bSTA with a nonzero
+ * BSSID and does not check connect_status. A disconnected entry can therefore
+ * hide a later connected bSTA. Client Info must come from a connected bSTA.
+ */
+static em_bss_info_t *find_connected_bsta_bss_info(dm_easy_mesh_t *dm)
+{
+    if (dm == NULL) {
+        return NULL;
+    }
+
+    for (unsigned int i = 0; i < dm->get_num_bss(); i++) {
+        em_bss_info_t *bsta_info = dm->get_bss_info(i);
+        dm_radio_t *radio;
+
+        if (bsta_info == NULL) {
+            continue;
+        }
+        if ((bsta_info->id.haul_type != em_haul_type_backhaul) ||
+            (bsta_info->vap_mode != em_vap_mode_sta) ||
+            (bsta_info->enabled == false) ||
+            (bsta_info->connect_status == false) ||
+            mac_is_zero(bsta_info->bssid.mac) ||
+            mac_is_zero(bsta_info->sta_mac)) {
+            continue;
+        }
+        radio = dm->get_radio(bsta_info->ruid.mac);
+        if ((radio == NULL) || (radio->m_radio_info.enabled == false)) {
+            continue;
+        }
+        return bsta_info;
+    }
+
+    return NULL;
+}
+
+/*
+ * Client Capability lookup previously ignored the queried BSSID and used the
+ * first STA table entry with the same STA MAC. An MLO client is stored once
+ * per link BSSID, so that first match may not be the BSS named in the query.
+ * Match the queried BSSID, or an affiliated link BSSID when the query carries
+ * the AP MLD MAC (EasyMesh 6.1 17.2.18).
+ */
+static bool sta_bssid_matches_query(dm_easy_mesh_t *dm, const mac_address_t sta_bssid, const bssid_t query_bssid)
+{
+    mac_address_t link_bssid;
+    em_bss_info_t *bss;
+
+    if ((dm == NULL) || (sta_bssid == NULL) || (query_bssid == NULL)) {
+        return false;
+    }
+    if (memcmp(sta_bssid, query_bssid, sizeof(mac_address_t)) == 0) {
+        return true;
+    }
+    if (dm->is_ap_mld_mac(query_bssid) == false) {
+        return false;
+    }
+
+    memcpy(link_bssid, sta_bssid, sizeof(mac_address_t));
+    bss = dm->get_bss_info_with_mac(link_bssid);
+    if ((bss != NULL) && (memcmp(bss->mld_mac, query_bssid, sizeof(mac_address_t)) == 0)) {
+        return true;
+    }
+
+    for (dm_ap_mld_t *ap_mld = dm->get_first_ap_mld(); ap_mld != NULL; ap_mld = dm->get_next_ap_mld(ap_mld)) {
+        const em_ap_mld_info_t *info = &ap_mld->m_ap_mld_info;
+
+        if ((info->mac_addr_valid == false) ||
+            (memcmp(info->mac_addr, query_bssid, sizeof(mac_address_t)) != 0)) {
+            continue;
+        }
+        unsigned int nap = info->num_affiliated_ap;
+        if (nap > EM_MAX_AP_MLD) {
+            nap = EM_MAX_AP_MLD;
+        }
+        for (unsigned int i = 0; i < nap; i++) {
+            if (info->affiliated_ap[i].mac_addr_valid &&
+                (memcmp(info->affiliated_ap[i].mac_addr, sta_bssid, sizeof(mac_address_t)) == 0)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+static bool sta_has_frame_body(const em_sta_info_t *info)
+{
+    return (info != NULL) && (info->frame_body != NULL) && (info->frame_body_len > 0);
+}
+
+static const em_sta_info_t *find_client_for_cap_query(dm_easy_mesh_t *dm, mac_address_t sta, bssid_t bssid,
+    std::vector<dm_sta_t> &stations)
+{
+    const em_sta_info_t *bssid_match = NULL;
+
+    dm->copy_sta_snapshot(stations);
+    for (const dm_sta_t &station : stations) {
+        const em_sta_info_t *info = &station.m_sta_info;
+
+        if ((memcmp(info->id, sta, sizeof(mac_address_t)) != 0) || (info->associated == false)) {
+            continue;
+        }
+        if (sta_bssid_matches_query(dm, info->bssid, bssid) == false) {
+            continue;
+        }
+        if (sta_has_frame_body(info)) {
+            return info;
+        }
+        if (bssid_match == NULL) {
+            bssid_match = info;
+        }
+    }
+
+    /*
+     * An MLO client is stored once per link. If the matched BSS entry has no
+     * association frame, another associated entry for the same STA may still
+     * hold it. Client capability is a property of the STA.
+     */
+    if (bssid_match != NULL) {
+        for (const dm_sta_t &station : stations) {
+            const em_sta_info_t *info = &station.m_sta_info;
+
+            if ((memcmp(info->id, sta, sizeof(mac_address_t)) == 0) &&
+                info->associated && sta_has_frame_body(info)) {
+                return info;
+            }
+        }
+    }
+
+    return bssid_match;
+}
+
+/*
+ * The Client Capability Report always used result code 0x00.
+ * An unknown STA produced an empty TLV and no report.
+ * An associated STA with no frame body was still reported as success.
+ * EasyMesh 6.1 9.2: unknown STA -> result 0x01 and reason 0x02;
+ * associated STA whose capability cannot be reported -> result 0x01 and reason 0x03.
+ */
+short em_capability_t::create_client_cap_tlv(unsigned char *buff, mac_address_t sta, bssid_t bssid, unsigned char *reason)
 {
     short len = 0;
     unsigned char *tmp = buff;
@@ -548,17 +695,43 @@ short em_capability_t::create_client_cap_tlv(unsigned char *buff, mac_address_t 
     std::vector<dm_sta_t> stations;
     const em_sta_info_t *sta_info = NULL;
 
-    dm = get_data_model();
-
-    dm->copy_sta_snapshot(stations);
-    for (const dm_sta_t &station : stations) {
-        if (memcmp(station.m_sta_info.id, sta, sizeof(mac_address_t)) == 0) {
-            sta_info = &station.m_sta_info;
-            break;
-        }
+    if (reason != NULL) {
+        *reason = 0;
     }
+
+    dm = get_data_model();
+    if (dm == NULL) {
+        res = 0x01;
+        if (reason != NULL) {
+            *reason = static_cast<unsigned char> (em_error_code_client_cap_report_failure);
+        }
+        memcpy(tmp, &res, sizeof(unsigned char));
+        return static_cast<short> (sizeof(unsigned char));
+    }
+
+    sta_info = find_client_for_cap_query(dm, sta, bssid, stations);
     if (sta_info == NULL) {
-        return 0;
+        /* STA is not associated with the BSS named in the query. */
+        res = 0x01;
+        if (reason != NULL) {
+            *reason = static_cast<unsigned char> (em_error_code_sta_not_associated_with_bss);
+        }
+        memcpy(tmp, &res, sizeof(unsigned char));
+        em_printfout("Client Capability Report: STA %s is not associated, result 0x01 reason 0x02",
+            util::mac_to_string(sta).c_str());
+        return static_cast<short> (sizeof(unsigned char));
+    }
+
+    if (sta_has_frame_body(sta_info) == false) {
+        /* STA is associated, but the association frame body is missing. */
+        res = 0x01;
+        if (reason != NULL) {
+            *reason = static_cast<unsigned char> (em_error_code_client_cap_report_failure);
+        }
+        memcpy(tmp, &res, sizeof(unsigned char));
+        em_printfout("Client Capability Report: STA %s has no frame body, result 0x01 reason 0x03",
+            util::mac_to_string(sta).c_str());
+        return static_cast<short> (sizeof(unsigned char));
     }
 
     memcpy(tmp, &res, sizeof(unsigned char));
@@ -574,9 +747,7 @@ short em_capability_t::create_client_cap_tlv(unsigned char *buff, mac_address_t 
             static_cast<unsigned int> (EM_CLIENT_CAP_MAX_FRAME_BODY));
         frame_body_len = EM_CLIENT_CAP_MAX_FRAME_BODY;
     }
-    if (frame_body_len > 0) {
-        memcpy(tmp, sta_info->frame_body, frame_body_len);
-    }
+    memcpy(tmp, sta_info->frame_body, frame_body_len);
     tmp += frame_body_len;
     len += static_cast<short> (frame_body_len);
 
@@ -599,11 +770,16 @@ short em_capability_t::create_client_info_tlv(unsigned char *buff, mac_address_t
     return len;
 }
 
-short em_capability_t::create_error_code_tlv(unsigned char *buff, mac_address_t sta, bssid_t bssid)
+/*
+ * The Client Capability Report always included an Error Code TLV with reserved
+ * Reason_Code 0x00. EasyMesh 6.1 9.2 requires this TLV only when the result
+ * code is 0x01. The TLV length is 7 octets; STA_MAC is significant for reason
+ * 0x02 (17.2.36).
+ */
+short em_capability_t::create_error_code_tlv(unsigned char *buff, mac_address_t sta, unsigned char reason)
 {
     short len = 0;
     unsigned char *tmp = buff;
-    unsigned char reason = 0;
 
     memcpy(tmp, &reason, sizeof(unsigned char));
     tmp += sizeof(unsigned char);
@@ -664,6 +840,7 @@ int em_capability_t::send_client_cap_report_msg(mac_address_t sta, bssid_t bss, 
     char *errors[EM_MAX_TLV_MEMBERS] = {0};
     dm_easy_mesh_t *dm = get_data_model();
     mac_addr_str_t mac_str;
+    unsigned char reason = 0;
 
     msg.add_1905_header(dm->get_ctl_mac(), dm->get_agent_al_interface_mac(), em_msg_type_client_cap_rprt, msg_id);
 
@@ -671,10 +848,15 @@ int em_capability_t::send_client_cap_report_msg(mac_address_t sta, bssid_t bss, 
     msg.commit_tlv(em_tlv_type_client_info, create_client_info_tlv(msg.tlv_value(), sta, bss));
 
     //Client Capability Report TLV 17.2.19
-    msg.commit_tlv(em_tlv_type_client_cap_report, create_client_cap_tlv(msg.tlv_value(), sta, bss));
+    msg.commit_tlv(em_tlv_type_client_cap_report, create_client_cap_tlv(msg.tlv_value(), sta, bss, &reason));
 
-    //Error code  TLV 17.2.36
-    msg.commit_tlv(em_tlv_type_error_code, create_error_code_tlv(msg.tlv_value(), sta, bss));
+    /*
+     * Include the Error Code TLV only on failure. A successful report carries
+     * result code 0x00 and no Error Code TLV (EasyMesh 6.1 9.2, 17.1.15).
+     */
+    if (reason != 0) {
+        msg.commit_tlv(em_tlv_type_error_code, create_error_code_tlv(msg.tlv_value(), sta, reason));
+    }
 
     if (msg.add_eom() == false) {
         em_printfout("Error: Client Capability Report build failed for sta: %s",
@@ -864,21 +1046,50 @@ int em_capability_t::send_bsta_cap_report_msg(unsigned short msg_id)
     tmp += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
     len += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
 
-    em_bss_info_t* bss_info = dm->get_backhaul_bss_info();
-    if (bss_info != NULL)
+    /*
+     * The Backhaul STA Capability Report filled Client Info from the Agent's
+     * own backhaul AP BSS, so BSSID was the local mesh_backhaul BSSID and
+     * STA_MAC was 00:00:00:00:00:00. EasyMesh 6.1 17.2.18 requires the upstream
+     * AP BSSID, or the AP MLD MAC, and the bSTA MAC, or the bSTA MLD MAC.
+     * Section 17.1.43 allows zero Client Info TLVs, so omit the TLV when no
+     * bSTA is connected. A nonzero BSSID is not enough to prove association:
+     * bsta_connect_bss() writes the target BSSID before the connection
+     * completes. Walk the bSTA entries and use the first connected one with a
+     * nonzero upstream BSSID and bSTA MAC.
+     * The Controller needs no change: handle_client_info() stores this BSSID as
+     * BackhaulMACAddress for a non-colocated Agent once the Agent reports the
+     * upstream BSSID.
+     */
     {
-        // 17.2.18 Client Info TLV
-        tlv = reinterpret_cast<em_tlv_t *> (tmp);
-        tlv->type = em_tlv_type_client_info;
-        //here BSSID = mesh backhaul's BSSID
-        sz = create_client_info_tlv(tlv->value, bss_info->sta_mac, bss_info->bssid.mac);
-        em_printfout("bss_info->sta_mac = %s and bss_info->bssid.mac = %s",
-            util::mac_to_string(bss_info->sta_mac).c_str(),
-            util::mac_to_string(bss_info->bssid.mac).c_str());
-        tlv->len = htons(static_cast<uint16_t> (sz));
+        em_bss_info_t *bsta_info = find_connected_bsta_bss_info(dm);
+        mac_address_t report_bssid = {};
+        mac_address_t report_sta = {};
 
-        tmp += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
-        len += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
+        if (bsta_info != NULL) {
+            memcpy(report_bssid, bsta_info->bssid.mac, sizeof(mac_address_t));
+            memcpy(report_sta, bsta_info->sta_mac, sizeof(mac_address_t));
+
+            if (dm->is_bsta_mld_present()) {
+                const em_bsta_mld_info_t &bsta_mld = dm->get_bsta_mld_info();
+
+                if (bsta_mld.mac_addr_valid && (mac_is_zero(bsta_mld.mac_addr) == false) &&
+                    bsta_mld.ap_mld_mac_addr_valid && (mac_is_zero(bsta_mld.ap_mld_mac_addr) == false)) {
+                    memcpy(report_sta, bsta_mld.mac_addr, sizeof(mac_address_t));
+                    memcpy(report_bssid, bsta_mld.ap_mld_mac_addr, sizeof(mac_address_t));
+                }
+            }
+
+            tlv = reinterpret_cast<em_tlv_t *> (tmp);
+            tlv->type = em_tlv_type_client_info;
+            sz = create_client_info_tlv(tlv->value, report_sta, report_bssid);
+            em_printfout("Backhaul Client Info STA=%s BSSID=%s",
+                util::mac_to_string(report_sta).c_str(),
+                util::mac_to_string(report_bssid).c_str());
+            tlv->len = htons(static_cast<uint16_t> (sz));
+
+            tmp += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
+            len += (sizeof(em_tlv_t) + static_cast<size_t> (sz));
+        }
     }
 
     // End of message
