@@ -957,7 +957,7 @@ int em_configuration_t::create_bss_config_rprt_tlv(unsigned char *buff)
 	
     	    bss_rprt_len += bss_rprt->ssid_len;
 
-        	bss_rprt = reinterpret_cast<em_bss_rprt_t *> (reinterpret_cast<unsigned char *> (bss_rprt) + sizeof(em_bss_rprt_t) + strlen(dm->m_bss[j].m_bss_info.ssid) + 1);
+        	bss_rprt = reinterpret_cast<em_bss_rprt_t *> (reinterpret_cast<unsigned char *> (bss_rprt) + sizeof(em_bss_rprt_t) + bss_rprt->ssid_len);
 
         	rd_rprt->num_bss++;
     	}
