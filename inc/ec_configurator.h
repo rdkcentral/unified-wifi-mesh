@@ -57,6 +57,7 @@ public:
 	 * @param[in] frame The frame to handle.
 	 * @param[in] len The length of the frame.
 	 * @param[in] src_mac The source MAC address.
+	 * @param[in] recv_freq Frequency (MHz) the Presence Announcement was received on.
 	 *
 	 * @return bool True if successful, false otherwise.
 	 *
