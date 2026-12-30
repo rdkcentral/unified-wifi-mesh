@@ -68,18 +68,26 @@ char *em_onewifi_t::macbytes_to_string(mac_address_t mac, char* string)
     return const_cast<char *> (string);
 }
 
-void em_onewifi_t::string_to_macbytes(char *key, mac_address_t bmac) 
+void em_onewifi_t::string_to_macbytes(char *key, mac_address_t bmac)
 {
-    unsigned int mac[6];
-    if (strlen(key) > MIN_MAC_LEN)
-        sscanf(key, "%02x:%02x:%02x:%02x:%02x:%02x",
+    unsigned int mac[6] = {0};
+    int parsed = 0;
+    if ((key == NULL) || (bmac == NULL)) {
+        return;
+    }
+    if (strlen(key) > MIN_MAC_LEN) {
+        parsed = sscanf(key, "%02x:%02x:%02x:%02x:%02x:%02x",
                 &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5]);
-    else
-        sscanf(key, "%02x%02x%02x%02x%02x%02x",
+    } else {
+        parsed = sscanf(key, "%02x%02x%02x%02x%02x%02x",
                 &mac[0], &mac[1], &mac[2], &mac[3], &mac[4], &mac[5]);
+    }
+    if (parsed != 6) {
+        memset(bmac, 0, sizeof(mac_address_t));
+        return;
+    }
     bmac[0] = static_cast<unsigned char> (mac[0]); bmac[1] = static_cast<unsigned char> (mac[1]); bmac[2] = static_cast<unsigned char> (mac[2]);
     bmac[3] = static_cast<unsigned char> (mac[3]); bmac[4] = static_cast<unsigned char> (mac[4]); bmac[5] = static_cast<unsigned char> (mac[5]);
-
 }
 
 int em_onewifi_t::mac_address_from_name(const char *ifname, mac_address_t mac)
