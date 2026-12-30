@@ -2547,7 +2547,8 @@ int em_metrics_t::create_link_stats_alarm_tlv(unsigned char *buff)
         link_stats = reinterpret_cast<em_link_report_t *>(tmp);
         memcpy(link_stats->sta_mac, sta->m_sta_info.id, sizeof(mac_address_t));
         strncpy(reinterpret_cast<char*>(link_stats->reporting_timestamp),
-            reinterpret_cast<const char*>(sta->m_sta_info.link_stats_report.reporting_timestamp), 32);
+            reinterpret_cast<const char*>(sta->m_sta_info.link_stats_report.reporting_timestamp), sizeof(link_stats->reporting_timestamp) - 1);
+        link_stats->reporting_timestamp[sizeof(link_stats->reporting_timestamp) - 1] = '\0';
 
         link_stats->link_quality_threshold = sta->m_sta_info.link_stats_report.link_quality_threshold;
         link_stats->alarm_triggered = sta->m_sta_info.link_stats_report.alarm_triggered;
@@ -2562,7 +2563,8 @@ int em_metrics_t::create_link_stats_alarm_tlv(unsigned char *buff)
         for (int j = 0; j < link_stats->sample_count; j++) {
             link_stats->alarm_sample[j].link_quality_score = sta->m_sta_info.link_stats_report.alarm_sample[j].link_quality_score;
             strncpy(reinterpret_cast<char*>(link_stats->alarm_sample[j].reporting_time),
-                reinterpret_cast<const char*>(sta->m_sta_info.link_stats_report.alarm_sample[j].reporting_time), 32);
+                reinterpret_cast<const char*>(sta->m_sta_info.link_stats_report.alarm_sample[j].reporting_time), sizeof(link_stats->alarm_sample[j].reporting_time) - 1);
+            link_stats->alarm_sample[j].reporting_time[sizeof(link_stats->alarm_sample[j].reporting_time) - 1] = '\0';
             link_stats->alarm_sample[j].snr = sta->m_sta_info.link_stats_report.alarm_sample[j].snr;
             link_stats->alarm_sample[j].per = sta->m_sta_info.link_stats_report.alarm_sample[j].per;
             link_stats->alarm_sample[j].phy = sta->m_sta_info.link_stats_report.alarm_sample[j].phy;
