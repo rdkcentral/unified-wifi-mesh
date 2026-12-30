@@ -1392,6 +1392,15 @@ public:
 	 * NULL if the backhaul BSS is not found
 	 */
 	em_bss_info_t* get_backhaul_bss_info();
+
+	/**!
+	 * @brief Retrieves an enabled fronthaul AP, preferring the requested frequency's band.
+	 *
+	 * @param[in] freq_mhz Target frequency in MHz, or zero for any band.
+	 * @returns A fronthaul AP on an enabled radio, or NULL if none is available.
+	 *          Falls back to another enabled fronthaul AP when no band matches.
+	 */
+	em_bss_info_t* get_fronthaul_bss_info(unsigned int freq_mhz = 0);
     
 	/**!
 	 * @brief Retrieves the number of BSS (Basic Service Set).

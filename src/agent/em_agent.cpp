@@ -173,7 +173,7 @@ void em_agent_t::handle_dev_init(em_bus_event_t *evt)
 
     // HE-BUS currently supports only one indexed receive subscription. During
     // enrollee onboarding, subscribe to the same bSTA used for its DPP identity;
-    // otherwise retain the backhaul AP subscription used by proxy operation.
+    // otherwise use a fronthaul AP subscription for proxy operation.
     em_bss_info_t* bss_to_subscribe = nullptr;
     if (do_start_dpp_onboarding) {
         bss_to_subscribe = m_data_model.get_bsta_bss_info_for_freq(5220);
@@ -189,13 +189,11 @@ void em_agent_t::handle_dev_init(em_bus_event_t *evt)
             return;
         }
     } else {
-        for (unsigned int bss_idx = 0; bss_idx < m_data_model.m_num_bss; bss_idx++) {
-            em_bss_info_t* bss_info = m_data_model.get_bss_info(bss_idx);
-            if (bss_info != nullptr && bss_info->id.haul_type == em_haul_type_backhaul &&
-                bss_info->vap_mode == em_vap_mode_ap && bss_info->enabled) {
-                bss_to_subscribe = bss_info;
-                break;
-            }
+        bss_to_subscribe = m_data_model.get_fronthaul_bss_info();
+        if (bss_to_subscribe == nullptr) {
+            em_printfout("No enabled fronthaul AP available for proxy receive subscription");
+            m_agent_cmd->send_result(em_cmd_out_status_not_ready);
+            return;
         }
     }
 
@@ -2016,40 +2014,13 @@ bool em_agent_t::send_backhaul_action_frame(uint8_t dest_mac[ETH_ALEN], uint8_t 
             em_printfout("No bSTA for the band of frequency %u, not sending", frequency);
             return false;
         }
-    } else if (frequency != 0) {
-        // For proxy operation, prefer the backhaul AP on the target band.
-        auto [op_class, channel] = util::em_freq_to_chan(frequency);
-        (void)channel;
-        em_freq_band_t want_band = dm_easy_mesh_t::get_freq_band_by_op_class(op_class);
-        // 6 GHz channel 2 is 5935 MHz. The conversion table currently maps op-class 136
-        // to 5937 MHz, so em_freq_to_chan(5935) returns {0, 0}. Treat 5935 as 6 GHz so
-        // the Auth Request still prefers a 6 GHz backhaul BSS.
-        if (want_band == em_freq_band_unknown && frequency == 5935) {
-            want_band = em_freq_band_6;
-        }
-        if (want_band != em_freq_band_unknown) {
-            for (unsigned int i = 0; i < m_data_model.m_num_bss; i++) {
-                em_bss_info_t *bss = m_data_model.get_bss_info(i);
-                if (!bss || bss->id.haul_type != em_haul_type_backhaul ||
-                    bss->vap_mode != em_vap_mode_ap || !bss->enabled) {
-                    continue;
-                }
-                dm_radio_t *radio = m_data_model.get_radio(bss->ruid.mac);
-                if (!radio || !radio->m_radio_info.enabled ||
-                    radio->m_radio_info.band != want_band) {
-                    continue;
-                }
-                bss_info = bss;
-                break;
-            }
-        }
+    } else {
+        bss_info = m_data_model.get_fronthaul_bss_info(frequency);
     }
-    if (bss_info == nullptr) {
-        bss_info = m_data_model.get_backhaul_bss_info();
-    }
-    EM_ASSERT_NOT_NULL(bss_info, false, "No backhaul BSS/BSTA info found");
-    em_printfout("Sending backhaul %s action frame on VAP %u frequency %u",
-                 (bss_info->vap_mode == em_vap_mode_sta) ? "STA" : "AP", bss_info->vap_index, frequency);
+    EM_ASSERT_NOT_NULL(bss_info, false, "No eligible fronthaul AP or backhaul STA found");
+    em_printfout("Sending %s action frame on VAP %u frequency %u",
+                 (bss_info->vap_mode == em_vap_mode_sta) ? "backhaul STA" : "fronthaul AP",
+                 bss_info->vap_index, frequency);
 
     return send_action_frame(dest_mac, action_frame, action_frame_len, bss_info->vap_index, frequency, wait_time_ms);
 }
