@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <errno.h>
 #include <assert.h>
 #include <signal.h>
@@ -74,6 +75,10 @@ int dm_bss_t::decode(const cJSON *obj, void *parent_id)
 
     if ((tmp = cJSON_GetObjectItem(obj, "TimeStamp")) != NULL) {    
         snprintf(m_bss_info.timestamp, sizeof(m_bss_info.timestamp), "%s", cJSON_GetStringValue(tmp));
+    }
+
+    if ((tmp = cJSON_GetObjectItem(obj, "VapMode")) != NULL) {
+        m_bss_info.vap_mode = static_cast<em_vap_mode_t>(tmp->valueint);
     }
 
     if ((tmp = cJSON_GetObjectItem(obj, "UnicastBytesReceived")) != NULL) {
@@ -188,7 +193,7 @@ void dm_bss_t::encode(cJSON *obj, bool summary)
 {
     mac_addr_str_t  mac_str;
     unsigned short i;
-	em_short_string_t	haul_type_str;
+	em_short_string_t       haul_type_str = {0};
 
     dm_easy_mesh_t::macbytes_to_string(m_bss_info.bssid.mac, mac_str);
     cJSON_AddStringToObject(obj, "BSSID", mac_str);
@@ -252,14 +257,17 @@ void dm_bss_t::encode(cJSON *obj, bool summary)
     cJSON_AddBoolToObject(obj, "TransmittedBSSID", m_bss_info.transmitted_bssid);
 
     cJSON *fronthaul_akmsArray = cJSON_CreateArray();
-    for (i = 0; i < m_bss_info.num_fronthaul_akms; i++) {
+    unsigned int num_fronthaul_akms = m_bss_info.num_fronthaul_akms > EM_MAX_AKMS ? EM_MAX_AKMS : m_bss_info.num_fronthaul_akms;
+    unsigned int num_backhaul_akms = m_bss_info.num_backhaul_akms > EM_MAX_AKMS ? EM_MAX_AKMS : m_bss_info.num_backhaul_akms;
+
+    for (i = 0; i < num_fronthaul_akms; i++) {
         cJSON_AddItemToArray(fronthaul_akmsArray, cJSON_CreateString(m_bss_info.fronthaul_akm[i]));
     }
     // Add the array to the object
     cJSON_AddItemToObject(obj, "FronthaulAKMsAllowed", fronthaul_akmsArray);
 
     cJSON *backhaul_akmsArray = cJSON_CreateArray();
-    for (i = 0; i < m_bss_info.num_backhaul_akms; i++) {
+    for (i = 0; i < num_backhaul_akms; i++) {
         cJSON_AddItemToArray(backhaul_akmsArray, cJSON_CreateString(m_bss_info.backhaul_akm[i]));
     }
 
@@ -267,10 +275,11 @@ void dm_bss_t::encode(cJSON *obj, bool summary)
     cJSON_AddItemToObject(obj, "BackhaulAKMsAllowed", backhaul_akmsArray);
 
     // Add vendor elements (ExtraVendorIEs) as hex string
-    char vendor_ies[2 * m_bss_info.vendor_elements_len + 1] = {0};
-    if (m_bss_info.vendor_elements_len > 0) {
+    size_t vendor_elements_len = m_bss_info.vendor_elements_len > sizeof(m_bss_info.vendor_elements) ? sizeof(m_bss_info.vendor_elements) : m_bss_info.vendor_elements_len;
+    char vendor_ies[2 * vendor_elements_len + 1] = {0};
+    if (vendor_elements_len > 0) {
         memset(vendor_ies, 0, sizeof(vendor_ies));
-        for (unsigned int i = 0; i < m_bss_info.vendor_elements_len; i++) {
+        for (unsigned int i = 0; i < vendor_elements_len; i++) {
             unsigned int offset = i * 2;
             snprintf(vendor_ies + offset, sizeof(vendor_ies) - offset, "%02x", m_bss_info.vendor_elements[i]);
         }
@@ -433,6 +442,24 @@ bool dm_bss_t::add_vendor_ie(const struct ieee80211_vs_ie *vs_ie)
     // Fetch full length from the IE
     unsigned int vs_ie_len = offsetof(struct ieee80211_vs_ie, vs_oui) + vs_ie->vs_len;
 
+    // EasyConnect 8.5.2 CCE (and vendor IEs generally) must appear at most once —
+    // re-enable paths must be idempotent so beacons are not inflated with duplicates.
+    uint8_t* curr_ie_head = m_bss_info.vendor_elements;
+    uint8_t* end = m_bss_info.vendor_elements + m_bss_info.vendor_elements_len;
+    while (curr_ie_head + vs_ie_len <= end) {
+        struct ieee80211_vs_ie* curr_ie = reinterpret_cast<struct ieee80211_vs_ie*>(curr_ie_head);
+        size_t curr_ie_len = offsetof(struct ieee80211_vs_ie, vs_oui) + curr_ie->vs_len;
+        if ((curr_ie_len == 0) || (curr_ie_head + curr_ie_len > end)) {
+            break;
+        }
+        if ((curr_ie_len == vs_ie_len) &&
+            (memcmp(curr_ie_head, reinterpret_cast<const uint8_t*>(vs_ie), curr_ie_len) == 0)) {
+            printf("Vendor IE already present in BSS, skipping add\n");
+            return true;
+        }
+        curr_ie_head += curr_ie_len;
+    }
+
     if ((m_bss_info.vendor_elements_len + vs_ie_len) > sizeof(m_bss_info.vendor_elements)) {
         printf("%s:%d: Vendor IE length exceeds the maximum limit\n", __func__, __LINE__);
         return false;
@@ -449,44 +476,44 @@ void dm_bss_t::remove_vendor_ie(const struct ieee80211_vs_ie *vs_ie)
 {
     size_t vs_ie_len = offsetof(struct ieee80211_vs_ie, vs_oui) + vs_ie->vs_len;
     if (m_bss_info.vendor_elements_len < vs_ie_len) {
-        // The IE is not present in the BSS, return true since it's technically removed
+        // The IE is not present in the BSS, return since it's technically removed
         printf("%s:%d: Vendor IE not found in BSS\n", __func__, __LINE__);
         return;
     }
 
-    // Find the IE in the BSS
+    // Copy the target IE first: callers (and tests) may pass a pointer into
+    // vendor_elements, and memmove would otherwise change those bytes mid-scan.
+    uint8_t target_ie[offsetof(struct ieee80211_vs_ie, vs_oui) + UINT8_MAX];
+    memcpy(target_ie, vs_ie, vs_ie_len);
+
+    // Remove every matching IE (repeated CCE enable used to append duplicates)
     uint8_t* curr_ie_head = m_bss_info.vendor_elements;
     uint8_t* end = m_bss_info.vendor_elements + m_bss_info.vendor_elements_len;
-    while (curr_ie_head < end) {
+    bool found = false;
+    while (curr_ie_head + vs_ie_len <= end) {
         struct ieee80211_vs_ie* curr_ie = reinterpret_cast<struct ieee80211_vs_ie*>(curr_ie_head);
         size_t curr_ie_len = offsetof(struct ieee80211_vs_ie, vs_oui) + curr_ie->vs_len;
+        if ((curr_ie_len == 0) || (curr_ie_head + curr_ie_len > end)) {
+            break;
+        }
 
-        // If the current IE is not the same length as the IE we're looking for, skip it
-        if (curr_ie_len != vs_ie_len) {
+        if ((curr_ie_len != vs_ie_len) ||
+            (memcmp(curr_ie_head, target_ie, curr_ie_len) != 0)) {
             curr_ie_head += curr_ie_len;
             continue;
         }
-        if (memcmp(curr_ie_head, reinterpret_cast<const uint8_t*>(vs_ie), curr_ie_len) != 0) {
-            // Didn't find the IE, skip 
-            curr_ie_head += curr_ie_len;
-            continue;
-        }
 
-        // Found the IE, remove it by shifting the rest of the IEs back
-
-        // Clear the current IE that is being removed
-        memset(curr_ie_head, 0, curr_ie_len);
-
-        // Shift the rest of the IEs back
+        found = true;
         uint8_t* next_ie_head = curr_ie_head + curr_ie_len;
         long int remaining_len = end - next_ie_head;
         memmove(curr_ie_head, next_ie_head, static_cast<size_t>(remaining_len));
         m_bss_info.vendor_elements_len -= curr_ie_len;
-
-        // Make sure to clear the rest of the buffer after the last IE
-        uint8_t* last_byte = m_bss_info.vendor_elements + m_bss_info.vendor_elements_len;
-        memset(last_byte, 0, static_cast<size_t>(end - last_byte));
-        return;
+        end = m_bss_info.vendor_elements + m_bss_info.vendor_elements_len;
+        memset(end, 0, static_cast<size_t>((m_bss_info.vendor_elements + sizeof(m_bss_info.vendor_elements)) - end));
+        // Do not advance: another duplicate may now sit at curr_ie_head
+    }
+    if (!found) {
+        printf("%s:%d: Vendor IE not found in BSS\n", __func__, __LINE__);
     }
 }
 

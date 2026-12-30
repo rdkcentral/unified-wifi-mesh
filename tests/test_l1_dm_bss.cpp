@@ -2734,3 +2734,67 @@ TEST(dm_bss_t_Test, DefaultDestructor) {
     });
     std::cout << "Exiting DefaultDestructor test" << std::endl;
 }
+
+/**
+ * @brief Decode must preserve VapMode = STA from JSON.
+ *
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :--------------: | ----------- | --------- | --------------- | ----- |
+ * | 01 | Decode BSS JSON with VapMode = em_vap_mode_sta | "VapMode":1 | vap_mode == em_vap_mode_sta | Should Pass |
+ */
+TEST(dm_bss_t_Test, DecodePreservesStaVapMode) {
+    std::cout << "Entering DecodePreservesStaVapMode test" << std::endl;
+    cJSON *json = cJSON_Parse("{\"BSSID\":\"AA:BB:CC:DD:EE:FF\",\"VapMode\":1}");
+    ASSERT_NE(json, nullptr);
+    char parent_mac[] = "11:22:33:44:55:66";
+    dm_bss_t instance;
+    EXPECT_EQ(instance.decode(json, parent_mac), 0);
+    EXPECT_EQ(instance.get_bss_info()->vap_mode, em_vap_mode_sta);
+    cJSON_Delete(json);
+    std::cout << "Exiting DecodePreservesStaVapMode test" << std::endl;
+}
+
+/**
+ * @brief Decode must preserve VapMode = AP from JSON.
+ *
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :--------------: | ----------- | --------- | --------------- | ----- |
+ * | 01 | Decode BSS JSON with VapMode = em_vap_mode_ap | "VapMode":0 | vap_mode == em_vap_mode_ap | Should Pass |
+ */
+TEST(dm_bss_t_Test, DecodePreservesApVapMode) {
+    std::cout << "Entering DecodePreservesApVapMode test" << std::endl;
+    cJSON *json = cJSON_Parse("{\"BSSID\":\"AA:BB:CC:DD:EE:FF\",\"VapMode\":0}");
+    ASSERT_NE(json, nullptr);
+    char parent_mac[] = "11:22:33:44:55:66";
+    dm_bss_t instance;
+    EXPECT_EQ(instance.decode(json, parent_mac), 0);
+    EXPECT_EQ(instance.get_bss_info()->vap_mode, em_vap_mode_ap);
+    cJSON_Delete(json);
+    std::cout << "Exiting DecodePreservesApVapMode test" << std::endl;
+}
+
+TEST(dm_bss_t_Test, VapModeSurvivesJsonRoundTrip) {
+    char parent_mac[] = "11:22:33:44:55:66";
+    for (em_vap_mode_t mode : {em_vap_mode_ap, em_vap_mode_sta}) {
+        dm_bss_t source;
+        source.get_bss_info()->vap_mode = mode;
+        cJSON *json = cJSON_CreateObject();
+        ASSERT_NE(json, nullptr);
+        source.encode(json, false);
+        dm_bss_t decoded;
+        EXPECT_EQ(decoded.decode(json, parent_mac), 0);
+        EXPECT_EQ(decoded.get_bss_info()->vap_mode, mode);
+        cJSON_Delete(json);
+    }
+}
+
+TEST(dm_bss_t_Test, MissingVapModeRetainsApDefault) {
+    cJSON *json = cJSON_Parse("{}");
+    ASSERT_NE(json, nullptr);
+    char parent_mac[] = "11:22:33:44:55:66";
+    dm_bss_t instance;
+    instance.get_bss_info()->vap_mode = em_vap_mode_sta;
+    EXPECT_EQ(instance.decode(json, parent_mac), 0);
+    EXPECT_EQ(instance.get_bss_info()->vap_mode, em_vap_mode_ap);
+    cJSON_Delete(json);
+}
