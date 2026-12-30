@@ -2709,9 +2709,10 @@ TEST(em_net_node_t, get_network_tree_node_string_null_str_pointer) {
     node.type = em_network_node_data_type_number;
     node.value_int = 100;
     node.num_children = 0;
-    EXPECT_ANY_THROW({
+    EXPECT_NO_THROW({
         em_net_node_t::get_network_tree_node_string(nullptr, &node, &ident);
     });
+    EXPECT_EQ(ident, 0u);
     std::cout << "Exiting get_network_tree_node_string_null_str_pointer test" << std::endl;
 }
 /**
@@ -2736,9 +2737,11 @@ TEST(em_net_node_t, get_network_tree_node_string_null_node_pointer) {
     std::cout << "Entering get_network_tree_node_string_null_node_pointer test" << std::endl;
     char str[256] = {0};
     unsigned int ident = 0;
-    EXPECT_ANY_THROW({
+    EXPECT_NO_THROW({
         em_net_node_t::get_network_tree_node_string(str, nullptr, &ident);
     });
+    EXPECT_STREQ(str, "");
+    EXPECT_EQ(ident, 0u);
     std::cout << "Exiting get_network_tree_node_string_null_node_pointer test" << std::endl;
 }
 /**
@@ -2768,9 +2771,10 @@ TEST(em_net_node_t, get_network_tree_node_string_null_pident_pointer) {
     node.type = em_network_node_data_type_string;
     strncpy(node.value_str, "test", sizeof(node.value_str) - 1);
     node.num_children = 0;
-    EXPECT_ANY_THROW({
+    EXPECT_NO_THROW({
         em_net_node_t::get_network_tree_node_string(str, &node, nullptr);
     });
+    EXPECT_STREQ(str, "");
     std::cout << "Exiting get_network_tree_node_string_null_pident_pointer test" << std::endl;
 }
 /**
