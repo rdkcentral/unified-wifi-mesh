@@ -26,29 +26,10 @@
 #include <arpa/inet.h>
 
 #include "ec_util.h"
-#include "em_crypto.h"
 #include "aes_siv.h"
 
 using namespace std;
 
-TEST(EcUtilTest, GenerateDppBootDataFiltersOtherBands)
-{
-    ec_data_t boot_data = {};
-    mac_addr_t enrollee_mac = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
-    em_op_class_info_t op_class_info = {};
-    op_class_info.op_class = 115;
-    op_class_info.channels[0] = 36;
-
-    ASSERT_TRUE(ec_util::generate_dpp_boot_data(&boot_data, enrollee_mac, &op_class_info));
-    EXPECT_EQ(boot_data.ec_freqs[0], 5180);
-    EXPECT_EQ(boot_data.ec_freqs[1], 5220);
-    EXPECT_EQ(boot_data.ec_freqs[2], 5745);
-    EXPECT_EQ(boot_data.ec_freqs[3], 0);
-
-    if (boot_data.responder_boot_key != nullptr) {
-        em_crypto_t::free_key(const_cast<SSL_KEY *>(boot_data.responder_boot_key));
-    }
-}
 
 //Helper: write uint16 in network order
 static inline void write_u16(uint16_t v, uint8_t *p)

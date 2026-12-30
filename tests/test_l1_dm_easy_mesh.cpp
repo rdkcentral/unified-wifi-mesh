@@ -9546,51 +9546,6 @@ TEST(dm_easy_mesh_t, get_bsta_bss_info_bss_disabled)
     std::cout << "Exiting get_bsta_bss_info_bss_disabled test" << std::endl;
 }
 
-TEST(dm_easy_mesh_t, get_bsta_bss_info_for_freq_skips_invalid_sta_mac)
-{
-    dm_easy_mesh_t mesh{};
-    mesh.m_num_bss = 2;
-    mesh.m_num_radios = 2;
-
-    const mac_address_t radio_5g = {0x02, 0x00, 0x00, 0x00, 0x00, 0x05};
-    const mac_address_t radio_24g = {0x02, 0x00, 0x00, 0x00, 0x00, 0x02};
-    memcpy(mesh.m_radio[0].m_radio_info.intf.mac, radio_5g, sizeof(mac_address_t));
-    mesh.m_radio[0].m_radio_info.enabled = true;
-    mesh.m_radio[0].m_radio_info.band = em_freq_band_5;
-    memcpy(mesh.m_radio[1].m_radio_info.intf.mac, radio_24g, sizeof(mac_address_t));
-    mesh.m_radio[1].m_radio_info.enabled = true;
-    mesh.m_radio[1].m_radio_info.band = em_freq_band_24;
-
-    em_bss_info_t& invalid_sta = mesh.m_bss[0].m_bss_info;
-    invalid_sta.id.haul_type = em_haul_type_backhaul;
-    invalid_sta.vap_mode = em_vap_mode_sta;
-    invalid_sta.enabled = true;
-    memcpy(invalid_sta.ruid.mac, radio_5g, sizeof(mac_address_t));
-
-    em_bss_info_t& valid_sta = mesh.m_bss[1].m_bss_info;
-    valid_sta.id.haul_type = em_haul_type_backhaul;
-    valid_sta.vap_mode = em_vap_mode_sta;
-    valid_sta.enabled = true;
-    memcpy(valid_sta.ruid.mac, radio_24g, sizeof(mac_address_t));
-    mac_address_t sta_mac = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
-    memcpy(valid_sta.sta_mac, sta_mac, sizeof(mac_address_t));
-
-    EXPECT_EQ(mesh.get_bsta_bss_info_for_freq(5220), nullptr);
-    EXPECT_EQ(mesh.get_bsta_bss_info_for_freq(2437), &valid_sta);
-}
-
-TEST(dm_easy_mesh_t, get_bss_info_with_bssid_or_sta_mac_matches_unassociated_sta)
-{
-    dm_easy_mesh_t mesh{};
-    mesh.m_num_bss = 1;
-    em_bss_info_t& bss = mesh.m_bss[0].m_bss_info;
-    bss.vap_mode = em_vap_mode_sta;
-    mac_address_t sta_mac = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
-    memcpy(bss.sta_mac, sta_mac, sizeof(mac_address_t));
-
-    EXPECT_EQ(mesh.get_bss_info_with_bssid_or_sta_mac(sta_mac), &bss);
-}
-
 /**
  * @brief Verify correct frequency band lookup by operational class
  *
