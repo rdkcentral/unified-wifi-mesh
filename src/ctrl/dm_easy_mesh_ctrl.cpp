@@ -8164,6 +8164,35 @@ char* dm_easy_mesh_ctrl_t::get_vht_caps_str(em_ap_vht_cap_t *vht, char *buf, siz
     return buf;
 }
 
+char* dm_easy_mesh_ctrl_t::get_he_mcsnss_str(const em_wifi6_role_wire_t *role, char *buf, size_t buf_len)
+{
+    uint8_t data[MAX_MCS * EM_MIN_HE_MCS_LEN];
+    unsigned int num_maps = role->role_head.mcs_nss_num / EM_MIN_HE_MCS_LEN;
+    unsigned int len = 0;
+
+    buf[0] = '\0';
+    if (num_maps > MAX_MCS) {
+        num_maps = MAX_MCS;
+    }
+
+    /* Supported HE-MCS And NSS Set: Rx then Tx HE-MCS Map of every width, least significant octet first */
+    for (unsigned int j = 0; j < num_maps; j++) {
+        data[len++] = static_cast<uint8_t>(role->sprt_tx_rx_mcs[j].rx_he_mcs & 0xff);
+        data[len++] = static_cast<uint8_t>(role->sprt_tx_rx_mcs[j].rx_he_mcs >> 8);
+        data[len++] = static_cast<uint8_t>(role->sprt_tx_rx_mcs[j].tx_he_mcs & 0xff);
+        data[len++] = static_cast<uint8_t>(role->sprt_tx_rx_mcs[j].tx_he_mcs >> 8);
+    }
+    if (len == 0) {
+        return buf;
+    }
+
+    /* MCSNSS is a base64 encoded octet string per TR-181 DataElements. */
+    std::string encoded = em_crypto_t::base64_encode(data, len);
+    snprintf(buf, buf_len, "%s", encoded.c_str());
+
+    return buf;
+}
+
 char* dm_easy_mesh_ctrl_t::get_sta_ht_caps_str(char *ht_cap_hex, char *buf, size_t buf_len)
 {
     unsigned char ie[32] = {0};
@@ -8884,16 +8913,7 @@ bus_error_t dm_easy_mesh_ctrl_t::wf6ap_get_inner(char *event_name, raw_data_t *p
         } else if (strcmp(param, "HE8080") == 0) {
             rc = dm_ctrl->raw_data_set(p_data, static_cast<bool>(role->role_head.he_8080));
         } else if (strcmp(param, "MCSNSS") == 0) {
-            int num_maps = role->role_head.mcs_nss_num / EM_MIN_HE_MCS_LEN;
-            for (int j = 0; j < num_maps && j < MAX_MCS; j++) {
-                char temp[32];
-                snprintf(temp, sizeof(temp),
-                        "%x%x",
-                        role->sprt_tx_rx_mcs[j].tx_he_mcs,
-                        role->sprt_tx_rx_mcs[j].rx_he_mcs);
-                strncat(mcsnss_str, temp,
-                        sizeof(mcsnss_str) - strlen(mcsnss_str) - 1);
-            }
+            dm_ctrl->get_he_mcsnss_str(role, mcsnss_str, sizeof(mcsnss_str));
             rc = dm_ctrl->raw_data_set(p_data, mcsnss_str);
         } else if (strcmp(param, "SUBeamformer") == 0) {
             rc = dm_ctrl->raw_data_set(p_data, static_cast<bool>(role->role_tail.su_beam_former));
@@ -9013,16 +9033,7 @@ bus_error_t dm_easy_mesh_ctrl_t::wf6ap_tget_params(dm_easy_mesh_t *dm, const cha
         char mcsnss_str[256] = { 0 };
         memcpy(role, &rci->wifi6_cap.roles[i], sizeof(em_wifi6_role_wire_t));
 
-        int num_maps = role->role_head.mcs_nss_num / EM_MIN_HE_MCS_LEN;
-        for (int j = 0; j < num_maps && j < MAX_MCS; j++) {
-            char temp[32];
-            snprintf(temp, sizeof(temp),
-                    "%x%x",
-                    role->sprt_tx_rx_mcs[j].tx_he_mcs,
-                    role->sprt_tx_rx_mcs[j].rx_he_mcs);
-            strncat(mcsnss_str, temp,
-                    sizeof(mcsnss_str) - strlen(mcsnss_str) - 1);
-        }
+        dm_ctrl->get_he_mcsnss_str(role, mcsnss_str, sizeof(mcsnss_str));
         dm_ctrl->property_append_tail(property, root, "HE160", static_cast<bool>(role->role_head.he_160));
         dm_ctrl->property_append_tail(property, root, "HE8080", static_cast<bool>(role->role_head.he_8080));
         dm_ctrl->property_append_tail(property, root, "MCSNSS", mcsnss_str);
