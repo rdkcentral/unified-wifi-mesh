@@ -70,10 +70,27 @@ char *em_net_node_t::get_node_array_value(em_network_node_t *node, em_network_no
 			*type = em_network_node_data_type_array_num;
             snprintf(tmp_str, sizeof(em_2xlong_string_t), "%d, ", node->child[i]->value_int);
         }
-        strncat(str, tmp_str, strlen(tmp_str));	
+        size_t cur_len = strlen(str);
+        size_t item_len = strlen(tmp_str);
+        if (item_len > (sizeof(em_long_string_t) - cur_len - 1)) {
+            if ((item_len == (sizeof(em_long_string_t) - cur_len)) && (item_len >= 2) && (tmp_str[item_len - 2] == ',') && (tmp_str[item_len - 1] == ' ')) {
+                tmp_str[item_len - 2] = ']';
+                tmp_str[item_len - 1] = '\0';
+                strncat(str, tmp_str, sizeof(em_long_string_t) - cur_len - 1);
+            }
+            break;
+        }
+        strncat(str, tmp_str, item_len);
     }
+    str[sizeof(em_long_string_t) - 1] = '\0';
 
-    str[strlen(str) - 2] = ']';
+    size_t final_len = strlen(str);
+    if ((final_len >= 2) && (str[final_len - 2] == ',') && (str[final_len - 1] == ' ')) {
+        str[final_len - 2] = ']';
+    } else if (final_len < (sizeof(em_long_string_t) - 1)) {
+        str[final_len] = ']';
+        str[final_len + 1] = '\0';
+    }
 
 
     return str;
