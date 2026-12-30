@@ -133,6 +133,7 @@ public:
 
     char* get_ht_caps_str(em_ap_ht_cap_t *ht, char *buf, size_t buf_len);
     char* get_vht_caps_str(em_ap_vht_cap_t *vht, char *buf, size_t buf_len);
+    char* get_he_mcsnss_str(const em_wifi6_role_wire_t *role, char *buf, size_t buf_len);
     char* get_sta_ht_caps_str(char *ht_cap_hex, char *buf, size_t buf_len);
     char* get_sta_vht_caps_str(char *vht_cap_hex, char *buf, size_t buf_len);
     bool find_sta_he_caps(em_sta_info_t *si, const unsigned char **mac_caps, const unsigned char **phy_caps, unsigned int *he_len = NULL);
