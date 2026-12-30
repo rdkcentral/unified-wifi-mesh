@@ -39,7 +39,7 @@ bool ec_manager_t::handle_recv_ec_action_frame(ec_frame_t *frame, size_t len, ui
     bool did_succeed = false;
     switch (frame->frame_type) {
         case ec_frame_type_presence_announcement:
-            did_succeed = m_configurator->handle_presence_announcement(frame, len, src_mac);
+            did_succeed = m_configurator->handle_presence_announcement(frame, len, src_mac, recv_freq);
             break;
         case ec_frame_type_auth_req:
             did_succeed = m_enrollee->handle_auth_request(frame, len, src_mac, recv_freq);

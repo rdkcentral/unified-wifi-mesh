@@ -882,14 +882,15 @@ public:
                                        em_op_class_info_t *op_class_info = NULL);
 
 	/**
-	 * @brief Preferred channels advertised in the DPP URI channel list.
+	 * @brief Preferred channels advertised for the selected radio band in the DPP URI.
 	 */
 	static constexpr unsigned int DPP_URI_PREFERRED_FREQS[] = { 2437, 5220, 5745 };
 
 	/**
 	 * @brief Checks whether stored bootstrapping data is current for the supplied Enrollee MAC.
 	 */
-	static bool is_stored_boot_data_current(const ec_data_t *boot_data, const mac_addr_t al_mac);
+	static bool is_stored_boot_data_current(const ec_data_t *boot_data, const mac_addr_t al_mac,
+	                                        const em_op_class_info_t *op_class_info);
 
     
 	/**

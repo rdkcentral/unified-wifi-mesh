@@ -21,6 +21,11 @@
 #include <ec_util.h>
 #include "ec_pa_configurator.h"
 
+#include <cstdlib>
+#include <cstring>
+#include <openssl/sha.h>
+#include <vector>
+
 static ec_persistent_sec_ctx_t make_dummy_sec_ctx()
 {
     ec_persistent_sec_ctx_t sec_ctx{};
@@ -44,6 +49,90 @@ static ec_ops_t make_dummy_ops()
     ops.send_autoconf_search = [](em_dpp_chirp_value_t*, size_t){ return false; };
     ops.send_bss_config_req = [](uint8_t[ETH_ALEN]){ return false; };
     return ops;
+}
+
+struct sent_action_frame_capture_t {
+    bool called = false;
+    uint8_t dest_mac[ETH_ALEN] = {0};
+    std::vector<uint8_t> frame;
+    unsigned int frequency = 0;
+    unsigned int wait_time_ms = 0;
+};
+
+static uint8_t *make_presence_announcement(const uint8_t *hash, uint16_t hash_len, size_t *frame_len)
+{
+    uint8_t *buf = static_cast<uint8_t *>(malloc(EC_FRAME_BASE_SIZE));
+    if (buf == nullptr) {
+        return nullptr;
+    }
+
+    ec_util::init_frame(reinterpret_cast<ec_frame_t *>(buf));
+    reinterpret_cast<ec_frame_t *>(buf)->frame_type = ec_frame_type_presence_announcement;
+    *frame_len = EC_FRAME_BASE_SIZE;
+    return ec_util::add_attrib(buf, frame_len, ec_attrib_id_resp_bootstrap_key_hash, hash_len,
+                               const_cast<uint8_t *>(hash));
+}
+
+static bool cache_auth_request_for_hash(ec_pa_configurator_t &configurator, uint8_t enrollee_mac[ETH_ALEN],
+                                        const uint8_t *hash, uint16_t hash_len,
+                                        const uint8_t *auth_frame, size_t auth_frame_len)
+{
+    auto [encap_tlv, encap_tlv_len] = ec_util::create_encap_dpp_tlv(
+        false, enrollee_mac, ec_frame_type_auth_req, const_cast<uint8_t *>(auth_frame), auth_frame_len);
+    auto [chirp_tlv, chirp_tlv_len] = ec_util::create_dpp_chirp_tlv(
+        true, true, enrollee_mac, const_cast<uint8_t *>(hash), hash_len);
+
+    uint8_t src_al_mac[ETH_ALEN] = {0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
+    bool cached = false;
+    if (encap_tlv != nullptr && chirp_tlv != nullptr) {
+        cached = configurator.process_proxy_encap_dpp_msg(encap_tlv, encap_tlv_len, chirp_tlv, chirp_tlv_len, src_al_mac);
+    }
+
+    free(encap_tlv);
+    free(chirp_tlv);
+    return cached;
+}
+
+static void expect_cached_auth_req_uses_recv_freq(unsigned int recv_freq)
+{
+    sent_action_frame_capture_t capture;
+    ec_ops_t ops = make_dummy_ops();
+    ops.send_act_frame = [&capture](uint8_t *dest_mac, uint8_t *action_frame, size_t action_frame_len,
+                                    unsigned int frequency, unsigned int wait_time_ms) {
+        capture.called = true;
+        memcpy(capture.dest_mac, dest_mac, ETH_ALEN);
+        capture.frame.assign(action_frame, action_frame + action_frame_len);
+        capture.frequency = frequency;
+        capture.wait_time_ms = wait_time_ms;
+        return true;
+    };
+
+    ec_persistent_sec_ctx_t sec_ctx = make_dummy_sec_ctx();
+    handshake_completed_handler cb = [](uint8_t[ETHER_ADDR_LEN], bool) {};
+    ec_pa_configurator_t configurator("66:77:88:99:AA:BB", {0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F}, ops, sec_ctx, true, cb);
+
+    uint8_t hash[SHA256_DIGEST_LENGTH];
+    memset(hash, 0xAB, sizeof(hash));
+    uint8_t src_mac[ETH_ALEN] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    const uint8_t auth_frame[] = {0x04, 0x09, 0x50, 0x6F, 0x9A, 0x1A, 0x01, 0x00, 0xDE, 0xAD, 0xBE, 0xEF};
+
+    ASSERT_TRUE(cache_auth_request_for_hash(configurator, src_mac, hash, static_cast<uint16_t>(sizeof(hash)),
+                                            auth_frame, sizeof(auth_frame)));
+
+    size_t frame_len = 0;
+    uint8_t *frame_buf = make_presence_announcement(hash, static_cast<uint16_t>(sizeof(hash)), &frame_len);
+    ASSERT_NE(frame_buf, nullptr);
+
+    bool ret = configurator.handle_presence_announcement(reinterpret_cast<ec_frame_t *>(frame_buf), frame_len, src_mac, recv_freq);
+    free(frame_buf);
+
+    EXPECT_TRUE(ret);
+    EXPECT_TRUE(capture.called);
+    EXPECT_EQ(memcmp(capture.dest_mac, src_mac, ETH_ALEN), 0);
+    EXPECT_EQ(capture.frequency, recv_freq);
+    EXPECT_EQ(capture.wait_time_ms, 0u);
+    ASSERT_EQ(capture.frame.size(), sizeof(auth_frame));
+    EXPECT_EQ(memcmp(capture.frame.data(), auth_frame, sizeof(auth_frame)), 0);
 }
 
 /**
@@ -251,6 +340,60 @@ TEST(ec_pa_configurator_t, handle_presence_announcement_missing_hash)
     // Cleanup
     delete[] buffer;
     std::cout << "Exiting handle_presence_announcement_missing_hash test" << std::endl;
+}
+/**
+ * @brief Verify a cached Authentication Request is sent on the Presence Announcement receive frequency.
+ *
+ * This test caches a DPP Authentication Request keyed by the Enrollee bootstrapping key hash, then
+ * delivers a matching Presence Announcement received at a nonzero frequency. It checks that the
+ * action-frame callback is invoked with that same frequency, the Enrollee source MAC, and the cached frame.
+ *
+ * **Test Group ID:** Basic: 01@n
+ * **Test Case ID:** 040@n
+ * **Priority:** High@n
+ *
+ * **Pre-Conditions:** None@n
+ * **Dependencies:** None@n
+ * **User Interaction:** None@n
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :--------------: | ----------- | --------- | --------------- | ----- |
+ * | 01 | Cache an Authentication Request for a known bootstrapping key hash | hash = 32 bytes of 0xAB, auth frame payload present | process_proxy_encap_dpp_msg returns true | Should Pass |
+ * | 02 | Receive a matching Presence Announcement at 5180 MHz | recv_freq = 5180, src_mac = AA:BB:CC:DD:EE:FF | Action-frame callback gets frequency 5180, the source MAC, and the cached frame | Should Pass |
+ */
+TEST(ec_pa_configurator_t, handle_presence_announcement_cached_hash_preserves_recv_freq)
+{
+    std::cout << "Entering handle_presence_announcement_cached_hash_preserves_recv_freq test" << std::endl;
+    expect_cached_auth_req_uses_recv_freq(5180);
+    std::cout << "Exiting handle_presence_announcement_cached_hash_preserves_recv_freq test" << std::endl;
+}
+/**
+ * @brief Verify a cached Authentication Request still transmits when Presence Announcement frequency is 0.
+ *
+ * This test covers the compatibility path where no receive frequency is supplied. After caching an
+ * Authentication Request, a matching Presence Announcement with frequency 0 must still send the cached
+ * frame to the Enrollee MAC, with the action-frame callback receiving frequency 0.
+ *
+ * **Test Group ID:** Basic: 01@n
+ * **Test Case ID:** 041@n
+ * **Priority:** High@n
+ *
+ * **Pre-Conditions:** None@n
+ * **Dependencies:** None@n
+ * **User Interaction:** None@n
+ *
+ * **Test Procedure:**
+ * | Variation / Step | Description | Test Data | Expected Result | Notes |
+ * | :--------------: | ----------- | --------- | --------------- | ----- |
+ * | 01 | Cache an Authentication Request for a known bootstrapping key hash | hash = 32 bytes of 0xAB, auth frame payload present | process_proxy_encap_dpp_msg returns true | Should Pass |
+ * | 02 | Receive a matching Presence Announcement with frequency 0 | recv_freq = 0, src_mac = AA:BB:CC:DD:EE:FF | Action-frame callback gets frequency 0, the source MAC, and the cached frame | Should Pass |
+ */
+TEST(ec_pa_configurator_t, handle_presence_announcement_cached_hash_zero_freq)
+{
+    std::cout << "Entering handle_presence_announcement_cached_hash_zero_freq test" << std::endl;
+    expect_cached_auth_req_uses_recv_freq(0);
+    std::cout << "Exiting handle_presence_announcement_cached_hash_zero_freq test" << std::endl;
 }
 /**
  * @brief Test to ensure that handle_recfg_announcement returns false when no attribute data is provided in the announcement frame

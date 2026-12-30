@@ -2811,6 +2811,23 @@ em_bss_info_t *dm_easy_mesh_t::get_bss_info_with_mac(mac_address_t mac)
 	return NULL;
 }
 
+em_bss_info_t *dm_easy_mesh_t::get_bss_info_with_bssid_or_sta_mac(mac_address_t mac)
+{
+	em_bss_info_t *bss_info = get_bss_info_with_mac(mac);
+	if (bss_info != NULL) {
+		return bss_info;
+	}
+
+	for (unsigned int i = 0; i < m_num_bss; i++) {
+		bss_info = &m_bss[i].m_bss_info;
+		if (bss_info->vap_mode == em_vap_mode_sta &&
+		    memcmp(bss_info->sta_mac, mac, sizeof(mac_address_t)) == 0) {
+			return bss_info;
+		}
+	}
+	return NULL;
+}
+
 void dm_easy_mesh_t::create_autoconfig_renew_json_cmd(char* src_mac_addr, char* agent_al_mac, em_freq_band_t freq_band, char* autoconfig_renew_json)
 {
     if (src_mac_addr == NULL || agent_al_mac == NULL || autoconfig_renew_json == NULL) {
@@ -3027,6 +3044,10 @@ em_bss_info_t* dm_easy_mesh_t::get_bsta_bss_info_for_freq(unsigned int freq_mhz)
         em_bss_info_t *bsta_info = this->get_bss_info(i);
         if (!bsta_info) continue;
         if (bsta_info->id.haul_type != em_haul_type_backhaul || bsta_info->vap_mode != em_vap_mode_sta) {
+            continue;
+        }
+        if (memcmp(bsta_info->sta_mac, ZERO_MAC_ADDR, sizeof(mac_address_t)) == 0 ||
+            (bsta_info->sta_mac[0] & 0x01) != 0) {
             continue;
         }
         auto radio = this->get_radio(bsta_info->ruid.mac);

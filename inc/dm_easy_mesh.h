@@ -242,6 +242,14 @@ public:
 	 * @note Ensure that the MAC address provided is valid and corresponds to a known BSS.
 	 */
 	em_bss_info_t *get_bss_info_with_mac(mac_address_t mac);
+
+	/**!
+	 * @brief Looks up a BSS by its BSSID or, for a STA VAP, its local STA MAC.
+	 *
+	 * @param[in] mac BSSID or STA interface MAC to find.
+	 * @returns The matching BSS information, or NULL if no BSS matches.
+	 */
+	em_bss_info_t *get_bss_info_with_bssid_or_sta_mac(mac_address_t mac);
 	
 	/**!
 	 * @brief Retrieves the BSS information associated with a given MAC address.

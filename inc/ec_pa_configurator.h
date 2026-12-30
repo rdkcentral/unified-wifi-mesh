@@ -5,6 +5,7 @@
 #include "util.h"
 
 #include <map>
+#include <mutex>
 #include <vector>
 
 class ec_pa_configurator_t : public ec_configurator_t {
@@ -35,12 +36,13 @@ public:
 	 * @param[in] frame The 802.11 frame to handle.
 	 * @param[in] len The length of the frame.
 	 * @param[in] src_mac The source MAC address of the frame.
+	 * @param[in] recv_freq Frequency (MHz) the Presence Announcement was received on.
 	 *
 	 * @return true if the frame was handled successfully, false otherwise.
 	 *
 	 * @note This function is optional to implement because the controller+configurator does not handle 802.11 frames, but the proxy agent + configurator does.
 	 */
-	bool handle_presence_announcement(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN]) override;
+	bool handle_presence_announcement(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN], unsigned int recv_freq = 0) override;
 
 	/**
 	 * @brief Handles a Reconfiguration Announcement frame
@@ -169,6 +171,15 @@ private:
      * Map from Chirp Hash to DPP Authentication Request
      */
     std::map<std::string, std::vector<uint8_t>> m_chirp_hash_frame_map = {};
+
+    /*
+     * Frequency (MHz) of the Presence Announcement received from each Enrollee.
+     * Authentication Confirm and later frames must go out on that same channel.
+     */
+    std::map<std::string, unsigned int> m_enrollee_freq = {};
+    mutable std::mutex m_enrollee_freq_mutex;
+
+    unsigned int enrollee_tx_freq(const uint8_t *mac) const;
 
 	/**
 	 * @brief Map of stored DPP Reconfiguration Authentication Requests

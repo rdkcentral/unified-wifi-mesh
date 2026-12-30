@@ -171,39 +171,54 @@ void em_agent_t::handle_dev_init(em_bus_event_t *evt)
        return;
     }
 
-    // Iterate through all of the BSSs and subscribe to receive management action frames
-    for (unsigned int bss_idx = 0; bss_idx < m_data_model.m_num_bss; bss_idx++) {
-        auto bss_info = m_data_model.get_bss_info(bss_idx);
-        unsigned int vap_index = bss_info->vap_index; // The actual OneWifi VAP index
-
-// TODO: TEMP CODE: 
-//  Since HE-BUS can only subscribe to one index path at a time, we will only be subscribing to the backhaul BSSs
-//  Once HE-BUS supports multiple index paths or is no-longer used, this can be removed...
-        if (bss_info->id.haul_type != em_haul_type_backhaul) {
-            continue; // Only subscribe for backhaul BSSs
+    // HE-BUS currently supports only one indexed receive subscription. During
+    // enrollee onboarding, subscribe to the same bSTA used for its DPP identity;
+    // otherwise retain the backhaul AP subscription used by proxy operation.
+    em_bss_info_t* bss_to_subscribe = nullptr;
+    if (do_start_dpp_onboarding) {
+        bss_to_subscribe = m_data_model.get_bsta_bss_info_for_freq(5220);
+        if (bss_to_subscribe == nullptr) {
+            bss_to_subscribe = m_data_model.get_bsta_bss_info_for_freq(2437);
         }
-        // TODO: Will need to come back to once Mediatek supports sending off-channel action frames in STA mode
-        if (bss_info->vap_mode != em_vap_mode_ap) {
-            continue; // Only subscribe for AP mode
+        if (bss_to_subscribe == nullptr) {
+            bss_to_subscribe = m_data_model.get_bsta_bss_info_for_freq(5975);
         }
-// END: TEMP CODE
-
-
-        std::string path = "Device.WiFi.AccessPoint." + std::to_string(vap_index + 1) + ".RawFrame.Mgmt.Action.Rx";
-        if (desc->bus_event_subs_fn(&m_bus_hdl, path.c_str(), reinterpret_cast<void *>(&em_agent_t::mgmt_action_frame_cb), NULL, 0) != 0) {
-            em_printfout("Subscription failed for path %s", path.c_str());
-            continue;
+        if (bss_to_subscribe == nullptr) {
+            em_printfout("No enabled backhaul STA BSS available for DPP receive subscription");
+            m_agent_cmd->send_result(em_cmd_out_status_not_ready);
+            return;
         }
-        em_printfout("Subscribed to receive management action frames for VAP %d", vap_index);
-
-        // TEMP CODE:
-        break;
-        // END TEMP CODE
+    } else {
+        for (unsigned int bss_idx = 0; bss_idx < m_data_model.m_num_bss; bss_idx++) {
+            em_bss_info_t* bss_info = m_data_model.get_bss_info(bss_idx);
+            if (bss_info != nullptr && bss_info->id.haul_type == em_haul_type_backhaul &&
+                bss_info->vap_mode == em_vap_mode_ap && bss_info->enabled) {
+                bss_to_subscribe = bss_info;
+                break;
+            }
+        }
     }
 
-    if (do_start_dpp_onboarding) {
-        try_start_dpp_onboarding();
-        // TODO: check if dpp onboarding is successful and manage result
+    if (bss_to_subscribe != nullptr) {
+        const unsigned int vap_index = bss_to_subscribe->vap_index;
+        const std::string path = "Device.WiFi.AccessPoint." + std::to_string(vap_index + 1) +
+                                 ".RawFrame.Mgmt.Action.Rx";
+        if (desc->bus_event_subs_fn(&m_bus_hdl, path.c_str(),
+                                    reinterpret_cast<void *>(&em_agent_t::mgmt_action_frame_cb),
+                                    NULL, 0) != 0) {
+            em_printfout("Subscription failed for path %s", path.c_str());
+            if (do_start_dpp_onboarding) {
+                m_agent_cmd->send_result(em_cmd_out_status_not_ready);
+                return;
+            }
+        } else {
+            em_printfout("Subscribed to receive management action frames for VAP %u", vap_index);
+        }
+    }
+
+    if (do_start_dpp_onboarding && !try_start_dpp_onboarding()) {
+        m_agent_cmd->send_result(em_cmd_out_status_not_ready);
+        return;
     }
     
     m_agent_cmd->send_result(em_cmd_out_status_success);
@@ -740,7 +755,7 @@ void em_agent_t::handle_recv_gas_frame(em_bus_event_t *evt)
         printf("Received GAS action frame with broadcast destination MAC address\n");
     } else {
         // Dest MAC is not necsessarily the same as the radio node's MAC address, so we need to look it up
-        em_bss_info_t* dest_bss = m_data_model.get_bss_info_with_mac(mgmt_frame->da);
+        em_bss_info_t* dest_bss = m_data_model.get_bss_info_with_bssid_or_sta_mac(mgmt_frame->da);
         if (dest_bss == NULL) {
             em_printfout("No BSS found for dest mac %s\n", dest_mac_str.c_str());
             return;
@@ -868,7 +883,7 @@ void em_agent_t::handle_recv_wfa_action_frame(em_bus_event_t *evt)
         em_printfout("Received WFA action frame with broadcast destination MAC address");
     } else {
         // Dest MAC is not necsessarily the same as the radio node's MAC address, so we need to look it up
-        em_bss_info_t* dest_bss = m_data_model.get_bss_info_with_mac(mgmt_frame->da);
+        em_bss_info_t* dest_bss = m_data_model.get_bss_info_with_bssid_or_sta_mac(mgmt_frame->da);
         if (dest_bss == NULL) {
             em_printfout("No BSS found for dest mac %s", dest_mac_str.c_str());
             return;
@@ -1981,18 +1996,58 @@ bool em_agent_t::refresh_current_radio_data(const unsigned char *ruid)
 
 bool em_agent_t::send_backhaul_action_frame(uint8_t dest_mac[ETH_ALEN], uint8_t *action_frame, size_t action_frame_len, unsigned int frequency, unsigned int wait_time_ms) {
 
-
-    const em_bss_info_t *bss_info = m_data_model.get_backhaul_bss_info();
+    const em_bss_info_t* bss_info = nullptr;
     em_t *al_node = get_al_node();
     if (al_node != NULL && al_node->get_is_dpp_onboarding()) {
-        // Off-channel DPP action frames must use a bSTA on the target frequency's band.
-        bss_info = m_data_model.get_bsta_bss_info_for_freq(frequency);
+        // Keep DPP transmission on the selected bSTA when no target frequency is supplied.
+        if (frequency == 0) {
+            bss_info = m_data_model.get_bsta_bss_info_for_freq(5220);
+            if (bss_info == nullptr) {
+                bss_info = m_data_model.get_bsta_bss_info_for_freq(2437);
+            }
+            if (bss_info == nullptr) {
+                bss_info = m_data_model.get_bsta_bss_info_for_freq(5975);
+            }
+        } else {
+            // Off-channel DPP action frames must use a bSTA on the target frequency's band.
+            bss_info = m_data_model.get_bsta_bss_info_for_freq(frequency);
+        }
         if (bss_info == NULL) {
             em_printfout("No bSTA for the band of frequency %u, not sending", frequency);
             return false;
         }
+    } else if (frequency != 0) {
+        // For proxy operation, prefer the backhaul AP on the target band.
+        auto [op_class, channel] = util::em_freq_to_chan(frequency);
+        (void)channel;
+        em_freq_band_t want_band = dm_easy_mesh_t::get_freq_band_by_op_class(op_class);
+        // 6 GHz channel 2 is 5935 MHz. The conversion table currently maps op-class 136
+        // to 5937 MHz, so em_freq_to_chan(5935) returns {0, 0}. Treat 5935 as 6 GHz so
+        // the Auth Request still prefers a 6 GHz backhaul BSS.
+        if (want_band == em_freq_band_unknown && frequency == 5935) {
+            want_band = em_freq_band_6;
+        }
+        if (want_band != em_freq_band_unknown) {
+            for (unsigned int i = 0; i < m_data_model.m_num_bss; i++) {
+                em_bss_info_t *bss = m_data_model.get_bss_info(i);
+                if (!bss || bss->id.haul_type != em_haul_type_backhaul ||
+                    bss->vap_mode != em_vap_mode_ap || !bss->enabled) {
+                    continue;
+                }
+                dm_radio_t *radio = m_data_model.get_radio(bss->ruid.mac);
+                if (!radio || !radio->m_radio_info.enabled ||
+                    radio->m_radio_info.band != want_band) {
+                    continue;
+                }
+                bss_info = bss;
+                break;
+            }
+        }
     }
-    EM_ASSERT_NOT_NULL(bss_info, false, "No backhaul bss/bsta info found");
+    if (bss_info == nullptr) {
+        bss_info = m_data_model.get_backhaul_bss_info();
+    }
+    EM_ASSERT_NOT_NULL(bss_info, false, "No backhaul BSS/BSTA info found");
     em_printfout("Sending backhaul %s action frame on VAP %u frequency %u",
                  (bss_info->vap_mode == em_vap_mode_sta) ? "STA" : "AP", bss_info->vap_index, frequency);
 
@@ -3332,18 +3387,16 @@ bool em_agent_t::try_start_dpp_onboarding()  {
         return false;
     }
 
-    // Prefer the 5 GHz bSTA for DPP onboarding; otherwise use any enabled backhaul bSTA.
+    // Prefer a usable 5 GHz bSTA, then fall back to another enabled bSTA.
     em_bss_info_t* bss_info = m_data_model.get_bsta_bss_info_for_freq(5220);
     if (bss_info == NULL) {
-        bss_info = m_data_model.get_bsta_bss_info();
+        bss_info = m_data_model.get_bsta_bss_info_for_freq(2437);
+    }
+    if (bss_info == NULL) {
+        bss_info = m_data_model.get_bsta_bss_info_for_freq(5975);
     }
     if (bss_info == NULL) {
         em_printfout("No enabled backhaul STA BSS found, cannot start DPP onboarding");
-        return false;
-    }
-    if (memcmp(bss_info->sta_mac, ZERO_MAC_ADDR, ETH_ALEN) == 0) {
-        em_printfout("Backhaul STA VAP %u has no valid STA MAC, cannot start DPP onboarding",
-                     bss_info->vap_index);
         return false;
     }
     uint8_t* enrollee_mac = bss_info->sta_mac;
