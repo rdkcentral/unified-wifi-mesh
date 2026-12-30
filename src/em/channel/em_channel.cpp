@@ -2001,6 +2001,11 @@ int em_channel_t::handle_channel_pref_tlv(unsigned char *buff, op_class_channel_
             curr_op_class_info.op_class = static_cast<unsigned int> (channel_pref->op_class);
             curr_op_class_info.id.op_class = curr_op_class_info.op_class;
             curr_op_class_info.num_channels = static_cast<unsigned int> (channel_pref->num);
+            if (curr_op_class_info.num_channels > EM_MAX_CHANNELS_IN_LIST) {
+                em_printfout("Channel count %u exceeds max %d for op_class %u, truncating",
+                             curr_op_class_info.num_channels, EM_MAX_CHANNELS_IN_LIST, curr_op_class_info.op_class);
+                curr_op_class_info.num_channels = EM_MAX_CHANNELS_IN_LIST;
+            }
 
             for (k = 0; k < curr_op_class_info.num_channels; k++) {
                 curr_op_class_info.channels[k] = static_cast<unsigned int > (channel_pref->channels.channel[k]);
