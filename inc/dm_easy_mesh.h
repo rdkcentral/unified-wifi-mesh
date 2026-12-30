@@ -244,14 +244,6 @@ public:
 	em_bss_info_t *get_bss_info_with_mac(mac_address_t mac);
 
 	/**!
-	 * @brief Looks up a BSS by its BSSID or, for a STA VAP, its local STA MAC.
-	 *
-	 * @param[in] mac BSSID or STA interface MAC to find.
-	 * @returns The matching BSS information, or NULL if no BSS matches.
-	 */
-	em_bss_info_t *get_bss_info_with_bssid_or_sta_mac(mac_address_t mac);
-	
-	/**!
 	 * @brief Retrieves the BSS information associated with a given MAC address.
 	 *
 	 * This function searches for and returns the BSS (Basic Service Set) information
@@ -1393,15 +1385,6 @@ public:
 	 */
 	em_bss_info_t* get_backhaul_bss_info();
 
-	/**!
-	 * @brief Retrieves an enabled fronthaul AP, preferring the requested frequency's band.
-	 *
-	 * @param[in] freq_mhz Target frequency in MHz, or zero for any band.
-	 * @returns A fronthaul AP on an enabled radio, or NULL if none is available.
-	 *          Falls back to another enabled fronthaul AP when no band matches.
-	 */
-	em_bss_info_t* get_fronthaul_bss_info(unsigned int freq_mhz = 0);
-    
 	/**!
 	 * @brief Retrieves the number of BSS (Basic Service Set).
 	 *

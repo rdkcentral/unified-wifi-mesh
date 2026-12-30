@@ -2811,23 +2811,6 @@ em_bss_info_t *dm_easy_mesh_t::get_bss_info_with_mac(mac_address_t mac)
 	return NULL;
 }
 
-em_bss_info_t *dm_easy_mesh_t::get_bss_info_with_bssid_or_sta_mac(mac_address_t mac)
-{
-	em_bss_info_t *bss_info = get_bss_info_with_mac(mac);
-	if (bss_info != NULL) {
-		return bss_info;
-	}
-
-	for (unsigned int i = 0; i < m_num_bss; i++) {
-		bss_info = &m_bss[i].m_bss_info;
-		if (bss_info->vap_mode == em_vap_mode_sta &&
-		    memcmp(bss_info->sta_mac, mac, sizeof(mac_address_t)) == 0) {
-			return bss_info;
-		}
-	}
-	return NULL;
-}
-
 void dm_easy_mesh_t::create_autoconfig_renew_json_cmd(char* src_mac_addr, char* agent_al_mac, em_freq_band_t freq_band, char* autoconfig_renew_json)
 {
     if (src_mac_addr == NULL || agent_al_mac == NULL || autoconfig_renew_json == NULL) {
@@ -3103,37 +3086,6 @@ em_bss_info_t* dm_easy_mesh_t::get_backhaul_bss_info()
     return NULL;
 }
 
-
-em_bss_info_t* dm_easy_mesh_t::get_fronthaul_bss_info(unsigned int freq_mhz)
-{
-    auto [op_class, channel] = util::em_freq_to_chan(freq_mhz);
-    (void)channel;
-    em_freq_band_t want_band = get_freq_band_by_op_class(op_class);
-    // The conversion table currently maps op-class 136 to 5937 instead of 5935 MHz.
-    if (freq_mhz == 5935) {
-        want_band = em_freq_band_6;
-    }
-
-    em_bss_info_t* fallback = nullptr;
-    for (unsigned int i = 0; i < m_num_bss; i++) {
-        em_bss_info_t* bss = get_bss_info(i);
-        if (bss == nullptr || bss->id.haul_type != em_haul_type_fronthaul ||
-            bss->vap_mode != em_vap_mode_ap || !bss->enabled) {
-            continue;
-        }
-        dm_radio_t* radio = get_radio(bss->ruid.mac);
-        if (radio == nullptr || !radio->m_radio_info.enabled) {
-            continue;
-        }
-        if (want_band == em_freq_band_unknown || radio->m_radio_info.band == want_band) {
-            return bss;
-        }
-        if (fallback == nullptr) {
-            fallback = bss;
-        }
-    }
-    return fallback;
-}
 
 em_op_class_info_t* dm_easy_mesh_t::get_opclass_info_for_bss(mac_address_t bssid, unsigned int* op_class) {
     for (unsigned int opclass_idx = 0; opclass_idx < m_num_opclass; opclass_idx++) {
