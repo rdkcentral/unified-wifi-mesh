@@ -233,7 +233,7 @@ bool em_eth_get_stats(const std::string &iface, em_eth_stats_t &st)
     if (fp == NULL) {
         return false;
     }
-    char line[512];
+    char line[512] = {0};
     bool found = false;
     while (fgets(line, sizeof(line), fp) != NULL) {
         char *colon = strchr(line, ':');
@@ -248,8 +248,9 @@ bool em_eth_get_stats(const std::string &iface, em_eth_stats_t &st)
         if (iface != name) {
             continue;
         }
-        unsigned long long rx_bytes, rx_pkts, rx_errs, rx_drop, rx_fifo, rx_frame, rx_comp, rx_mcast;
-        unsigned long long tx_bytes, tx_pkts, tx_errs;
+        unsigned long long rx_bytes = 0, rx_pkts = 0, rx_errs = 0, rx_drop = 0;
+        unsigned long long rx_fifo = 0, rx_frame = 0, rx_comp = 0, rx_mcast = 0;
+        unsigned long long tx_bytes = 0, tx_pkts = 0, tx_errs = 0;
         if (sscanf(colon + 1, "%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
                 &rx_bytes, &rx_pkts, &rx_errs, &rx_drop, &rx_fifo, &rx_frame, &rx_comp, &rx_mcast,
                 &tx_bytes, &tx_pkts, &tx_errs) == 11) {
