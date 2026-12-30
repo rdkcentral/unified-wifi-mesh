@@ -1889,12 +1889,15 @@ SSL_KEY *em_crypto_t::bundle_ec_key(const EC_GROUP* group, const EC_POINT *publi
 }
 
 std::string em_crypto_t::hash_to_hex_string(const uint8_t *hash, size_t hash_len) {
-    char output[hash_len * 2 + 1];
+    if ((hash == NULL) && (hash_len > 0)) {
+        return std::string();
+    }
+    std::vector<char> output(hash_len * 2 + 1, '\0');
     for (size_t i = 0; i < hash_len; i++) {
-        sprintf(output + (i * 2), "%02x", hash[i]);
+        snprintf(output.data() + (i * 2), 3, "%02x", hash[i]);
     }
     output[hash_len * 2] = '\0'; // Null-terminate the string
-    return std::string(output);
+    return std::string(output.data());
 }
 
 std::string em_crypto_t::hash_to_hex_string(const std::vector<uint8_t>& hash)
