@@ -43,12 +43,51 @@
 
 static bool eth_iface_read_int(const std::string &iface, const char *attr, int &val)
 {
+    if (attr == NULL) {
+        return false;
+    }
     std::string path = "/sys/class/net/" + iface + "/" + attr;
     FILE *fp = fopen(path.c_str(), "r");
     if (fp == NULL) {
         return false;
     }
-    bool ok = (fscanf(fp, "%d", &val) == 1);
+    char buf[64];
+    bool ok = false;
+    size_t nread = fread(buf, 1, sizeof(buf) - 1, fp);
+    if (nread > 0 && !ferror(fp)) {
+        bool has_nul = false;
+        for (size_t i = 0; i < nread; ++i) {
+            if (buf[i] == '\0') {
+                has_nul = true;
+                break;
+            }
+        }
+        if (!has_nul) {
+            buf[nread] = '\0';
+            char *end = NULL;
+            errno = 0;
+            long parsed = strtol(buf, &end, 10);
+            if (end != buf) {
+                while (end < buf + nread && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n' || *end == '\v' || *end == '\f')) {
+                    ++end;
+                }
+                if (errno == 0 && end == buf + nread && parsed >= INT_MIN && parsed <= INT_MAX) {
+                    int ch;
+                    bool trailing_ok = true;
+                    while ((ch = fgetc(fp)) != EOF) {
+                        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '\v' && ch != '\f') {
+                            trailing_ok = false;
+                            break;
+                        }
+                    }
+                    if (trailing_ok && !ferror(fp)) {
+                        val = static_cast<int>(parsed);
+                        ok = true;
+                    }
+                }
+            }
+        }
+    }
     fclose(fp);
     return ok;
 }
