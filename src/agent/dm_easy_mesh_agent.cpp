@@ -336,6 +336,7 @@ int dm_easy_mesh_agent_t::analyze_m2ctrl_configuration(em_bus_event_t *evt, wifi
 		m2ctrl.authtype[i] = radioconfig->authtype[i];
 		memcpy(m2ctrl.password[i], radioconfig->password[i], sizeof(m2ctrl.password[i]));
 		m2ctrl.enable[i] = radioconfig->enable[i];
+		m2ctrl.advertisement[i] = radioconfig->advertisement[i];
 		m2ctrl.haultype[i] = static_cast<em_haul_type_t> (radioconfig->haultype[i]);
         // Nothing is done with the dpp_connector as of now but this is here when needed in the future.
         memcpy(m2ctrl.dpp_connector[i], radioconfig->dpp_connector[i], sizeof(m2ctrl.dpp_connector[i]));

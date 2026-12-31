@@ -63,6 +63,8 @@
 #include "em_ext_hooks.h"
 
 // Initialize the static member variables
+// This WSC attribute uses a different namespace from the metrics TLVs.
+static constexpr unsigned char vendor_ext_attr_id_advertisement = 0x06;
 unsigned short em_configuration_t::msg_id = 0;
 std::deque<time_t> g_failed_conn_report_timestamps;
 static std::mutex g_failed_conn_report_mutex;
@@ -5397,11 +5399,14 @@ int em_configuration_t::handle_encrypted_settings(unsigned int wsc_tlv_count, m2
             if (id == attr_id_vendor_ext) {
                 // Handle only em_vendor_oui
                 unsigned short attr_len = htons(attr->len);
-                if ((attr_len > EM_VENDOR_OUI_SIZE) && (memcmp(attr->val, comcast_vendor_oui, EM_VENDOR_OUI_SIZE) == 0)) {
+                if ((attr_len >= EM_VENDOR_OUI_SIZE + 2) && (memcmp(attr->val, comcast_vendor_oui, EM_VENDOR_OUI_SIZE) == 0)) {
                     unsigned char vendor_attr_id = attr->val[EM_VENDOR_OUI_SIZE];
                     if (vendor_attr_id == vendor_ext_attr_id_haul_type) {
                         radioconfig.haultype[wsc_index] = static_cast<em_haul_type_t> (attr->val[EM_VENDOR_OUI_SIZE + 1]);
                         em_printfout("##vendor_ext haul_type attrib[%d]: %d", wsc_index, radioconfig.haultype[wsc_index]);
+                    } else if (vendor_attr_id == vendor_ext_attr_id_advertisement) {
+                        radioconfig.advertisement[wsc_index] = (attr->val[EM_VENDOR_OUI_SIZE + 1] != 0);
+                        em_printfout("##vendor_ext advertisement attrib[%d]: %d", wsc_index, radioconfig.advertisement[wsc_index]);
                     }
                 }
             } else if (id == attr_id_ssid) {
@@ -5895,6 +5900,13 @@ int em_configuration_t::handle_bss_config_rsp_tlv(em_tlv_t* tlv, m2ctrl_radiocon
     }
     if (freq_band == em_freq_band_unknown) {
         em_printfout("RDK frequency band attribute not present or invalid!");
+    }
+
+    cJSON* rdk_advertisement_obj = cJSON_GetObjectItemCaseSensitive(dpp_config_json.get(), "XRDK_AdvertisementEnabled");
+    if (cJSON_IsBool(rdk_advertisement_obj)) {
+        radioconfig.advertisement[bss_count] = cJSON_IsTrue(rdk_advertisement_obj);
+    } else {
+        radioconfig.advertisement[bss_count] = true;
     }
     radioconfig.freq[bss_count] = freq_band;
 
@@ -6445,6 +6457,18 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     memcpy(reinterpret_cast<char *> (attr->val), comcast_vendor_oui, EM_VENDOR_OUI_SIZE);
     attr->val[EM_VENDOR_OUI_SIZE] = static_cast<unsigned char> (vendor_ext_attr_id_haul_type);
     attr->val[EM_VENDOR_OUI_SIZE + 1] = static_cast<unsigned char> (haul_type);
+
+    len += static_cast<short> (sizeof(data_elem_attr_t) + size);
+    tmp += (sizeof(data_elem_attr_t) + size);
+
+    // Add vendor extension for comcast advertisement flag
+    attr = reinterpret_cast<data_elem_attr_t *> (tmp);
+    attr->id = htons(attr_id_vendor_ext);
+    size = EM_VENDOR_OUI_SIZE + sizeof(vendor_ext_attr_id_advertisement) + sizeof(unsigned char);
+    attr->len = htons(static_cast<short unsigned int> (size));
+    memcpy(reinterpret_cast<char *> (attr->val), comcast_vendor_oui, EM_VENDOR_OUI_SIZE);
+    attr->val[EM_VENDOR_OUI_SIZE] = static_cast<unsigned char> (vendor_ext_attr_id_advertisement);
+    attr->val[EM_VENDOR_OUI_SIZE + 1] = static_cast<unsigned char> (net_ssid_info->advertisement ? 1 : 0);
 
     len += static_cast<short> (sizeof(data_elem_attr_t) + size);
     tmp += (sizeof(data_elem_attr_t) + size);

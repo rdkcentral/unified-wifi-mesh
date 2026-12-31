@@ -2567,6 +2567,11 @@ existing functionality of DPP as defined in this specification.
     const em_network_ssid_info_t* network_ssid_info = dm->get_network_ssid_info_by_haul_type(haul_type);
     EM_ASSERT_NOT_NULL(network_ssid_info, nullptr, "Could not get network SSID info for fronthaul BSS");
 
+    if (!cJSON_AddBoolToObject(bss_configuration_object.get(), "XRDK_AdvertisementEnabled", network_ssid_info->advertisement)) {
+        em_printfout("Failed to add \"XRDK_AdvertisementEnabled\" to Configuration Object");
+        return nullptr;
+    }
+
     // XXX: Note: R5 only - R6 introduces MLDs.
     if (tear_down_bss) {
         if (!cJSON_AddNullToObject(discovery_object.get(), "SSID")) {
