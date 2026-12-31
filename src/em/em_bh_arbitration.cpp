@@ -822,24 +822,37 @@ bool em_stp_monitor_t::get_backhaul_interface_mac(const std::string &ifname, uin
         return false;
     }
 
-    unsigned int bytes[6] = {};
-    char extra = '\0';
+    const auto hex_val = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+        if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+        return -1;
+    };
 
-    const int parsed = sscanf(mac_string.c_str(), "%2x:%2x:%2x:%2x:%2x:%2x%c",
-        &bytes[0], &bytes[1], &bytes[2],
-        &bytes[3], &bytes[4], &bytes[5],
-        &extra);
+    uint8_t parsed_mac[6] = {};
+    bool valid = (mac_string.size() == 17);
+    for (int iloop = 0; valid && iloop < 6; ++iloop) {
+        const size_t pos = static_cast<size_t>(iloop * 3);
+        if (iloop > 0 && mac_string[pos - 1] != ':') {
+            valid = false;
+            break;
+        }
+        const int hi = hex_val(mac_string[pos]);
+        const int lo = hex_val(mac_string[pos + 1]);
+        if (hi < 0 || lo < 0) {
+            valid = false;
+            break;
+        }
+        parsed_mac[iloop] = static_cast<uint8_t>((hi << 4) | lo);
+    }
 
-    if (mac_string.size() != 17 || parsed != 6) {
+    if (!valid) {
         em_printfout("Invalid MAC address for interface %s: %s", ifname.c_str(), mac_string.c_str());
         return false;
     }
 
     for (int iloop = 0; iloop < 6; ++iloop) {
-        if (bytes[iloop] > 0xff) {
-            return false;
-        }
-        mac_addr[iloop] = static_cast<uint8_t>(bytes[iloop]);
+        mac_addr[iloop] = parsed_mac[iloop];
     }
 
     return true;
