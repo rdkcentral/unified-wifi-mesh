@@ -43,12 +43,35 @@
 
 static bool eth_iface_read_int(const std::string &iface, const char *attr, int &val)
 {
+    if (attr == NULL) {
+        return false;
+    }
     std::string path = "/sys/class/net/" + iface + "/" + attr;
     FILE *fp = fopen(path.c_str(), "r");
     if (fp == NULL) {
         return false;
     }
-    bool ok = (fscanf(fp, "%d", &val) == 1);
+    char buf[64];
+    bool ok = false;
+    if (fgets(buf, sizeof(buf), fp) != NULL) {
+        size_t len = strlen(buf);
+        if (len < sizeof(buf) - 1 || buf[len - 1] == '\n' || feof(fp)) {
+            char *end = NULL;
+            errno = 0;
+            long parsed = strtol(buf, &end, 10);
+            if (end == buf) {
+                fclose(fp);
+                return false;
+            }
+            while (end != NULL && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n' || *end == '\v' || *end == '\f')) {
+                ++end;
+            }
+            if (errno == 0 && end != NULL && *end == '\0' && parsed >= INT_MIN && parsed <= INT_MAX) {
+                val = static_cast<int>(parsed);
+                ok = true;
+            }
+        }
+    }
     fclose(fp);
     return ok;
 }
