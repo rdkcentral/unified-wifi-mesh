@@ -50,10 +50,22 @@ unsigned int ec_pa_configurator_t::enrollee_tx_freq(const uint8_t *mac) const
 bool ec_pa_configurator_t::handle_presence_announcement(ec_frame_t *frame, size_t len, uint8_t src_mac[ETHER_ADDR_LEN], unsigned int recv_freq)
 {
     em_printfout("Recieved a DPP Presence Announcement Frame from '" MACSTRFMT "' on freq %u", MAC2STR(src_mac), recv_freq);
+
+    if (len < EC_FRAME_BASE_SIZE) {
+        em_printfout("Invalid frame length");
+        return false;
+    }
+
     size_t attrs_len = len - EC_FRAME_BASE_SIZE;
 
     auto B_r_hash_attr = ec_util::get_attrib(frame->attributes, static_cast<uint16_t> (attrs_len), ec_attrib_id_resp_bootstrap_key_hash);
     ASSERT_OPT_HAS_VALUE(B_r_hash_attr, false, "%s:%d No responder bootstrapping key hash attribute found\n", __func__, __LINE__);
+
+    if (B_r_hash_attr->length != SHA256_DIGEST_LENGTH) {
+        em_printfout("Invalid bootstrap key hash length: %u", B_r_hash_attr->length);
+        return false;
+    }
+
     if (src_mac != nullptr && recv_freq != 0) {
         std::lock_guard<std::mutex> lock(m_enrollee_freq_mutex);
         m_enrollee_freq[util::mac_to_string(src_mac)] = recv_freq;
