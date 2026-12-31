@@ -229,13 +229,29 @@ int dm_bss_list_t::update_db(db_client_t& db_client, dm_orch_type_t op, void *da
     //printf("dm_bss_list_t:%s:%d: Operation: %s\n", __func__, __LINE__, em_cmd_t::get_orch_op_str(op));
     memset(front_akms, 0, sizeof(em_long_string_t));
     for (i = 0; i < info->num_fronthaul_akms; i++) {
-        strncat(front_akms, info->fronthaul_akm[i], strlen(info->fronthaul_akm[i]));
-        strncat(front_akms, ",", strlen(",") + 1);
+        size_t used = strnlen(front_akms, sizeof(front_akms) - 1);
+        if (used < sizeof(front_akms) - 1) {
+            strncat(front_akms, info->fronthaul_akm[i], sizeof(front_akms) - used - 1);
+            front_akms[sizeof(front_akms) - 1] = '\0';
+        }
+        used = strnlen(front_akms, sizeof(front_akms) - 1);
+        if (used < sizeof(front_akms) - 1) {
+            strncat(front_akms, ",", sizeof(front_akms) - used - 1);
+            front_akms[sizeof(front_akms) - 1] = '\0';
+        }
     }
     memset(back_akms, 0, sizeof(em_long_string_t));
     for (i = 0; i < info->num_backhaul_akms; i++) {
-        strncat(back_akms, info->backhaul_akm[i], strlen(info->backhaul_akm[i]));
-        strncat(back_akms, ",", strlen(",") + 1);
+        size_t used = strnlen(back_akms, sizeof(back_akms) - 1);
+        if (used < sizeof(back_akms) - 1) {
+            strncat(back_akms, info->backhaul_akm[i], sizeof(back_akms) - used - 1);
+            back_akms[sizeof(back_akms) - 1] = '\0';
+        }
+        used = strnlen(back_akms, sizeof(back_akms) - 1);
+        if (used < sizeof(back_akms) - 1) {
+            strncat(back_akms, ",", sizeof(back_akms) - used - 1);
+            back_akms[sizeof(back_akms) - 1] = '\0';
+        }
     }
 	
     if (prepare_db_operation(db_client, op) != 0) {
