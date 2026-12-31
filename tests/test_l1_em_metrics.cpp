@@ -31,6 +31,7 @@
 #include "em_metrics.h"
 #include "em_msg.h"
 #include "em_mgr.h"
+#include "em_ctrl.h"
 #include "em_cmd.h"
 #include "dm_easy_mesh.h"
 
@@ -87,6 +88,22 @@ private:
     em_state_t        m_state       = em_state_agent_unconfigured;
     em_cmd_t*         m_current_cmd = nullptr;
 };
+
+TEST(em_metrics_t, AffiliatedStaMetricsOmitsMissingBssid)
+{
+    dm_easy_mesh_t dm;
+    ASSERT_EQ(dm.init(), 0);
+    DummyEmMetrics creator(nullptr, &dm);
+    em_assoc_sta_mld_info_t mld = {};
+    mld.mac_addr[5] = 2;
+    em_affiliated_sta_info_t affiliated_sta = {};
+    affiliated_sta.bssid[5] = 99;
+    affiliated_sta.link_addr[5] = 9;
+    em_affiliated_sta_metrics_t metrics = {};
+
+    EXPECT_EQ(creator.create_affiliated_sta_metrics_tlv(
+        reinterpret_cast<unsigned char *>(&metrics), &mld, &affiliated_sta), 0);
+}
 
 class MetricsTestEmMgr : public em_mgr_t {
 public:
@@ -149,9 +166,67 @@ public:
         return 0;
     }
 
+    int send_frame(unsigned char *buff, unsigned int len, bool = false) override {
+        last_frame.assign(buff, buff + len);
+        return 0;
+    }
+
     unsigned int response_count = 0;
     em_profile_type_t received_peer_profile = em_profile_type_reserved;
+    std::vector<unsigned char> last_frame;
 };
+
+TEST(em_configuration_t, ClientDisassociationMessageUsesEventCounters)
+{
+    dm_easy_mesh_t dm;
+    ASSERT_EQ(dm.init(), 0);
+    dm.get_device()->set_peer_profile(em_profile_type_3);
+    MetricsTestEmMgr mgr;
+    em_interface_t ruid = {};
+    MetricsTestEm sender(&ruid, em_freq_band_5, &dm, &mgr,
+        em_profile_type_3, em_service_type_agent);
+    em_client_disassoc_stats_evt_data_t event = {};
+    event.sta_mac[5] = 2;
+    event.bssid[5] = 3;
+    event.reason_code = 7;
+    event.bytes_sent = 1000;
+    event.bytes_recv = 2000;
+    event.packets_sent = 30;
+    event.packets_recv = 40;
+    event.tx_packets_errors = 5;
+    event.rx_packets_errors = 6;
+    event.retrans_count = 8;
+    event.num_affiliated_metrics = 1;
+    em_affiliated_sta_metrics_t &event_metrics = event.affiliated_metrics[0];
+    event_metrics.sta_mac_addr[5] = 9;
+    event_metrics.bytes_sent = 100;
+    event_metrics.bytes_recv = 200;
+    event_metrics.packets_sent = 30;
+    event_metrics.packets_recv = 40;
+    event_metrics.tx_packets_errors = 5;
+
+    ASSERT_GT(sender.send_client_disassoc_stats_msg(&event), 0);
+    const unsigned int tlvs_offset = sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t);
+    ASSERT_GT(sender.last_frame.size(), tlvs_offset);
+    em_msg_t message(sender.last_frame.data() + tlvs_offset,
+        static_cast<unsigned int>(sender.last_frame.size() - tlvs_offset));
+
+    em_tlv_t *client_tlv = message.get_tlv(em_tlv_type_assoc_sta_traffic_sts);
+    ASSERT_NE(client_tlv, nullptr);
+    ASSERT_EQ(ntohs(client_tlv->len), sizeof(em_assoc_sta_traffic_sts_t));
+    const auto *client_stats = reinterpret_cast<const em_assoc_sta_traffic_sts_t *>(client_tlv->value);
+    EXPECT_EQ(ntohl(client_stats->bytes_sent), event.bytes_sent);
+    EXPECT_EQ(ntohl(client_stats->bytes_recv), event.bytes_recv);
+
+    em_tlv_t *affiliated_tlv = message.get_tlv(em_tlv_type_affiliated_sta_metrics);
+    ASSERT_NE(affiliated_tlv, nullptr);
+    ASSERT_EQ(ntohs(affiliated_tlv->len), sizeof(em_affiliated_sta_metrics_t));
+    const auto *affiliated_stats =
+        reinterpret_cast<const em_affiliated_sta_metrics_t *>(affiliated_tlv->value);
+    EXPECT_EQ(memcmp(affiliated_stats->sta_mac_addr, event_metrics.sta_mac_addr, sizeof(mac_address_t)), 0);
+    EXPECT_EQ(ntohl(affiliated_stats->bytes_sent), event_metrics.bytes_sent);
+    EXPECT_EQ(ntohl(affiliated_stats->bytes_recv), event_metrics.bytes_recv);
+}
 
 class EmMetricsTest : public ::testing::Test {    
 protected:
@@ -191,6 +266,19 @@ static std::vector<unsigned char> make_ap_metrics_response(const unsigned char *
     auto *eom = reinterpret_cast<em_tlv_t *>(ap_metrics->value + sizeof(em_ap_metric_t));
     eom->type = static_cast<unsigned char>(em_tlv_type_eom);
     return response;
+}
+
+static void process_ap_response_event(em_mgr_t &mgr, const std::vector<unsigned char> &response)
+{
+    em_ctrl_t controller;
+    controller.m_em_map = mgr.m_em_map;
+    std::unique_ptr<em_bus_event_t, decltype(&free)> event(
+        static_cast<em_bus_event_t *>(calloc(1, sizeof(em_bus_event_t) + response.size())), &free);
+    ASSERT_NE(event, nullptr);
+    event->type = em_bus_event_type_ap_metrics_response;
+    event->data_len = static_cast<unsigned int>(response.size());
+    std::memcpy(event->u.raw_buff, response.data(), response.size());
+    controller.handle_ap_metrics_response_event(event.get());
 }
 
 /**
@@ -755,7 +843,7 @@ TEST_F(EmMetricsTest, AssocStaExtLinkMetricsTlv_NonMldStaReportsStaMac)
  * Dispatch an AP metrics response to two routing spies sharing a data model and verify
  * that only one receives it, with the peer's Profile 1 rather than the local Profile 3.
  * Separately dispatch through a real radio and verify the STA metrics update flag and
- * BSS channel utilization. Both checks use the public process_msg() entry point.
+ * BSS channel utilization. Both checks use the controller response-event entry point.
  *
  * **Test Group ID:** Basic: 01@n
  * **Test Case ID:** 007@n
@@ -842,9 +930,7 @@ TEST_F(EmMetricsTest, UsesPeerProfileAndUpdatesSharedDataModelOnce) {
     mgr.get_all_em_for_al_mac(peer_al_mac, peer_radios);
     ASSERT_EQ(2U, peer_radios.size());
 
-    dm_easy_mesh_t controller_dm;
-    DummyEmMetrics dispatcher(&mgr, &controller_dm, em_profile_type_3);
-    dispatcher.process_msg(response.data(), static_cast<unsigned int>(response.size()));
+    process_ap_response_event(mgr, response);
 
     EXPECT_EQ(1U, radio_1.response_count + radio_2.response_count);
     const MetricsTestEm *handled_radio = (radio_1.response_count == 1) ? &radio_1 : &radio_2;
@@ -854,8 +940,7 @@ TEST_F(EmMetricsTest, UsesPeerProfileAndUpdatesSharedDataModelOnce) {
     em_t processing_radio(&radio_1_ruid, em_freq_band_5, &shared_dm, &processing_mgr,
                           em_profile_type_3, em_service_type_ctrl);
     ASSERT_EQ(0, processing_mgr.add_em("radio-1", &processing_radio));
-    DummyEmMetrics processing_dispatcher(&processing_mgr, &controller_dm, em_profile_type_3);
-    processing_dispatcher.process_msg(response.data(), static_cast<unsigned int>(response.size()));
+    process_ap_response_event(processing_mgr, response);
 
     EXPECT_TRUE(shared_dm.db_cfg_type_is_set(db_cfg_type_sta_metrics_update));
     auto *updated_bss = shared_dm.get_bss_info_with_mac(bssid);
@@ -867,7 +952,7 @@ TEST_F(EmMetricsTest, UsesPeerProfileAndUpdatesSharedDataModelOnce) {
  * @brief Verify that an unknown peer profile permits Profile 1 AP metrics processing.
  *
  * Register a real radio with a reserved peer profile and dispatch a Profile 1 AP
- * metrics response through process_msg(). Verify that processing sets the previously
+ * metrics response through the controller event handler. Verify that processing sets the previously
  * clear STA metrics update flag without requiring the local Profile 3 TLVs.
  *
  * **Test Group ID:** Basic: 01@n
@@ -882,7 +967,7 @@ TEST_F(EmMetricsTest, UsesPeerProfileAndUpdatesSharedDataModelOnce) {
  * | Variation / Step | Description | Test Data | Expected Result | Notes |@n
  * | :----: | --------- | ---------- | -------------- | ----- |@n
  * | 01 | Verify the initial STA metrics update flag. | Initialized data model | STA metrics update flag is clear. | Should Pass |@n
- * | 02 | Dispatch a Profile 1 AP metrics response through process_msg(). | Reserved peer profile, local Profile 3 | Response is processed using the Profile 1 fallback and the STA metrics update flag is set. | Should Pass |
+ * | 02 | Dispatch a Profile 1 AP metrics response through the controller event handler. | Reserved peer profile, local Profile 3 | Response is processed using the Profile 1 fallback and the STA metrics update flag is set. | Should Pass |
  */
 TEST_F(EmMetricsTest, ReservedPeerProfileFallsBackToProfile1) {
     MetricsTestEmMgr mgr;
@@ -900,8 +985,7 @@ TEST_F(EmMetricsTest, ReservedPeerProfileFallsBackToProfile1) {
     std::vector<unsigned char> response = make_ap_metrics_response(peer_al_mac, bssid, 0);
 
     EXPECT_FALSE(dm.db_cfg_type_is_set(db_cfg_type_sta_metrics_update));
-    DummyEmMetrics dispatcher(&mgr, &dm, em_profile_type_3);
-    dispatcher.process_msg(response.data(), static_cast<unsigned int>(response.size()));
+    process_ap_response_event(mgr, response);
     EXPECT_TRUE(dm.db_cfg_type_is_set(db_cfg_type_sta_metrics_update));
 }
 
@@ -990,6 +1074,9 @@ static std::vector<unsigned char> make_client_type_response(em_msg_type_t msg_ty
     if (msg_type == em_msg_type_ap_metrics_rsp) {
         append_tlv(msg, static_cast<unsigned char>(em_tlv_type_ap_metrics),
                    std::vector<unsigned char>(sizeof(em_ap_metric_t), 0));
+    } else if (msg_type == em_msg_type_assoc_sta_link_metrics_rsp) {
+        append_tlv(msg, static_cast<unsigned char>(em_tlv_type_assoc_sta_link_metric),
+                   std::vector<unsigned char>(sizeof(em_assoc_sta_link_metrics_t), 0));
     }
     for (const auto &entry : entries) {
         append_tlv(msg, static_cast<unsigned char>(em_tlv_type_vendor_specific),
@@ -1024,15 +1111,16 @@ protected:
         auto *header = reinterpret_cast<em_raw_hdr_t *>(msg.data());
         std::memcpy(header->src, peer_al_mac, sizeof(mac_address_t));
         dm.reset_db_cfg_type(db_cfg_type_sta_metrics_update);
-        metrics->process_msg(msg.data(), static_cast<unsigned int>(msg.size()));
+        process_ap_response_event(mgr, msg);
         EXPECT_TRUE(dm.db_cfg_type_is_set(db_cfg_type_sta_metrics_update));
     }
 
     void send_assoc_sta_response(const std::vector<ClientTypeEntry> &entries) {
         auto msg = make_client_type_response(em_msg_type_assoc_sta_link_metrics_rsp, entries);
         dm.reset_db_cfg_type(db_cfg_type_sta_metrics_update);
-        metrics->process_msg(msg.data(), static_cast<unsigned int>(msg.size()));
-        EXPECT_EQ(em_state_ctrl_configured, metrics->get_state());
+        ASSERT_EQ(0, radio->handle_associated_sta_link_metrics_resp(
+            msg.data(), static_cast<unsigned int>(msg.size())));
+        EXPECT_EQ(em_state_ctrl_configured, radio->get_state());
         EXPECT_TRUE(dm.db_cfg_type_is_set(db_cfg_type_sta_metrics_update));
     }
 
@@ -1047,7 +1135,7 @@ protected:
 /**
  * @brief Verify that AP metrics publish topology only for a STA's first nonempty client type.
  *
- * Dispatch AP responses through process_msg() with an empty, first nonempty, repeated,
+ * Dispatch AP responses through the controller event handler with an empty, first nonempty, repeated,
  * and subsequent empty client type. Before each dispatch, clear the STA metrics update
  * flag and verify that the current response sets it. Also verify one publication after
  * the first nonempty value is stored, and no republish for later empty values.
@@ -1059,7 +1147,7 @@ protected:
  * **Priority:** High@n
  *
  * **Pre-Conditions:** A registered radio and a STA with an empty client type exist in the fixture data model.@n
- * **Dependencies:** ClientTypeTopologyTest, TopologyCountingEmMgr, public process_msg() dispatch.@n
+ * **Dependencies:** ClientTypeTopologyTest, TopologyCountingEmMgr, controller response-event dispatch.@n
  * **User Interaction:** None@n
  *
  * **Test Procedure:**@n
