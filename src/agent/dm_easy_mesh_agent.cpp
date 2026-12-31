@@ -325,7 +325,7 @@ void dm_easy_mesh_agent_t::translate_onewifi_dml_data (char *str)
 int dm_easy_mesh_agent_t::analyze_m2ctrl_configuration(em_bus_event_t *evt, wifi_bus_desc_t *desc,bus_handle_t *bus_hdl)
 {
     m2ctrl_radioconfig *radioconfig;
-    m2ctrl_radioconfig m2ctrl;
+    m2ctrl_radioconfig m2ctrl{};
 	mac_addr_str_t mac_str;
 
     radioconfig = reinterpret_cast<m2ctrl_radioconfig *> (evt->u.raw_buff);
@@ -336,6 +336,8 @@ int dm_easy_mesh_agent_t::analyze_m2ctrl_configuration(em_bus_event_t *evt, wifi
 		m2ctrl.authtype[i] = radioconfig->authtype[i];
 		memcpy(m2ctrl.password[i], radioconfig->password[i], sizeof(m2ctrl.password[i]));
 		m2ctrl.enable[i] = radioconfig->enable[i];
+		m2ctrl.advertisement[i] = radioconfig->advertisement[i];
+		m2ctrl.advertisement_present[i] = radioconfig->advertisement_present[i];
 		m2ctrl.haultype[i] = static_cast<em_haul_type_t> (radioconfig->haultype[i]);
         // Nothing is done with the dpp_connector as of now but this is here when needed in the future.
         memcpy(m2ctrl.dpp_connector[i], radioconfig->dpp_connector[i], sizeof(m2ctrl.dpp_connector[i]));

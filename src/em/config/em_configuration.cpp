@@ -63,6 +63,8 @@
 #include "em_ext_hooks.h"
 
 // Initialize the static member variables
+// This WSC attribute uses a different namespace from the metrics TLVs.
+static constexpr unsigned char vendor_ext_attr_id_advertisement = 0x06;
 unsigned short em_configuration_t::msg_id = 0;
 std::deque<time_t> g_failed_conn_report_timestamps;
 static std::mutex g_failed_conn_report_mutex;
@@ -5393,29 +5395,40 @@ int em_configuration_t::handle_encrypted_settings(unsigned int wsc_tlv_count, m2
         }
         radioconfig.haultype[wsc_index] = static_cast<em_haul_type_t> (wsc_index);
         while (tmp_len > 0) {
-            id = htons(attr->id);
+            if (tmp_len < static_cast<int>(sizeof(data_elem_attr_t))) {
+                em_printfout("Truncated WSC attribute header, remaining length %d", tmp_len);
+                return -1;
+            }
+            const unsigned int attr_len = ntohs(attr->len);
+            if (attr_len > static_cast<unsigned int>(tmp_len) - sizeof(data_elem_attr_t)) {
+                em_printfout("Truncated WSC attribute: length %u, remaining %d", attr_len, tmp_len);
+                return -1;
+            }
+            id = ntohs(attr->id);
             if (id == attr_id_vendor_ext) {
                 // Handle only em_vendor_oui
-                unsigned short attr_len = htons(attr->len);
-                if ((attr_len > EM_VENDOR_OUI_SIZE) && (memcmp(attr->val, comcast_vendor_oui, EM_VENDOR_OUI_SIZE) == 0)) {
+                if ((attr_len >= EM_VENDOR_OUI_SIZE + 2) && (memcmp(attr->val, comcast_vendor_oui, EM_VENDOR_OUI_SIZE) == 0)) {
                     unsigned char vendor_attr_id = attr->val[EM_VENDOR_OUI_SIZE];
                     if (vendor_attr_id == vendor_ext_attr_id_haul_type) {
                         radioconfig.haultype[wsc_index] = static_cast<em_haul_type_t> (attr->val[EM_VENDOR_OUI_SIZE + 1]);
                         em_printfout("##vendor_ext haul_type attrib[%d]: %d", wsc_index, radioconfig.haultype[wsc_index]);
+                    } else if (vendor_attr_id == vendor_ext_attr_id_advertisement) {
+                        radioconfig.advertisement_present[wsc_index] = true;
+                        radioconfig.advertisement[wsc_index] = (attr->val[EM_VENDOR_OUI_SIZE + 1] != 0);
+                        em_printfout("##vendor_ext advertisement attrib[%d]: %d", wsc_index, radioconfig.advertisement[wsc_index]);
                     }
                 }
             } else if (id == attr_id_ssid) {
                 //If controller does not support no of haultype parameter
-                memcpy(radioconfig.ssid[wsc_index], attr->val, sizeof(radioconfig.ssid[wsc_index]));
+                if (attr_len >= sizeof(radioconfig.ssid[wsc_index])) {
+                    return -1;
+                }
+                memcpy(radioconfig.ssid[wsc_index], attr->val, attr_len);
+                radioconfig.ssid[wsc_index][attr_len] = '\0';
                 radioconfig.enable[wsc_index] = true;
                 em_printfout("##ssid attrib[%d]: %s", wsc_index, radioconfig.ssid[wsc_index]);
                 memcpy(radioconfig.radio_mac[wsc_index], get_radio_interface_mac(), sizeof(mac_address_t));
             } else if (id == attr_id_auth_type) {
-                if (tmp_len < static_cast<int>(sizeof(data_elem_attr_t) + sizeof(auth_type))) {
-                    em_printfout("Truncated auth_type attribute, remaining length %u", tmp_len);
-                    return -1;
-                }
-                unsigned int attr_len = static_cast<unsigned int>(ntohs(attr->len));
                 if (attr_len != sizeof(auth_type)) {
                     em_printfout("Invalid auth_type length %u", attr_len);
                     return -1;
@@ -5427,15 +5440,6 @@ int em_configuration_t::handle_encrypted_settings(unsigned int wsc_tlv_count, m2
             } else if (id == attr_id_encryption_type) {
                 em_printfout("##encr type attrib for wsc_index:%d", wsc_index);
             } else if (id == attr_id_network_key) {
-                if (tmp_len < static_cast<int>(sizeof(data_elem_attr_t))) {
-                    em_printfout("Truncated network key attribute header, remaining length %u", tmp_len);
-                    return -1;
-                }
-                unsigned int attr_len = static_cast<unsigned int>(ntohs(attr->len));
-                if (attr_len > static_cast<unsigned int>(tmp_len) - sizeof(data_elem_attr_t)) {
-                    em_printfout("Truncated network key attribute: length %u, remaining %d", attr_len, tmp_len);
-                    return -1;
-                }
                 if (attr_len > sizeof(pass)) {
                     em_printfout("Invalid network key length %u", attr_len);
                     return -1;
@@ -5445,14 +5449,20 @@ int em_configuration_t::handle_encrypted_settings(unsigned int wsc_tlv_count, m2
                 em_printfout("##network key[%d]: %.*s",
                              wsc_index, static_cast<int>(attr_len), pass);
             } else if (id == attr_id_mac_address) {
+                if (attr_len != sizeof(mac_address_t)) {
+                    return -1;
+                }
                 memcpy(radioconfig.radio_mac[wsc_index], attr->val, sizeof(mac_address_t));
                 em_printfout("##mac address[%d]: %s", wsc_index, util::mac_to_string(radioconfig.radio_mac[wsc_index]).c_str());
             } else if (id == attr_id_key_wrap_authenticator) {
+                if (attr_len == 0) {
+                    return -1;
+                }
                 radioconfig.key_wrap_authenticator[wsc_index] = attr->val[0];
                 em_printfout("##key wrap auth[%d]: %u", wsc_index, radioconfig.key_wrap_authenticator[wsc_index]);
             }
-            tmp_len -= static_cast<int> (sizeof(data_elem_attr_t) + htons(attr->len));
-            attr = reinterpret_cast<data_elem_attr_t *> (reinterpret_cast<unsigned char *>(attr) + sizeof(data_elem_attr_t) + htons(attr->len));
+            tmp_len -= static_cast<int> (sizeof(data_elem_attr_t) + attr_len);
+            attr = reinterpret_cast<data_elem_attr_t *> (reinterpret_cast<unsigned char *>(attr) + sizeof(data_elem_attr_t) + attr_len);
         }
         radioconfig.noofbssconfig++;
     }
@@ -5896,6 +5906,10 @@ int em_configuration_t::handle_bss_config_rsp_tlv(em_tlv_t* tlv, m2ctrl_radiocon
     if (freq_band == em_freq_band_unknown) {
         em_printfout("RDK frequency band attribute not present or invalid!");
     }
+
+    cJSON* rdk_advertisement_obj = cJSON_GetObjectItemCaseSensitive(dpp_config_json.get(), "XRDK_AdvertisementEnabled");
+    radioconfig.advertisement_present[bss_count] = cJSON_IsBool(rdk_advertisement_obj);
+    radioconfig.advertisement[bss_count] = cJSON_IsTrue(rdk_advertisement_obj);
     radioconfig.freq[bss_count] = freq_band;
 
     if (cJSON_IsNull(ssid_obj)) {
@@ -6094,7 +6108,7 @@ int em_configuration_t::handle_bss_config_rsp_msg(uint8_t *buff, unsigned int le
     unsigned int num_bss_ap_mld = 0;
 
     std::string bss_dpp_connector = "";
-    m2ctrl_radioconfig radioconfig;
+    m2ctrl_radioconfig radioconfig{};
 
     unsigned int bss_count = 0;
 
@@ -6108,6 +6122,7 @@ int em_configuration_t::handle_bss_config_rsp_msg(uint8_t *buff, unsigned int le
             case em_tlv_type_bss_conf_rsp: {
                 // Process BSS Configuration Response TLV
                 // Can be more than one for each BSS a classical DPP connector should be assigned to
+                if (bss_count >= EM_MAX_BSS_PER_RADIO) return -1;
                 if (handle_bss_config_rsp_tlv(tlv, radioconfig, static_cast<size_t>(bss_count))) return -1;
                 bss_count++;
                 break;
@@ -6158,6 +6173,9 @@ int em_configuration_t::handle_bss_config_rsp_msg(uint8_t *buff, unsigned int le
     memset(band_radioconfigs, 0, sizeof(band_radioconfigs));
 
     for (unsigned int i = 0; i < radioconfig.noofbssconfig; i++) {
+        if (radioconfig.freq[i] >= em_freq_band_unknown) {
+            return -1;
+        }
         m2ctrl_radioconfig* band_config = &band_radioconfigs[radioconfig.freq[i]];
         unsigned int idx = band_config->noofbssconfig;
 
@@ -6170,6 +6188,8 @@ int em_configuration_t::handle_bss_config_rsp_msg(uint8_t *buff, unsigned int le
         memcpy(band_config->dpp_connector[idx], radioconfig.dpp_connector[i], sizeof(radioconfig.dpp_connector[i]));
         band_config->key_wrap_authenticator[idx] = radioconfig.key_wrap_authenticator[i];
         band_config->enable[idx] = radioconfig.enable[i];
+        band_config->advertisement[idx] = radioconfig.advertisement[i];
+        band_config->advertisement_present[idx] = radioconfig.advertisement_present[i];
         band_config->freq[idx] = radioconfig.freq[i];
         band_config->noofbssconfig++;
     }
@@ -6445,6 +6465,18 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     memcpy(reinterpret_cast<char *> (attr->val), comcast_vendor_oui, EM_VENDOR_OUI_SIZE);
     attr->val[EM_VENDOR_OUI_SIZE] = static_cast<unsigned char> (vendor_ext_attr_id_haul_type);
     attr->val[EM_VENDOR_OUI_SIZE + 1] = static_cast<unsigned char> (haul_type);
+
+    len += static_cast<short> (sizeof(data_elem_attr_t) + size);
+    tmp += (sizeof(data_elem_attr_t) + size);
+
+    // Add vendor extension for comcast advertisement flag
+    attr = reinterpret_cast<data_elem_attr_t *> (tmp);
+    attr->id = htons(attr_id_vendor_ext);
+    size = EM_VENDOR_OUI_SIZE + sizeof(vendor_ext_attr_id_advertisement) + sizeof(unsigned char);
+    attr->len = htons(static_cast<short unsigned int> (size));
+    memcpy(reinterpret_cast<char *> (attr->val), comcast_vendor_oui, EM_VENDOR_OUI_SIZE);
+    attr->val[EM_VENDOR_OUI_SIZE] = static_cast<unsigned char> (vendor_ext_attr_id_advertisement);
+    attr->val[EM_VENDOR_OUI_SIZE + 1] = static_cast<unsigned char> (net_ssid_info->advertisement ? 1 : 0);
 
     len += static_cast<short> (sizeof(data_elem_attr_t) + size);
     tmp += (sizeof(data_elem_attr_t) + size);
