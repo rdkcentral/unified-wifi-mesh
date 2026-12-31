@@ -115,6 +115,10 @@ void em_ctrl_t::handle_dm_commit(em_bus_event_t *evt)
 // Non-positive analyze_*() result: 0/NO_CHANGE is a no-op, any other negative is an error.
 static em_cmd_out_status_t status_for_noncmd(int num)
 {
+    if (num == EM_PARSE_ERR_NOT_READY) {
+        return em_cmd_out_status_not_ready;
+    }
+
     return (num == 0 || num == EM_PARSE_ERR_NO_CHANGE) ?
         em_cmd_out_status_no_change : em_cmd_out_status_invalid_input;
 }
@@ -281,7 +285,7 @@ void em_ctrl_t::handle_m2_tx(em_bus_event_t *evt)
     // A wireless extender disconnects after the initial M2+M8. Defer its
     // topology query until it has re-onboarded; wired and colocated agents stay
     // connected and continue through the normal em_config path.
-    if (g_network_topology != NULL && g_network_topology->is_bh_reconfig_active()) {
+    if (g_network_topology->is_bh_reconfig_active()) {
         em_bus_event_type_m2_tx_params_t *params =
             reinterpret_cast<em_bus_event_type_m2_tx_params_t *>(evt->u.raw_buff);
         dm_network_t *net = m_data_model.get_network(GLOBAL_NET_ID);
@@ -509,8 +513,7 @@ void em_ctrl_t::handle_set_ssid_list(em_bus_event_t *evt)
 
     // Backhaul credentials must only reach agents through the ordered SetBhCfg flow
     if (m_orch->is_cmd_type_in_progress(evt) == true ||
-        m_orch->is_cmd_type_in_progress(em_cmd_type_set_bh_cfg) == true ||
-        (g_network_topology != NULL && g_network_topology->is_bh_reconfig_active())) {
+        g_network_topology->is_bh_reconfig_active()) {
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
         return;
     }
@@ -523,7 +526,7 @@ void em_ctrl_t::handle_set_ssid_list(em_bus_event_t *evt)
         return;
     }
     if (ret > 0 ||
-        (g_network_topology != NULL && g_network_topology->is_bh_reconfig_failed())) {
+        g_network_topology->is_bh_reconfig_failed()) {
         em_printfout("SetSSID: routing backhaul reconfiguration through SetBhCfg");
         handle_set_bh_cfg(evt);
         return;
@@ -543,91 +546,36 @@ void em_ctrl_t::handle_set_ssid_list(em_bus_event_t *evt)
 
 }
 
-bool em_ctrl_t::submit_set_bh_cfg(em_cmd_t *cmd)
-{
-    em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
-    unsigned int num = 0;
-
-    // submit_commands() pre-processes each descriptor, so the db update happens
-    // before candidates are built and M8 reads the new SSIDs.
-    pcmd[num++] = cmd;
-    while (num < EM_MAX_CMD && (pcmd[num] = pcmd[num - 1]->clone_for_next()) != NULL) {
-        num++;
-    }
-
-    return m_orch->submit_commands(pcmd, num) > 0;
-}
-
 /**
  * @brief Handles the em_bus_event_type_set_bh_cfg bus event.
  *
- * Two execution paths:
- *   1. Initial: validates config, checks M8 bSTA capability, submits first command.
- *   2. Re-trigger: multi-phase reconfig active, submits next leaf layer directly.
+ * Radios are orchestrated leaf first within one command; see
+ * em_orch_ctrl_t::is_em_ready_for_orch_exec().
  */
 void em_ctrl_t::handle_set_bh_cfg(em_bus_event_t *evt)
 {
-    int ret;
-    dm_easy_mesh_t dm;
+    em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
+    int num;
 
-    // A running SetSSID would otherwise send the new backhaul credentials in M2
-    // before the M8/topology ordering is applied.
-    if (m_orch->is_cmd_type_in_progress(em_cmd_type_set_bh_cfg) == true ||
-        m_orch->is_cmd_type_in_progress(em_cmd_type_set_ssid) == true) {
+    if (m_orch->is_cmd_type_in_progress(evt) == true) {
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
         return;
     }
 
-    // Re-trigger path: reconfig already active, submit for next phase.
-    if (g_network_topology != NULL && g_network_topology->is_bh_reconfig_active()) {
-        if (evt->data_len != 0) {
-             m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
-             return;
-         }
-        em_cmd_t *cmd = new em_cmd_set_bh_cfg_t(evt->params, dm);
-        submit_set_bh_cfg(cmd);
+    if ((num = m_data_model.analyze_set_bh_cfg(evt, pcmd)) <= 0) {
+        m_ctrl_cmd->send_result(status_for_noncmd(num));
         return;
     }
 
-    // Validate all agents support M8 bSTA reconfiguration.
-    dm_easy_mesh_t *agent_dm = m_data_model.get_first_dm();
-    while (agent_dm != NULL) {
-        if (agent_dm->is_controller() == false &&
-            agent_dm->m_device.m_device_info.m8_bsta_reconfiguration == false) {
-            em_printfout("SetBhCfg: agent %s lacks M8 bSTA reconfiguration support",
-                util::mac_to_string(agent_dm->m_device.m_device_info.intf.mac).c_str());
-            m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
-            return;
-        }
-        agent_dm = m_data_model.get_next_dm(agent_dm);
-    }
+    // The state must be armed before candidates are built. An empty candidate
+    // list ends the reconfiguration and clears it again.
+    g_network_topology->reset_bh_reconfig();
+    g_network_topology->set_bh_reconfig_active(true);
 
-    ret = m_data_model.analyze_set_bh_cfg(evt, &dm);
-    // A failed reconfiguration leaves the new credentials persisted, so an
-    // identical request must be allowed to restart it.
-    if (ret == EM_PARSE_ERR_NO_CHANGE && g_network_topology != NULL &&
-        g_network_topology->is_bh_reconfig_failed()) {
-        dm.set_db_cfg_param(db_cfg_type_network_ssid_list_update, "");
-        ret = 1;
-    }
-    if (ret <= 0) {
-        if (ret == EM_PARSE_ERR_NO_CHANGE) {
-            m_ctrl_cmd->send_result(em_cmd_out_status_no_change);
-        } else {
-            m_ctrl_cmd->send_result(em_cmd_out_status_invalid_input);
-        }
-        return;
-    }
-
-    if (g_network_topology != NULL) {
-        g_network_topology->reset_bh_reconfig();
-        g_network_topology->set_bh_reconfig_active(true);
-    }
-
-    em_cmd_t *cmd = new em_cmd_set_bh_cfg_t(evt->params, dm);
-    if (submit_set_bh_cfg(cmd)) {
+    if (m_orch->submit_commands(pcmd, static_cast<unsigned int> (num)) > 0) {
         m_ctrl_cmd->send_result(em_cmd_out_status_success);
     } else {
+        g_network_topology->set_bh_reconfig_active(false);
         m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
     }
 }

@@ -367,10 +367,8 @@ bool em_network_topo_t::is_bh_reconfig_complete()
 void em_network_topo_t::mark_bh_reconfig_failed()
 {
 	m_bh_reconfig_failed = true;
-	if (g_network_topology != NULL) {
-		g_network_topology->m_bh_reconfig_failed = true;
-		g_network_topology->m_bh_reconfig_active = false;
-	}
+	g_network_topology->m_bh_reconfig_failed = true;
+	g_network_topology->m_bh_reconfig_active = false;
 }
 
 void em_network_topo_t::reset_bh_reconfig()
@@ -384,8 +382,8 @@ void em_network_topo_t::reset_bh_reconfig()
 
 bool em_network_topo_t::is_bh_reconfig_candidate()
 {
-	if (m_bh_processed || m_bh_reconfig_failed ||
-		(g_network_topology != NULL && g_network_topology->m_bh_reconfig_failed)) {
+	if (m_bh_reconfig_failed ||
+		g_network_topology->m_bh_reconfig_failed) {
 		return false;
 	}
 
@@ -397,7 +395,7 @@ bool em_network_topo_t::is_bh_reconfig_candidate()
 
 	// Extenders using the colocated AP are represented as its siblings under the controller.
 	if (m_data_model != NULL && m_data_model->get_colocated() &&
-		g_network_topology != NULL && this != g_network_topology) {
+		this != g_network_topology) {
 		for (unsigned int i = 0; i < g_network_topology->m_num_topologies; i++) {
 			em_network_topo_t *topo = g_network_topology->m_topology[i];
 			if (topo != this && !topo->m_bh_processed) {
@@ -407,14 +405,6 @@ bool em_network_topo_t::is_bh_reconfig_candidate()
 	}
 
 	return true;
-}
-
-void em_network_topo_t::send_bh_reconfig_event()
-{
-	em_ctrl_t *ctrl = em_ctrl_t::get_em_ctrl_instance();
-	em_cmd_params_t params;
-	memset(&params, 0, sizeof(em_cmd_params_t));
-	ctrl->io_process(em_bus_event_type_set_bh_cfg, static_cast<char *>(NULL), 0, &params);
 }
 
 em_network_topo_t::em_network_topo_t(dm_easy_mesh_t *dm)

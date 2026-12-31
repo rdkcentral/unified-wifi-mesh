@@ -5460,19 +5460,31 @@ int dm_easy_mesh_ctrl_t::analyze_set_ssid(em_bus_event_t *evt, em_cmd_t *pcmd[])
     return num;
 }
 
-int dm_easy_mesh_ctrl_t::analyze_set_bh_cfg(em_bus_event_t *evt, dm_easy_mesh_t *dm_out)
+int dm_easy_mesh_ctrl_t::analyze_set_bh_cfg(em_bus_event_t *evt, em_cmd_t *pcmd[])
 {
-    int ret;
+    int ret, num = 0;
     em_subdoc_info_t *subdoc;
+	dm_easy_mesh_t dm;
 	dm_easy_mesh_t *pdm;
 	dm_network_ssid_t *tgt, *src;
+	em_cmd_t *tmp;
 	int i, j;
 	int bit_mask = 0;
+
+	// Every agent must be able to take the M8 bSTA reconfiguration
+	for (pdm = m_data_model_list.get_first_dm(); pdm != NULL; pdm = m_data_model_list.get_next_dm(pdm)) {
+		if (pdm->is_controller() == false &&
+			pdm->m_device.m_device_info.m8_bsta_reconfiguration == false) {
+			em_printfout("SetBhCfg: agent %s lacks M8 bSTA reconfiguration support",
+				util::mac_to_string(pdm->m_device.m_device_info.intf.mac).c_str());
+			return EM_PARSE_ERR_NOT_READY;
+		}
+	}
 
     subdoc = &evt->u.subdoc;
     // Rerouted CLI requests retain their original SetSSID JSON envelope.
     const char *key = evt->type == em_bus_event_type_set_ssid ? "SetSSID" : "SetBhCfg";
-	if ((ret = dm_out->decode_config(subdoc, key)) < 0) {
+	if ((ret = dm.decode_config(subdoc, key)) < 0) {
 		return ret;
 	}
 
@@ -5483,7 +5495,7 @@ int dm_easy_mesh_ctrl_t::analyze_set_bh_cfg(em_bus_event_t *evt, dm_easy_mesh_t 
 	}
 
 	for (i = 0; i < EM_MAX_NET_SSIDS; i++) {
-		tgt = &dm_out->m_network_ssid[i];
+		tgt = &dm.m_network_ssid[i];
 		for (j = 0; j < EM_MAX_NET_SSIDS; j++) {
 			src = &pdm->m_network_ssid[j];
 			if (*tgt == *src) {
@@ -5493,13 +5505,24 @@ int dm_easy_mesh_ctrl_t::analyze_set_bh_cfg(em_bus_event_t *evt, dm_easy_mesh_t 
 		}
 	}
 
-	if (bit_mask == (pow(2, EM_MAX_NET_SSIDS) - 1)) {
+	// A failed run leaves the new credentials persisted, so an identical request restarts it
+	if (bit_mask == (pow(2, EM_MAX_NET_SSIDS) - 1) &&
+		(g_network_topology == NULL || !g_network_topology->is_bh_reconfig_failed())) {
 		return EM_PARSE_ERR_NO_CHANGE;
 	}
 
-	dm_out->set_db_cfg_param(db_cfg_type_network_ssid_list_update, "");
+	dm.set_db_cfg_param(db_cfg_type_network_ssid_list_update, "");
+    pcmd[num] = new em_cmd_set_bh_cfg_t(evt->params, dm);
+    tmp = pcmd[num];
+    num++;
 
-    return 1;
+    while ((pcmd[num] = tmp->clone_for_next()) != NULL) {
+        tmp = pcmd[num];
+        num++;
+    }
+    em_printfout("Number of commands:%d", num);
+
+    return num;
 }
 
 int dm_easy_mesh_ctrl_t::analyze_remove_device(em_bus_event_t *evt, em_cmd_t *pcmd[])

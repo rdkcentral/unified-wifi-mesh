@@ -330,6 +330,7 @@ static const mac_address_t EM_GLOBAL_MAC_ADDRESS = {0xff, 0xff, 0xff, 0xff, 0xff
 #define 	EM_PARSE_ERR_NET_ID		EM_PARSE_NO_ERR	- 2	
 #define 	EM_PARSE_ERR_CONFIG		EM_PARSE_NO_ERR	- 3	
 #define 	EM_PARSE_ERR_NO_CHANGE	EM_PARSE_NO_ERR	- 4	
+#define 	EM_PARSE_ERR_NOT_READY	EM_PARSE_NO_ERR	- 5
 
 #ifndef WIFI_EM_CHANNEL_SCAN_REQUEST
 #define WIFI_EM_CHANNEL_SCAN_REQUEST          "Device.WiFi.EM.ChannelScanRequest"

@@ -203,15 +203,6 @@ public:
 	void set_bh_processed(bool processed) { m_bh_processed = processed; }
 
 	/**!
-	 * @brief Queues a controller SetBhCfg event to select the next reconfiguration phase.
-	 *
-	 * Sends an event with empty parameters and no configuration payload.
-	 *
-	 * @note Requires an initialized controller and an active reconfiguration.
-	 */
-	void send_bh_reconfig_event();
-
-	/**!
 	 * @brief Clears processed flags on this node and all descendants.
 	 *
 	 * @note Does not change the backhaul reconfiguration active flag.
@@ -221,7 +212,8 @@ public:
 	/**!
 	 * @brief Checks whether this node is eligible for backhaul reconfiguration.
 	 *
-	 * An unprocessed node is eligible once all direct children are processed.
+	 * A node is eligible once all direct children are processed. A node with several
+	 * radios stays eligible after its first radio completes.
 	 * When the global topology is available, a non-root colocated agent also
 	 * waits for the other controller-root branches, since its downstream
 	 * extenders are represented as siblings in the topology.

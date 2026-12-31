@@ -425,7 +425,7 @@ int dm_easy_mesh_agent_t::analyze_m2ctrl_configuration(em_bus_event_t *evt, wifi
     }
 
     // During BH reconfig cfg_renew (M8 present), update bSTA credentials and
-    // defer mesh_backhaul_sta push to cfg_renew completion in em_orch.cpp.
+    // defer mesh_backhaul_sta push to cfg_renew completion in em_orch_agent.cpp.
     if (is_cfg_renew_in_progress() && radioconfig->is_bh_reconfig) {
         em_bss_info_t *bsta_check = get_associated_bsta_bss_info();
         bool has_active_bsta = (bsta_check != NULL &&

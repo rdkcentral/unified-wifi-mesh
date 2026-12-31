@@ -112,8 +112,6 @@ public:
 	 */
 	void orch_transient(em_cmd_t *pcmd, em_t *em);
 
-	em_cmd_t *on_cmd_fini(em_cmd_t *pcmd);
-
 public:
     
 	/**!

@@ -147,7 +147,6 @@ bool em_orch_t::submit_command(em_cmd_t *pcmd)
     // build em candidates in cmd;
     if (build_candidates(pcmd) == 0) {
         // if there are no candidates, complete the command
-        on_no_candidates(pcmd);
         destroy_command(pcmd);
     } else {
         queue_push(m_pending, pcmd);
@@ -535,16 +534,14 @@ bool em_orch_t::is_cmd_type_in_progress(em_bus_event_t *evt)
         return true;
     }
 
+    // SetSSID and SetBhCfg both push backhaul credentials, so they exclude each other
+    if (type == em_cmd_type_set_ssid || type == em_cmd_type_set_bh_cfg) {
+        snprintf(key, sizeof(em_short_string_t), "%d",
+            (type == em_cmd_type_set_ssid) ? em_cmd_type_set_bh_cfg : em_cmd_type_set_ssid);
+        return (hash_map_get(m_cmd_map, key) != NULL);
+    }
+
     return false;
-}
-
-bool em_orch_t::is_cmd_type_in_progress(em_cmd_type_t type)
-{
-    em_short_string_t key;
-
-    snprintf(key, sizeof(em_short_string_t), "%d", type);
-
-    return (hash_map_get(m_cmd_map, key) != NULL);
 }
 
 void em_orch_t::handle_timeout()
@@ -603,31 +600,15 @@ void em_orch_t::handle_timeout()
             //printf("%s:%d: Removing and destroying Command type: %s Orchestration: %s because command is in fini state\n", 
                    // __func__, __LINE__, pcmd->get_cmd_name(), em_cmd_t::get_orch_op_str(pcmd->get_orch_op()));
             
-            em_cmd_type_t fini_cmd_type = pcmd->m_type;
-
             queue_remove(m_active, static_cast<unsigned int>(i));
             pop_stats(pcmd);
             for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
                 em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
                 em->set_orch_state(em_orch_state_idle);
-                on_em_cmd_fini(pcmd, em);
             }
 
-            em_cmd_t *followup_cmd = on_cmd_fini(pcmd);
             destroy_command(pcmd);
             //em->set_state(em_state_agent_config_complete);
-
-            on_cmd_destroyed(fini_cmd_type);
-
-            // Submit after the completed command is destroyed so the follow-up
-            // command can take ownership of the candidate EMs.
-            if (followup_cmd != NULL) {
-                em_cmd_t *followup[EM_MAX_CMD] = {NULL};
-                followup[0] = followup_cmd;
-                if (submit_commands(followup, 1) == 0) {
-                    em_printfout("Failed to submit follow-up command");
-                }
-            }
         }
     }
 }

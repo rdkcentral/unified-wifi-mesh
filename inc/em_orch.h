@@ -168,45 +168,6 @@ public:
 	virtual void orch_transient(em_cmd_t *pcmd, em_t *em) = 0;
 
 	/**!
-	 * @brief Hook called when a command is dropped because no candidates were built.
-	 *
-	 * @param[in] pcmd Command that is about to be destroyed.
-	 *
-	 * @note Default is a no-op; role specific orchestrators override it.
-	 */
-	virtual void on_no_candidates(em_cmd_t *pcmd) { }
-
-	/**!
-	 * @brief Hook called for each candidate em when a command reaches its fini state.
-	 *
-	 * @param[in] pcmd Command that finished.
-	 * @param[in] em Candidate em of the command.
-	 *
-	 * @note Default is a no-op; role specific orchestrators override it.
-	 */
-	virtual void on_em_cmd_fini(em_cmd_t *pcmd, em_t *em) { }
-
-	/**!
-	 * @brief Handles role-specific processing after all candidates finish a command.
-	 *
-	 * @param[in] pcmd Command that finished.
-	 *
-	 * @returns Optional follow-up command to submit after pcmd is destroyed.
-	 *
-	 * @note Default behavior does not produce a follow-up command.
-	 */
-	virtual em_cmd_t *on_cmd_fini(em_cmd_t *pcmd) { return NULL; }
-
-	/**!
-	 * @brief Hook called after a finished command has been destroyed.
-	 *
-	 * @param[in] type Type of the command that was destroyed.
-	 *
-	 * @note Default is a no-op; role specific orchestrators override it.
-	 */
-	virtual void on_cmd_destroyed(em_cmd_type_t type) { }
-    
-	/**!
 	 * @brief Submits a command for processing.
 	 *
 	 * This function takes a command structure and submits it for processing by the
@@ -339,15 +300,6 @@ public:
 	 * @returns True if the command type is in progress, false otherwise.
 	 */
 	bool is_cmd_type_in_progress(em_bus_event_t *evt);
-
-	/**!
-	 * @brief Checks if a command of the given type is currently executing.
-	 *
-	 * @param[in] type Command type.
-	 *
-	 * @returns True if a command of that type is in progress, false otherwise.
-	 */
-	bool is_cmd_type_in_progress(em_cmd_type_t type);
 
 	/**!
 	 * @brief Checks if a command type is currently in progress.

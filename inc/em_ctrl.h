@@ -305,16 +305,17 @@ public:
 	 * @note Ensure that the event structure is properly initialized before calling this function.
 	 */
 	void handle_set_ssid_list(em_bus_event_t *evt);
-	void handle_set_bh_cfg(em_bus_event_t *evt);
 
 	/**!
-	 * @brief Chains the set_bh_cfg orchestration descriptors and submits them.
+	 * @brief Handles the setting of the backhaul configuration.
 	 *
-	 * @param[in] cmd The set_bh_cfg command to submit.
+	 * This function processes the event to set the backhaul configuration.
 	 *
-	 * @returns True if the command was queued, false otherwise.
+	 * @param[in] evt Pointer to the event structure containing backhaul configuration data.
+	 *
+	 * @note Ensure that the event structure is properly initialized before calling this function.
 	 */
-	bool submit_set_bh_cfg(em_cmd_t *cmd);
+	void handle_set_bh_cfg(em_bus_event_t *evt);
     
 	/**!
 	 * @brief Handles channel selection events.
