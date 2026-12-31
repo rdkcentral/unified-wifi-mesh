@@ -36,6 +36,7 @@
 #include "em_base.h"
 #include "em_cmd.h"
 #include "em_orch.h"
+#include "em_mgr.h"
 #include "util.h"
 #define MAX_CMD_DEV_TEST 2
 
@@ -280,6 +281,10 @@ void em_orch_t::cancel_command(em_cmd_type_t type)
         pcmd = static_cast<em_cmd_t *>(queue_peek(m_pending, static_cast<unsigned int>(i))); 
         if (pcmd->m_type == type) {
             for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
+                if (type == em_cmd_type_set_bh_cfg) {
+                    em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
+                    pre_process_cancel(pcmd, em);
+                }
                 queue_remove(pcmd->m_em_candidates, static_cast<unsigned int>(j));
             }
 
@@ -414,6 +419,7 @@ bool em_orch_t::is_cmd_in_progress_by_radio(em_bus_event_t *evt)
 				for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
 					em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
 					dm_easy_mesh_t::macbytes_to_string(em->get_radio_interface_mac(), mac_str);
+
 					if (memcmp(mac, em->get_radio_interface_mac(), sizeof(mac_address_t)) == 0) {
 						dm_easy_mesh_t::macbytes_to_string(em->get_radio_interface_mac(), mac_str);
                         em_printfout("Command of type: %s and cmd: %s actively executing for %s",
@@ -528,6 +534,13 @@ bool em_orch_t::is_cmd_type_in_progress(em_bus_event_t *evt)
         return true;
     }
 
+    // SetSSID and SetBhCfg both push backhaul credentials, so they exclude each other
+    if (type == em_cmd_type_set_ssid || type == em_cmd_type_set_bh_cfg) {
+        snprintf(key, sizeof(em_short_string_t), "%d",
+            (type == em_cmd_type_set_ssid) ? em_cmd_type_set_bh_cfg : em_cmd_type_set_ssid);
+        return (hash_map_get(m_cmd_map, key) != NULL);
+    }
+
     return false;
 }
 
@@ -586,18 +599,18 @@ void em_orch_t::handle_timeout()
             // means the command is in fini sate 
             //printf("%s:%d: Removing and destroying Command type: %s Orchestration: %s because command is in fini state\n", 
                    // __func__, __LINE__, pcmd->get_cmd_name(), em_cmd_t::get_orch_op_str(pcmd->get_orch_op()));
+            
             queue_remove(m_active, static_cast<unsigned int>(i));
             pop_stats(pcmd);
             for (j = static_cast<int>(queue_count(pcmd->m_em_candidates)) - 1; j >= 0; j--) {
                 em = static_cast<em_t *>(queue_peek(pcmd->m_em_candidates, static_cast<unsigned int>(j)));
                 em->set_orch_state(em_orch_state_idle);
             }
+
             destroy_command(pcmd);
             //em->set_state(em_state_agent_config_complete);
         }
-
     }
-
 }
 
 em_orch_t::em_orch_t()

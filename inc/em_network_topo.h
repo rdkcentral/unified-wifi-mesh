@@ -28,6 +28,21 @@ class em_network_topo_t {
 	unsigned int m_num_topologies;	
 	em_network_topo_t	*m_topology[EM_MAX_NETWORKS];
 
+	/**!
+	 * @brief Indicates whether this node has been marked processed for backhaul reconfiguration.
+	 */
+	bool m_bh_processed;
+
+	/**!
+	 * @brief Indicates whether this node failed the active backhaul reconfiguration.
+	 */
+	bool m_bh_reconfig_failed;
+
+	/**!
+	 * @brief Tracks an active mesh-wide backhaul reconfiguration on the controller root.
+	 */
+	bool m_bh_reconfig_active;
+
 public:
 	
 	/**!
@@ -128,7 +143,85 @@ public:
 	 * @note Ensure that the returned pointer is not null before using it.
 	 */
 	dm_easy_mesh_t *get_data_model() { return m_data_model; }
-	
+
+	/**
+	 * @brief Returns whether this topology node uses a wireless backhaul.
+	 */
+	bool is_wireless_backhaul() const;
+
+	/**!
+	 * @brief Retrieves the number of direct child topology nodes.
+	 *
+	 * @returns The child count, excluding this node and deeper descendants.
+	 */
+	unsigned int get_num_topologies() { return m_num_topologies; }
+
+	/**!
+	 * @brief Retrieves this node's backhaul reconfiguration processed state.
+	 *
+	 * @returns true if this node is marked processed, false otherwise.
+	 *
+	 * @note Does not inspect descendants or verify credential delivery.
+	 */
+	bool is_bh_reconfig_complete();
+
+	/**
+	 * @brief Returns whether this node failed backhaul reconfiguration.
+	 */
+	bool is_bh_reconfig_failed() const { return m_bh_reconfig_failed; }
+
+	/**
+	 * @brief Marks this node and the mesh-wide reconfiguration as failed.
+	 */
+	void mark_bh_reconfig_failed();
+
+	/**!
+	 * @brief Retrieves the backhaul reconfiguration active flag.
+	 *
+	 * @returns true if reconfiguration is marked active, false otherwise.
+	 *
+	 * @note Query the controller root for the mesh-wide active state.
+	 */
+	bool is_bh_reconfig_active() { return m_bh_reconfig_active; }
+
+	/**!
+	 * @brief Sets the backhaul reconfiguration active flag on this node.
+	 *
+	 * @param[in] active true to mark reconfiguration active, false to mark it inactive.
+	 *
+	 * @note Used on the controller root; does not reset processed flags.
+	 */
+	void set_bh_reconfig_active(bool active) { m_bh_reconfig_active = active; }
+
+	/**!
+	 * @brief Sets this node's backhaul reconfiguration processed state.
+	 *
+	 * @param[in] processed true to mark this node processed, false to clear its state.
+	 *
+	 * @note Does not change descendant states or trigger the next phase.
+	 */
+	void set_bh_processed(bool processed) { m_bh_processed = processed; }
+
+	/**!
+	 * @brief Clears processed flags on this node and all descendants.
+	 *
+	 * @note Does not change the backhaul reconfiguration active flag.
+	 */
+	void reset_bh_reconfig();
+
+	/**!
+	 * @brief Checks whether this node is eligible for backhaul reconfiguration.
+	 *
+	 * A node is eligible once all direct children are processed. A node with several
+	 * radios stays eligible after its first radio completes.
+	 * When the global topology is available, a non-root colocated agent also
+	 * waits for the other controller-root branches, since its downstream
+	 * extenders are represented as siblings in the topology.
+	 *
+	 * @returns true if the node is eligible, false otherwise.
+	 */
+	bool is_bh_reconfig_candidate();
+
 	
 	/**!
 	 * @brief Adds a new mesh network to the system.
@@ -210,6 +303,20 @@ public:
 	 */
 	em_network_topo_t();
     
+	/**!
+	 * @brief Checks if the given data model is a direct child of this topology node.
+	 *
+	 * Used to distinguish gateway/co-located agents (direct children of root)
+	 * from remote extenders deeper in the tree. Direct children of the root
+	 * communicate with the controller without traversing a WiFi backhaul link
+	 * and will not disconnect during backhaul reconfiguration.
+	 *
+	 * @param[in] dm Pointer to the data model to check.
+	 *
+	 * @returns true if dm is a direct child of this node, false otherwise.
+	 */
+	bool is_direct_child(dm_easy_mesh_t *dm);
+
 	/**!
 	 * @brief Destructor for the em_network_topo_t class.
 	 *

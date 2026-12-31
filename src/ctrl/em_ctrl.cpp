@@ -46,6 +46,8 @@
 #include "em_cmd_ctrl.h"
 #include "dm_easy_mesh.h"
 #include "em_orch_ctrl.h"
+#include "em_cmd_set_bh_cfg.h"
+#include "em_network_topo.h"
 #include "util.h"
 #include "wifi_util.h"
 #include "em_ext_hooks.h"
@@ -117,6 +119,10 @@ void em_ctrl_t::handle_dm_commit(em_bus_event_t *evt)
 // Non-positive analyze_*() result: 0/NO_CHANGE is a no-op, any other negative is an error.
 static em_cmd_out_status_t status_for_noncmd(int num)
 {
+    if (num == EM_PARSE_ERR_NOT_READY) {
+        return em_cmd_out_status_not_ready;
+    }
+
     return (num == 0 || num == EM_PARSE_ERR_NO_CHANGE) ?
         em_cmd_out_status_no_change : em_cmd_out_status_invalid_input;
 }
@@ -280,9 +286,39 @@ void em_ctrl_t::handle_config_renew(em_bus_event_t *evt)
 
 void em_ctrl_t::handle_m2_tx(em_bus_event_t *evt)
 {
+    // A wireless extender disconnects after the initial M2+M8. Defer its
+    // topology query until it has re-onboarded; wired and colocated agents stay
+    // connected and continue through the normal em_config path.
+    if (g_network_topology->is_bh_reconfig_active()) {
+        em_bus_event_type_m2_tx_params_t *params =
+            reinterpret_cast<em_bus_event_type_m2_tx_params_t *>(evt->u.raw_buff);
+        dm_network_t *net = m_data_model.get_network(GLOBAL_NET_ID);
+        unsigned char *colocated_mac = (net != NULL) ? net->get_colocated_agent_interface_mac() : NULL;
+        const bool is_colocated = colocated_mac != NULL &&
+            memcmp(params->al, colocated_mac, sizeof(mac_address_t)) == 0;
+        if (!is_colocated) {
+            dm_easy_mesh_t *agent_dm = get_data_model(GLOBAL_NET_ID, params->al);
+            em_network_topo_t *topo = (agent_dm != NULL)
+                ? g_network_topology->find_topology(agent_dm)
+                : NULL;
+            if (topo != NULL && topo->is_wireless_backhaul()) {
+                mac_addr_str_t radio_mac;
+                dm_easy_mesh_t::macbytes_to_string(params->radio, radio_mac);
+                em_t *radio_em = static_cast<em_t *>(hash_map_get(m_em_map, radio_mac));
+                const bool is_reconnect_m2 = topo->is_bh_reconfig_complete() &&
+                    radio_em != NULL &&
+                    radio_em->get_state() == em_state_ctrl_wsc_m2_sent;
+                if (!is_reconnect_m2) {
+                    em_printfout("handle_m2_tx: deferring em_config for wireless backhaul re-onboarding");
+                    return;
+                }
+            }
+        }
+    }
+
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     int num;
-    
+
     if ((num = m_data_model.analyze_m2_tx(evt, pcmd)) > 0) {
         m_orch->submit_commands(pcmd, static_cast<unsigned int> (num));
     }
@@ -479,9 +515,28 @@ void em_ctrl_t::handle_set_ssid_list(em_bus_event_t *evt)
     em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
     int num, ret;
 
-    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+    // Backhaul credentials must only reach agents through the ordered SetBhCfg flow
+    if (m_orch->is_cmd_type_in_progress(evt) == true ||
+        g_network_topology->is_bh_reconfig_active()) {
         m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
-    } else if ((ret = m_data_model.analyze_set_ssid(evt, pcmd)) <= 0) {
+        return;
+    }
+
+    // CLI requests contain every haul type; route changed backhaul credentials
+    // and retries after a failed reconfiguration through SetBhCfg.
+    ret = m_data_model.set_ssid_requires_bh_cfg(evt);
+    if (ret < 0) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_invalid_input);
+        return;
+    }
+    if (ret > 0 ||
+        g_network_topology->is_bh_reconfig_failed()) {
+        em_printfout("SetSSID: routing backhaul reconfiguration through SetBhCfg");
+        handle_set_bh_cfg(evt);
+        return;
+    }
+
+    if ((ret = m_data_model.analyze_set_ssid(evt, pcmd)) <= 0) {
         if (ret == EM_PARSE_ERR_NO_CHANGE) {
         	m_ctrl_cmd->send_result(em_cmd_out_status_no_change);
 		} else {
@@ -493,6 +548,40 @@ void em_ctrl_t::handle_set_ssid_list(em_bus_event_t *evt)
         m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
     } 
 
+}
+
+/**
+ * @brief Handles the em_bus_event_type_set_bh_cfg bus event.
+ *
+ * Radios are orchestrated leaf first within one command; see
+ * em_orch_ctrl_t::is_em_ready_for_orch_exec().
+ */
+void em_ctrl_t::handle_set_bh_cfg(em_bus_event_t *evt)
+{
+    em_cmd_t *pcmd[EM_MAX_CMD] = {NULL};
+    int num;
+
+    if (m_orch->is_cmd_type_in_progress(evt) == true) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_prev_cmd_in_progress);
+        return;
+    }
+
+    if ((num = m_data_model.analyze_set_bh_cfg(evt, pcmd)) <= 0) {
+        m_ctrl_cmd->send_result(status_for_noncmd(num));
+        return;
+    }
+
+    // The state must be armed before candidates are built. An empty candidate
+    // list ends the reconfiguration and clears it again.
+    g_network_topology->reset_bh_reconfig();
+    g_network_topology->set_bh_reconfig_active(true);
+
+    if (m_orch->submit_commands(pcmd, static_cast<unsigned int> (num)) > 0) {
+        m_ctrl_cmd->send_result(em_cmd_out_status_success);
+    } else {
+        g_network_topology->set_bh_reconfig_active(false);
+        m_ctrl_cmd->send_result(em_cmd_out_status_not_ready);
+    }
 }
 
 void em_ctrl_t::handle_remove_device(em_bus_event_t *evt)
@@ -1303,6 +1392,10 @@ void em_ctrl_t::handle_bus_event(em_bus_event_t *evt)
             handle_set_ssid_list(evt);  
             break;
 
+        case em_bus_event_type_set_bh_cfg:
+            handle_set_bh_cfg(evt);
+            break;
+
         case em_bus_event_type_remove_device:
             handle_remove_device(evt);
             break;
@@ -1829,14 +1922,14 @@ em_t *em_ctrl_t::find_em_for_msg_type(unsigned char *data, unsigned int len, em_
             dm_easy_mesh_t::macbytes_to_string(ruid, mac_str1);
         
             if ((em = static_cast<em_t *> (hash_map_get(m_em_map, mac_str1))) != NULL) {
-                printf("%s:%d: Found existing radio:%s\n", __func__, __LINE__, mac_str1);
+                em_printfout("Found existing radio:%s\n", mac_str1);
                 if(em->get_state() != em_state_ctrl_wsc_m2_sent)
                     em->set_state(em_state_ctrl_wsc_m1_pending);
                 else
-                    printf("%s:%d: Autoconf wsc msg sent already. Incorrect state = (%d)\n", __func__, __LINE__, em->get_state());
+                    em_printfout("Autoconf wsc msg sent already. Incorrect state = (%d)\n", em->get_state());
             } else {
                 if ((dm = get_data_model(GLOBAL_NET_ID, const_cast<const unsigned char *> (hdr->src))) == NULL) {
-                    printf("%s:%d: Can not find data model\n", __func__, __LINE__);
+                    em_printfout("Can not find data model\n");
                     break;
                 }
 

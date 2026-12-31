@@ -305,6 +305,17 @@ public:
 	 * @note Ensure that the event structure is properly initialized before calling this function.
 	 */
 	void handle_set_ssid_list(em_bus_event_t *evt);
+
+	/**!
+	 * @brief Handles the setting of the backhaul configuration.
+	 *
+	 * This function processes the event to set the backhaul configuration.
+	 *
+	 * @param[in] evt Pointer to the event structure containing backhaul configuration data.
+	 *
+	 * @note Ensure that the event structure is properly initialized before calling this function.
+	 */
+	void handle_set_bh_cfg(em_bus_event_t *evt);
     
 	/**!
 	 * @brief Handles channel selection events.

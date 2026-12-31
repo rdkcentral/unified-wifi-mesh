@@ -166,7 +166,7 @@ public:
 	 * @note This is a pure virtual function and must be implemented by derived classes.
 	 */
 	virtual void orch_transient(em_cmd_t *pcmd, em_t *em) = 0;
-    
+
 	/**!
 	 * @brief Submits a command for processing.
 	 *

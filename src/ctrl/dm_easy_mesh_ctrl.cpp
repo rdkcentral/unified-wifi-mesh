@@ -53,6 +53,7 @@
 #include "em_cmd_dev_test.h"
 #include "em_cmd_remove_device.h"
 #include "em_cmd_set_ssid.h"
+#include "em_cmd_set_bh_cfg.h"
 #include "em_cmd_set_channel.h"
 #include "em_cmd_scan_channel.h"
 #include "em_cmd_set_radio.h"
@@ -390,14 +391,14 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
     }
     cJSON_Delete(json);
 
-    // Add new JSON as child of root and update subdoc buffer.
+    // Keep the updated config separate until the target entry is resolved.
     json = new_json;
     new_json = NULL;
-    cJSON_AddItemToObject(root, "wfa-dataelements:SetSSID", json);
 
     ssid_list = cJSON_GetObjectItem(json, "NetworkSSIDList");
     if (!ssid_list || !cJSON_IsArray(ssid_list)) {
         cJSON_Delete(root);
+        cJSON_Delete(json);
         if (output_params) *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
         return bus_error_invalid_input;
     }
@@ -408,6 +409,7 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
     bool is_change = (strcmp(addremove, "Change") == 0);
     if (!is_add && !is_remove && !is_change) {
         cJSON_Delete(root);
+        cJSON_Delete(json);
         if (output_params) *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
         return bus_error_invalid_input;
     }
@@ -418,6 +420,7 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
     haul_arr = tr_181_t::create_haultype_array(HaulType);
         if (!haul_arr) {
             cJSON_Delete(root);
+            cJSON_Delete(json);
             if (output_params) *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
             return bus_error_invalid_input;
         }
@@ -444,6 +447,22 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
         ssid_idx++;
     }
 
+    // HaulType is optional for Change; infer the route from the normalized haul
+    // array (whitespace trimmed), else from the matched entry.
+    const cJSON *norm_haul = haul_arr ? cJSON_GetArrayItem(haul_arr, 0) : NULL;
+    bool is_backhaul_change = (cJSON_IsString(norm_haul) && norm_haul->valuestring)
+        ? strcmp(norm_haul->valuestring, "Backhaul") == 0
+        : (target != NULL && tr_181_t::item_matches_haultype(target, "Backhaul"));
+    const char *json_key = is_backhaul_change
+        ? "wfa-dataelements:SetBhCfg"
+        : "wfa-dataelements:SetSSID";
+    if (!cJSON_AddItemToObject(root, json_key, json)) {
+        cJSON_Delete(json);
+        cJSON_Delete(root);
+        if (output_params) *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
+        return bus_error_out_of_resources;
+    }
+
     // Perform requested operation on target item.
     // For Add, create new item. For Change/Remove, modify/delete existing item.
     if (target) {
@@ -458,6 +477,7 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
                     if (output_params) *output_params = tr_181_t::tr181_set_status_output_prop("Failure");
                     return bus_error_out_of_resources;
                 }
+
                 cJSON_ReplaceItemInObject(target, "SSID", ssid_item_new);
             }
             if (passphrase[0]) {
@@ -619,7 +639,8 @@ bus_error_t em_ctrl_t::cmd_setssid(const char *method_name, const bus_data_prop_
     }
     */
 
-    em_ctrl->io_process(em_bus_event_type_set_ssid, subdoc->buff, json_len);
+    em_ctrl->io_process(is_backhaul_change ? em_bus_event_type_set_bh_cfg : em_bus_event_type_set_ssid,
+                         subdoc->buff, json_len);
     free(updated_json);
     cJSON_Delete(root);
 
@@ -5356,6 +5377,39 @@ int dm_easy_mesh_ctrl_t::analyze_set_radio(em_bus_event_t *evt, em_cmd_t *pcmd[]
 
 }
 
+int dm_easy_mesh_ctrl_t::set_ssid_requires_bh_cfg(em_bus_event_t *evt)
+{
+    dm_easy_mesh_t desired;
+    int ret = desired.decode_config(&evt->u.subdoc, "SetSSID");
+    if (ret < 0) {
+        return ret;
+    }
+
+    dm_easy_mesh_t *current = m_data_model_list.get_first_dm();
+    em_network_ssid_info_t *requested =
+        desired.get_network_ssid_info_by_haul_type(em_haul_type_backhaul);
+    em_network_ssid_info_t *stored = current != NULL
+        ? current->get_network_ssid_info_by_haul_type(em_haul_type_backhaul) : NULL;
+    if (requested == NULL || stored == NULL) {
+        em_printfout("SetSSID: cannot determine current/requested backhaul credentials");
+        return EM_PARSE_ERR_CONFIG;
+    }
+
+    if (strcmp(requested->ssid, stored->ssid) != 0 ||
+        strcmp(requested->pass_phrase, stored->pass_phrase) != 0 ||
+        strcmp(requested->auth_type, stored->auth_type) != 0 ||
+        requested->num_akms != stored->num_akms) {
+        return 1;
+    }
+    for (unsigned int i = 0; i < requested->num_akms; i++) {
+        if (strcmp(requested->akm[i], stored->akm[i]) != 0) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 int dm_easy_mesh_ctrl_t::analyze_set_ssid(em_bus_event_t *evt, em_cmd_t *pcmd[])
 {
     int ret;
@@ -5406,6 +5460,71 @@ int dm_easy_mesh_ctrl_t::analyze_set_ssid(em_bus_event_t *evt, em_cmd_t *pcmd[])
     }
     em_printfout("Number of commands:%d", num);
 
+
+    return num;
+}
+
+int dm_easy_mesh_ctrl_t::analyze_set_bh_cfg(em_bus_event_t *evt, em_cmd_t *pcmd[])
+{
+    int ret, num = 0;
+    em_subdoc_info_t *subdoc;
+	dm_easy_mesh_t dm;
+	dm_easy_mesh_t *pdm;
+	dm_network_ssid_t *tgt, *src;
+	em_cmd_t *tmp;
+	int i, j;
+	int bit_mask = 0;
+
+	// Every agent must be able to take the M8 bSTA reconfiguration
+	for (pdm = m_data_model_list.get_first_dm(); pdm != NULL; pdm = m_data_model_list.get_next_dm(pdm)) {
+		if (pdm->is_controller() == false &&
+			pdm->m_device.m_device_info.m8_bsta_reconfiguration == false) {
+			em_printfout("SetBhCfg: agent %s lacks M8 bSTA reconfiguration support",
+				util::mac_to_string(pdm->m_device.m_device_info.intf.mac).c_str());
+			return EM_PARSE_ERR_NOT_READY;
+		}
+	}
+
+    subdoc = &evt->u.subdoc;
+    // Rerouted CLI requests retain their original SetSSID JSON envelope.
+    const char *key = evt->type == em_bus_event_type_set_ssid ? "SetSSID" : "SetBhCfg";
+	if ((ret = dm.decode_config(subdoc, key)) < 0) {
+		return ret;
+	}
+
+	pdm = m_data_model_list.get_first_dm();
+	if (pdm == NULL) {
+		assert(pdm != NULL);
+		return EM_PARSE_ERR_CONFIG;
+	}
+
+	for (i = 0; i < EM_MAX_NET_SSIDS; i++) {
+		tgt = &dm.m_network_ssid[i];
+		for (j = 0; j < EM_MAX_NET_SSIDS; j++) {
+			src = &pdm->m_network_ssid[j];
+			if (*tgt == *src) {
+				bit_mask |= (1 << i);
+				break;
+			}
+		}
+	}
+
+	// A failed run leaves the new credentials persisted, so an identical request restarts it
+	if (bit_mask == (pow(2, EM_MAX_NET_SSIDS) - 1) &&
+		(g_network_topology == NULL || !g_network_topology->is_bh_reconfig_failed())) {
+		return EM_PARSE_ERR_NO_CHANGE;
+	}
+
+	dm.set_db_cfg_param(db_cfg_type_network_ssid_list_update, "");
+    pcmd[num] = new em_cmd_set_bh_cfg_t(evt->params, dm);
+    tmp = pcmd[num];
+    num++;
+
+    while ((pcmd[num] = tmp->clone_for_next()) != NULL) {
+        tmp = pcmd[num];
+        num++;
+    }
+    em_printfout("Number of commands:%d", num);
 
     return num;
 }
@@ -6484,7 +6603,27 @@ void dm_easy_mesh_ctrl_t::init_tables()
 
 int dm_easy_mesh_ctrl_t::load_net_ssid_table()
 {
-	return dm_network_ssid_list_t::load_table(*m_db_client);
+	int ret = dm_network_ssid_list_t::load_table(*m_db_client);
+
+	// Propagate the reloaded network SSIDs to every per-device data model so that
+	// create_encrypted_settings (which reads em_t::m_data_model) uses the new SSID/passphrase.
+	dm_network_ssid_t *net_ssid;
+	unsigned int idx;
+	dm_easy_mesh_t *dm;
+
+	for (dm = get_first_dm(); dm != NULL; dm = get_next_dm(dm)) {
+		idx = 0;
+		for (net_ssid = get_first_network_ssid(); net_ssid != NULL;
+				net_ssid = get_next_network_ssid(net_ssid)) {
+			if (idx < EM_MAX_NET_SSIDS) {
+				*(dm->get_network_ssid(idx)) = *net_ssid;
+				idx++;
+			}
+		}
+		dm->set_num_network_ssid(idx);
+	}
+
+	return ret;
 }
 
 int dm_easy_mesh_ctrl_t::load_tables()
@@ -6780,8 +6919,6 @@ int dm_easy_mesh_ctrl_t::update_tables(dm_easy_mesh_t *dm)
     }
 
     if (dm->db_cfg_type_is_set(db_cfg_type_network_ssid_list_update)) {
-        em_printfout("SSID_TRACE: update_tables: db_cfg_type_network_ssid_list_update set, num_network_ssid in incoming dm: %d",
-            dm->get_num_network_ssid());
         for (i = 0; i < dm->get_num_network_ssid(); i++) {
             net_ssid = dm->get_network_ssid_by_ref(i);
             snprintf(parent, sizeof(em_2xlong_string_t), "%s@%s",
@@ -12381,6 +12518,44 @@ bus_error_t dm_easy_mesh_ctrl_t::bus_set_cb_fwd(char *event_name, raw_data_t *p_
     return err;
 }
 
+bool dm_easy_mesh_ctrl_t::update_agent_topology(dm_easy_mesh_t *dm)
+{
+    const std::string dev_mac_str = util::mac_to_string(dm->m_device.m_device_info.intf.mac);
+    em_network_topo_t *topo = g_network_topology->find_topology(dm);
+    em_network_topo_t *child_topos[EM_MAX_NETWORKS] = {};
+    unsigned int num_child_topos = 0;
+    bool bh_processed = false;
+    bool bh_failed = false;
+
+    if (topo != NULL) {
+        em_printfout("Update dev_mac:%s num_bss:%d already in topology.",
+            dev_mac_str.c_str(), dm->get_num_bss());
+        // Reparenting recreates this node, but must not restart its
+        // backhaul reconfiguration or discard a recorded failure.
+        bh_processed = topo->is_bh_reconfig_complete();
+        bh_failed = topo->is_bh_reconfig_failed();
+        if (!g_network_topology->remove(dm, child_topos, &num_child_topos)) {
+            em_printfout("Failed to remove existing topology for dev_mac:%s", dev_mac_str.c_str());
+            return false;
+        }
+    } else {
+        em_printfout("New dev_mac:%s num_bss:%d added in topology.",
+            dev_mac_str.c_str(), dm->get_num_bss());
+    }
+
+    g_network_topology->add(dm, child_topos, num_child_topos);
+    topo = g_network_topology->find_topology(dm);
+    if (topo == NULL) {
+        em_printfout("Failed to add topology for dev_mac:%s", dev_mac_str.c_str());
+        return false;
+    }
+    topo->set_bh_processed(bh_processed);
+    if (bh_failed) {
+        topo->mark_bh_reconfig_failed();
+    }
+    return true;
+}
+
 void dm_easy_mesh_ctrl_t::update_network_topology()
 {
     dm_easy_mesh_t *dm;
@@ -12389,22 +12564,11 @@ void dm_easy_mesh_ctrl_t::update_network_topology()
     em_printfout("-----Updating network topology <start>-------");
     dm = get_first_dm();
     while (dm != NULL) {
-        if (dm->is_controller() == false) {
-            std::string dev_mac_str = util::mac_to_string(dm->m_device.m_device_info.intf.mac);
-            if (g_network_topology->find_topology(dm) == NULL) {
-                em_printfout("New dev_mac:%s num_bss:%d added in topology.",
-                    dev_mac_str.c_str(), dm->get_num_bss());
-                g_network_topology->add(dm);
-            } else {
-                //Update the existing topology with the latest information.
-                em_printfout("Update dev_mac:%s num_bss:%d already in topology.",
-                    dev_mac_str.c_str(), dm->get_num_bss());
-                em_network_topo_t *child_topos[EM_MAX_NETWORKS];
-                unsigned int num_child_topos = 0;
-                memset(child_topos, 0, sizeof(child_topos));
-                g_network_topology->remove(dm, child_topos, &num_child_topos);
-                g_network_topology->add(dm, child_topos, num_child_topos);
+        if (dm->is_controller() == false && !update_agent_topology(dm)) {
+            if (g_network_topology->is_bh_reconfig_active()) {
+                g_network_topology->mark_bh_reconfig_failed();
             }
+            return;
         }
         dm = get_next_dm(dm);
     }
