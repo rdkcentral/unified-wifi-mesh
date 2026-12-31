@@ -53,6 +53,9 @@ int dm_network_ssid_t::decode(const cJSON *obj, void *parent_id)
 		
 
     if ((tmp_arr = cJSON_GetObjectItem(obj, "Band")) != NULL) {
+        if (cJSON_GetArraySize(tmp_arr) > EM_MAX_BANDS) {
+            return -1;
+        }
 		m_network_ssid_info.num_bands = static_cast<unsigned char> (cJSON_GetArraySize(tmp_arr));
 		for (j = 0; j < m_network_ssid_info.num_bands; j++) {	
 			tmp = cJSON_GetArrayItem(tmp_arr, j);
@@ -65,6 +68,9 @@ int dm_network_ssid_t::decode(const cJSON *obj, void *parent_id)
     }
 
     if ((tmp_arr = cJSON_GetObjectItem(obj, "AKMsAllowed")) != NULL) {
+        if (cJSON_GetArraySize(tmp_arr) > EM_MAX_AKMS) {
+            return -1;
+        }
 		m_network_ssid_info.num_akms = static_cast<unsigned char> (cJSON_GetArraySize(tmp_arr));
 		for (j = 0; j < m_network_ssid_info.num_akms; j++) {	
 			tmp = cJSON_GetArrayItem(tmp_arr, j);
@@ -90,6 +96,9 @@ int dm_network_ssid_t::decode(const cJSON *obj, void *parent_id)
     }
 
     if ((tmp_arr = cJSON_GetObjectItem(obj, "HaulType")) != NULL) {
+        if (cJSON_GetArraySize(tmp_arr) > EM_MAX_HAUL_TYPES) {
+            return -1;
+        }
         m_network_ssid_info.num_hauls = static_cast<unsigned char> (cJSON_GetArraySize(tmp_arr));
         for (j = 0; j < m_network_ssid_info.num_hauls; j++) {	
             tmp = cJSON_GetArrayItem(tmp_arr, j);

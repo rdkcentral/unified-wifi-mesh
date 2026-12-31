@@ -139,7 +139,9 @@ int dm_network_ssid_list_t::set_config(db_client_t& db_client, const cJSON *obj_
 
     for (i = 0; i < size; i++) {
         obj = cJSON_GetArrayItem(obj_arr, i);
-		network_ssid.decode(obj, parent_id);
+		if (network_ssid.decode(obj, parent_id) != 0) {
+			return -1;
+		}
         if (update_db(db_client, (op = get_dm_orch_type(network_ssid)), network_ssid.get_network_ssid_info()) != 0) {
             return -1;
         }
