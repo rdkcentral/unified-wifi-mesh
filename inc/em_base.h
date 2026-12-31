@@ -3446,12 +3446,14 @@ typedef struct{
 	mac_address_t bssid_mac[EM_MAX_BSS_PER_RADIO];
 	unsigned int key_wrap_authenticator[EM_MAX_BSS_PER_RADIO];
 	bool enable[EM_MAX_BSS_PER_RADIO];
-	bool advertisement[EM_MAX_BSS_PER_RADIO];
 	em_freq_band_t freq[EM_MAX_BSS_PER_RADIO];
 	unsigned int noofbssconfig;
 	em_haul_type_t haultype[EM_MAX_BSS_PER_RADIO];
 	mac_address_t radio_mac[EM_MAX_BSS_PER_RADIO];
     em_4xlong_string_t dpp_connector[EM_MAX_BSS_PER_RADIO];
+    // Keep existing member offsets for older OneWiFi consumers.
+    bool advertisement[EM_MAX_BSS_PER_RADIO];
+    bool advertisement_present[EM_MAX_BSS_PER_RADIO];
 } m2ctrl_radioconfig;
 
 typedef struct{
