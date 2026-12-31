@@ -1626,11 +1626,12 @@ std::pair<uint8_t *, size_t> ec_enrollee_t::create_config_request(std::optional<
     cJSON *netRole = cJSON_CreateString("mapAgent");
     cJSON *wifi_tech = cJSON_CreateString("map");
     char hostname[256] = {0};
-    if (gethostname(hostname, sizeof(hostname)) != 0) {
+    if (gethostname(hostname, sizeof(hostname) - 1) != 0) {
         em_printfout("`gethostname` failed, defaulting DPP Configuration Request object key \"name\" to \"Enrollee\"");
         static const char *default_name = "Enrollee";
-        strncpy(hostname, default_name, sizeof(hostname));
+        strncpy(hostname, default_name, sizeof(hostname) - 1);
     }
+    hostname[sizeof(hostname) - 1] = '\0';
     cJSON *name = cJSON_CreateString(hostname);
     if (!dpp_config_request_obj || !netRole || !wifi_tech) {
         em_printfout("Failed to create DPP Configuration Request Object!");

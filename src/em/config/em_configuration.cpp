@@ -950,12 +950,14 @@ int em_configuration_t::create_bss_config_rprt_tlv(unsigned char *buff)
         	}
         	bss_rprt_len += sizeof(em_bss_rprt_t);
         	memcpy(bss_rprt->bssid, dm->m_bss[j].m_bss_info.bssid.mac, sizeof(bssid_t));
-        	bss_rprt->ssid_len = static_cast<unsigned char> (strlen(dm->m_bss[j].m_bss_info.ssid) + 1);
-            strncpy(bss_rprt->ssid, dm->m_bss[j].m_bss_info.ssid, sizeof(ssid_t));
+        	size_t ssid_copy_len = strnlen(dm->m_bss[j].m_bss_info.ssid, sizeof(ssid_t) - 1);
+        	memcpy(bss_rprt->ssid, dm->m_bss[j].m_bss_info.ssid, ssid_copy_len);
+        	bss_rprt->ssid[ssid_copy_len] = '\0';
+        	bss_rprt->ssid_len = static_cast<unsigned char>(ssid_copy_len + 1);
 	
     	    bss_rprt_len += bss_rprt->ssid_len;
 
-        	bss_rprt = reinterpret_cast<em_bss_rprt_t *> (reinterpret_cast<unsigned char *> (bss_rprt) + sizeof(em_bss_rprt_t) + strlen(dm->m_bss[j].m_bss_info.ssid) + 1);
+        	bss_rprt = reinterpret_cast<em_bss_rprt_t *> (reinterpret_cast<unsigned char *> (bss_rprt) + sizeof(em_bss_rprt_t) + bss_rprt->ssid_len);
 
         	rd_rprt->num_bss++;
     	}
@@ -1195,7 +1197,8 @@ int em_configuration_t::create_ap_mld_config_tlv(unsigned char *buff,
         ap_mld->ap_mld_mac_addr_valid = ap_mld_info.mac_addr_valid;
 
         ap_mld->ssid_len = static_cast<unsigned char>(sizeof(ssid_t));
-        strncpy(ap_mld->ssid, ap_mld_info.ssid, ap_mld->ssid_len);
+        strncpy(ap_mld->ssid, ap_mld_info.ssid, sizeof(ap_mld->ssid) - 1);
+        ap_mld->ssid[sizeof(ap_mld->ssid) - 1] = '\0';
 
         memcpy(ap_mld->ap_mld_mac_addr, ap_mld_info.mac_addr, sizeof(mac_address_t));
         ap_mld->str = ap_mld_info.str;
@@ -2474,7 +2477,8 @@ int em_configuration_t::handle_ap_operational_bss(unsigned char *buff, unsigned 
 				dm_bss->init();
 
 				// fill up id first
-				strncpy(dm_bss->m_bss_info.id.net_id, dm->m_device.m_device_info.id.net_id, sizeof(em_long_string_t));
+				strncpy(dm_bss->m_bss_info.id.net_id, dm->m_device.m_device_info.id.net_id, sizeof(dm_bss->m_bss_info.id.net_id) - 1);
+                                dm_bss->m_bss_info.id.net_id[sizeof(dm_bss->m_bss_info.id.net_id) - 1] = '\0';
 				memcpy(dm_bss->m_bss_info.id.dev_mac, dm->m_device.m_device_info.intf.mac, sizeof(mac_address_t));
 				memcpy(dm_bss->m_bss_info.id.ruid, radio->ruid, sizeof(mac_address_t));
 				memcpy(dm_bss->m_bss_info.id.bssid, bss->bssid, sizeof(mac_address_t));
