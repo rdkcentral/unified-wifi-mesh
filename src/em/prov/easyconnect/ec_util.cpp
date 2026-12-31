@@ -13,6 +13,25 @@
 #include "dm_easy_mesh.h"
 #include "cjson_util.h"
 
+namespace {
+
+em_freq_band_t dpp_band_for_freq(unsigned int freq_mhz)
+{
+    auto [op_class, channel] = util::em_freq_to_chan(freq_mhz);
+    (void)channel;
+    return dm_easy_mesh_t::get_freq_band_by_op_class(op_class);
+}
+
+void reset_stale_boot_data(ec_data_t *boot_data)
+{
+    if (boot_data->responder_boot_key != nullptr) {
+        em_crypto_t::free_key(const_cast<SSL_KEY *>(boot_data->responder_boot_key));
+    }
+    memset(boot_data, 0, sizeof(ec_data_t));
+}
+
+}
+
 void ec_util::init_frame(ec_frame_t *frame)
 {
     memset(frame, 0, sizeof(ec_frame_t));
@@ -928,6 +947,63 @@ bool ec_util::generate_dpp_boot_data(ec_data_t *boot_data, mac_addr_t al_mac,
             __LINE__, op_class, channel);
         boot_data->ec_freqs[0] = static_cast<unsigned int>(freq);
     }
+
+    const em_freq_band_t preferred_band = op_class_info == nullptr
+        ? em_freq_band_unknown
+        : dm_easy_mesh_t::get_freq_band_by_op_class(static_cast<int>(op_class_info->op_class));
+    for (unsigned int pref_freq : DPP_URI_PREFERRED_FREQS) {
+        if (preferred_band != em_freq_band_unknown && dpp_band_for_freq(pref_freq) != preferred_band) {
+            continue;
+        }
+        size_t slot = DPP_MAX_EN_CHANNELS;
+        bool present = false;
+        for (size_t i = 0; i < DPP_MAX_EN_CHANNELS; i++) {
+            if (boot_data->ec_freqs[i] == pref_freq) {
+                present = true;
+                break;
+            }
+            if (boot_data->ec_freqs[i] == 0 && slot == DPP_MAX_EN_CHANNELS) {
+                slot = i;
+            }
+        }
+        if (present) {
+            continue;
+        }
+        if (slot == DPP_MAX_EN_CHANNELS) {
+            em_printfout("DPP URI channel list full, cannot add %u MHz", pref_freq);
+            break;
+        }
+        boot_data->ec_freqs[slot] = pref_freq;
+    }
+
+    return true;
+}
+
+bool ec_util::is_stored_boot_data_current(const ec_data_t *boot_data, const mac_addr_t al_mac,
+                                          const em_op_class_info_t *op_class_info)
+{
+    if (memcmp(boot_data->mac_addr, al_mac, ETH_ALEN) != 0) {
+        return false;
+    }
+
+    const em_freq_band_t preferred_band = op_class_info == nullptr
+        ? em_freq_band_unknown
+        : dm_easy_mesh_t::get_freq_band_by_op_class(static_cast<int>(op_class_info->op_class));
+    for (unsigned int pref_freq : DPP_URI_PREFERRED_FREQS) {
+        bool present = false;
+        for (size_t i = 0; i < DPP_MAX_EN_CHANNELS; i++) {
+            if (boot_data->ec_freqs[i] == pref_freq) {
+                present = true;
+                break;
+            }
+        }
+        const bool should_be_present = preferred_band == em_freq_band_unknown ||
+                                       dpp_band_for_freq(pref_freq) == preferred_band;
+        if (present != should_be_present) {
+            return false;
+        }
+    }
+
     return true;
 }
 
@@ -949,10 +1025,13 @@ bool ec_util::get_dpp_boot_data(ec_data_t *boot_data, mac_addr_t al_mac, bool do
                    __func__, __LINE__);
         } else {
             should_recfg = ec_util::read_bootstrap_data_from_files(boot_data, DPP_URI_TXT_PATH, DPP_BOOT_PEM_PATH);
-            if (should_recfg) {
+            if (should_recfg && is_stored_boot_data_current(boot_data, al_mac, op_class_info)) {
                 // Successsfully read the DPP URI JSON from the file so the parameters should be the same for reconfiguration.
                 // Successfully fetched the bootstrapping data, return true.
                 return true;
+            } else if (should_recfg) {
+                em_printfout("Stored DPP URI is not current for reconfiguration; regenerating");
+                reset_stale_boot_data(boot_data);
             } else {
                 // Failed to read the DPP URI JSON from the file, so even though the user said to `do_recfg`, originally, we can't do it.
                 // This is because the parameters could be different (e.g. MAC address, public key, etc.)
@@ -966,9 +1045,13 @@ bool ec_util::get_dpp_boot_data(ec_data_t *boot_data, mac_addr_t al_mac, bool do
 
     if (!force_regen)  {
         bool read_successful = ec_util::read_bootstrap_data_from_files(boot_data, DPP_URI_TXT_PATH, DPP_BOOT_PEM_PATH);
-        if (read_successful) {
+        if (read_successful && is_stored_boot_data_current(boot_data, al_mac, op_class_info)) {
             // Successfully fetched the bootstrapping data, return true.
             return true;
+        } else if (read_successful) {
+            em_printfout("Stored DPP URI does not match Enrollee MAC " MACSTRFMT
+                " or preferred channel list; regenerating", MAC2STR(al_mac));
+            reset_stale_boot_data(boot_data);
         } else {
             // Failed to read the DPP URI JSON from the file, so we need to generate new DPP bootstrapping data.
             printf("%s:%d: Failed to read DPP URI JSON from file, generating new DPP bootstrapping "
