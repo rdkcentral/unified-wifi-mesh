@@ -572,7 +572,8 @@ em_network_node_t *em_net_node_t::clone_network_tree(em_network_node_t *node)
     cloned = static_cast<em_network_node_t *> (malloc(sizeof(em_network_node_t)));
     memset(cloned, 0, sizeof(em_network_node_t));
 
-    strncpy(cloned->key, node->key, strlen(node->key) + 1);
+    strncpy(cloned->key, node->key, sizeof(cloned->key) - 1);
+    cloned->key[sizeof(cloned->key) - 1] = '\0';
     memcpy(&cloned->display_info, &node->display_info, sizeof(em_node_display_info_t));
     cloned->display_info.orig_node_ctr = node->display_info.orig_node_ctr;
 
@@ -624,7 +625,8 @@ em_network_node_t *em_net_node_t::clone_network_tree_for_display(em_network_node
     memset(cloned, 0, sizeof(em_network_node_t));
 
 	if (trim_result == false) {
-    	strncpy(cloned->key, node->key, strlen(node->key) + 1);
+    	strncpy(cloned->key, node->key, sizeof(cloned->key) - 1);
+    	cloned->key[sizeof(cloned->key) - 1] = '\0';
 	} else {
 		trim_result = false;
 	}
