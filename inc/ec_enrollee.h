@@ -236,6 +236,11 @@ public:
 	 */
 	inline bool is_onboarding() { return m_is_onboarding; };
 
+	/** @brief True after the configured wireless bSTA connects, allowing controller discovery. */
+	bool is_ready_for_1905_discovery() const {
+		return m_bsta_connection_state.load() == bsta_connection_state_t::connected;
+	}
+
     // Disable copy construction and assignment
     // Requires use of references or pointers when working with instances of this class
     
@@ -719,6 +724,17 @@ private:
 	std::unordered_map<std::string, std::vector<uint8_t>> m_awaiting_assoc_status = {};
 
 	bool m_is_onboarding = false;
+
+	friend class ECEnrolleeDiscoveryTest;
+
+	enum class bsta_connection_state_t {
+		not_requested,
+		pending,
+		connected
+	};
+	// Shared by AL association handling and radio discovery. Unlike m_is_onboarding,
+	// this remains not_requested throughout the initial scan.
+	std::atomic<bsta_connection_state_t> m_bsta_connection_state{bsta_connection_state_t::not_requested};
 
 	/**
 	 * @brief The SSID contained in the Configuration Response that we're meant to connect to

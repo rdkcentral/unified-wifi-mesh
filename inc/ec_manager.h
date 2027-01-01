@@ -357,6 +357,11 @@ public:
 		return m_enrollee->is_onboarding();
 	}
 
+	/** @brief Whether the configured wireless enrollee can discover its controller. */
+	bool is_enrollee_ready_for_1905_discovery() const {
+		return m_enrollee && m_enrollee->is_ready_for_1905_discovery();
+	}
+
 
 	/**
 	 * @brief Handle an association status event (for the Enrollee's bSTA association attempt)
