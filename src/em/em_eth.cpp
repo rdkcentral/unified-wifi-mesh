@@ -368,12 +368,33 @@ bool em_eth_get_info(const std::string &iface, em_eth_port_t &port)
 {
     std::string path = "/sys/class/net/" + iface + "/address";
     FILE *fp = fopen(path.c_str(), "r");
-    unsigned int m[6];
+    unsigned int m[6] = {0};
     bool mac_ok = false;
     if (fp != NULL) {
         char line[64] = {0};
         if (fgets(line, sizeof(line), fp) != NULL) {
-            mac_ok = (sscanf(line, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6);
+            char trailing = '\0';
+            mac_ok = (sscanf(line, "%2x:%2x:%2x:%2x:%2x:%2x %c", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5], &trailing) == 6);
+            if (mac_ok && line[sizeof(line) - 2] != '\0' && line[sizeof(line) - 2] != '\n') {
+                int ch;
+                while ((ch = fgetc(fp)) != EOF && ch != '\n') {
+                    if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\v' && ch != '\f') {
+                        mac_ok = false;
+                        break;
+                    }
+                }
+                if (ferror(fp)) {
+                    mac_ok = false;
+                }
+            }
+            if (mac_ok) {
+                for (int i = 0; i < 6; i++) {
+                    if (m[i] > 0xffU) {
+                        mac_ok = false;
+                        break;
+                    }
+                }
+            }
         }
         fclose(fp);
     }
@@ -384,6 +405,7 @@ bool em_eth_get_info(const std::string &iface, em_eth_port_t &port)
         port.mac[i] = static_cast<unsigned char> (m[i]);
     }
     snprintf(port.name, sizeof(port.name), "%s", iface.c_str());
+    port.name[sizeof(port.name) - 1] = '\0';
 
     int flags = 0;
     path = "/sys/class/net/" + iface + "/flags";
