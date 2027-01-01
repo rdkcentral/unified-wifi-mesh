@@ -310,6 +310,8 @@ public:
 	 */
 	int analyze_beacon_report(em_bus_event_t *evt, em_cmd_t *pcmd[]);
 
+	int flush_beacon_report(const em_beacon_metrics_query_t *query, em_cmd_t *pcmd[]);
+
 	/**!
 	 * @brief Analyzes the AP Metrics report.
 	 *
@@ -405,6 +407,16 @@ public:
 	 * @note Ensure that all dynamically allocated resources are properly released.
 	 */
 	~dm_easy_mesh_agent_t();  
+
+	/* CORE_AIR_0036 beacon reports accumulated over a split multi-channel query */
+	bool m_bcn_seq_active = false;
+	bool m_bcn_seq_last = false;
+	mac_address_t m_bcn_seq_sta = {};
+	bool m_bcn_seq_matched = false;
+	unsigned int m_bcn_acc_num = 0;
+	unsigned int m_bcn_acc_dropped = 0;
+	unsigned int m_bcn_acc_len = 0;
+	unsigned char m_bcn_acc[EM_MAX_BEACON_MEASUREMENT_LEN] = {};
 };
 
 #endif

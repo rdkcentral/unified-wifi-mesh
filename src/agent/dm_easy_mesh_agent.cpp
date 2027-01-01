@@ -22,6 +22,7 @@
 #include <errno.h>
 #include <assert.h>
 #include <signal.h>
+#include <algorithm>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -1140,11 +1141,111 @@ int dm_easy_mesh_agent_t::analyze_beacon_report(em_bus_event_t *evt, em_cmd_t *p
         snprintf(evt->params.u.args.args[1], sizeof(evt->params.u.args.args[1]), "%s", macstr);
     }
 
+    m_bcn_seq_matched = false;
+    if (m_bcn_seq_active && sta != NULL && memcmp(sta->m_sta_info.id, m_bcn_seq_sta, sizeof(mac_address_t)) == 0) {
+        em_sta_info_t *si = &sta->m_sta_info;
+
+        m_bcn_seq_matched = true;
+
+        // skip no-result elements (refused/incapable without a body, or null BSSID at offset 20), the controller drops a response that starts with one
+        const unsigned int bssid_off = 20, min_ie_len = 26;
+        const unsigned char *ie = si->beacon_report_elem;
+        const unsigned char *end = ie + std::min<size_t>(si->beacon_report_len, sizeof(si->beacon_report_elem));
+        const mac_address_t null_bssid = {};
+        while (ie + 2 <= end) {
+            size_t ie_len = static_cast<size_t>(ie[1]) + 2;
+            if (ie + ie_len > end) {
+                break;
+            }
+            if (ie_len < min_ie_len || memcmp(ie + bssid_off, null_bssid, sizeof(mac_address_t)) == 0) {
+                ie += ie_len;
+                continue;
+            }
+            if (m_bcn_acc_num >= EM_MAX_BEACON_REPORTS_PER_SCAN || ie_len > sizeof(m_bcn_acc) - m_bcn_acc_len) {
+                em_printfout("Beacon report of %zu bytes dropped, %u reports and %u of %zu bytes already collected",
+                    ie_len, m_bcn_acc_num, m_bcn_acc_len, sizeof(m_bcn_acc));
+                m_bcn_acc_dropped++;
+            } else {
+                memcpy(m_bcn_acc + m_bcn_acc_len, ie, ie_len);
+                m_bcn_acc_len += static_cast<unsigned int>(ie_len);
+                m_bcn_acc_num++;
+            }
+            ie += ie_len;
+        }
+        if (!m_bcn_seq_last) {
+            dm.deinit();
+            return 0;
+        }
+        memcpy(si->beacon_report_elem, m_bcn_acc, m_bcn_acc_len);
+        si->beacon_report_len = m_bcn_acc_len;
+        si->num_beacon_meas_report = m_bcn_acc_num;
+        if (m_bcn_acc_dropped > 0) {
+            em_printfout("WARNING: beacon response is incomplete, %u report(s) over the %d report / %zu byte limit",
+                m_bcn_acc_dropped, EM_MAX_BEACON_REPORTS_PER_SCAN, sizeof(m_bcn_acc));
+        }
+        m_bcn_acc_len = m_bcn_acc_num = m_bcn_acc_dropped = 0;
+    }
+
     pcmd[num] = new em_cmd_beacon_report_t(evt->params, dm);
 
     tmp = pcmd[num];
     num++;
 
+    while ((pcmd[num] = tmp->clone_for_next()) != NULL) {
+        tmp = pcmd[num];
+        num++;
+    }
+
+    dm.deinit();
+    return static_cast<int>(num);
+}
+
+int dm_easy_mesh_agent_t::flush_beacon_report(const em_beacon_metrics_query_t *query, em_cmd_t *pcmd[])
+{
+    dm_sta_t *sta;
+    em_cmd_t *tmp;
+    em_cmd_params_t params = {};
+    dm_easy_mesh_agent_t dm;
+    mac_address_t sta_mac;
+    mac_addr_str_t macstr;
+    unsigned int num = 0;
+
+    memcpy(sta_mac, query->sta_mac_addr, sizeof(mac_address_t));
+    for (sta = get_first_sta(sta_mac); sta != NULL && !sta->m_sta_info.associated; sta = get_next_sta(sta_mac, sta));
+    if (sta == NULL) {
+        m_bcn_acc_len = m_bcn_acc_num = m_bcn_acc_dropped = 0;
+        return 0;
+    }
+
+    em_sta_info_t info = sta->m_sta_info;
+    memcpy(info.beacon_report_elem, m_bcn_acc, m_bcn_acc_len);
+    info.beacon_report_len = m_bcn_acc_len;
+    info.num_beacon_meas_report = m_bcn_acc_num;
+    if (m_bcn_acc_dropped > 0) {
+        em_printfout("WARNING: beacon response is incomplete, %u report(s) over the %d report / %zu byte limit",
+            m_bcn_acc_dropped, EM_MAX_BEACON_REPORTS_PER_SCAN, sizeof(m_bcn_acc));
+    }
+    m_bcn_acc_len = m_bcn_acc_num = m_bcn_acc_dropped = 0;
+
+    dm.init();
+    for (unsigned int i = 0; i < m_num_radios; i++) {
+        dm.m_radio[i] = m_radio[i];
+    }
+    dm.m_num_bss = m_num_bss;
+    for (unsigned int i = 0; i < EM_MAX_BSSS; i++) {
+        dm.m_bss[i] = m_bss[i];
+    }
+    dm.put_sta_info(&info, em_target_sta_map_consolidated);
+
+    params.u.args.num_args = 2;
+    dm_easy_mesh_t::macbytes_to_string(info.id, macstr);
+    snprintf(params.u.args.args[0], sizeof(params.u.args.args[0]), "%s", macstr);
+    dm_easy_mesh_t::macbytes_to_string(info.bssid, macstr);
+    snprintf(params.u.args.args[1], sizeof(params.u.args.args[1]), "%s", macstr);
+
+    pcmd[num] = new em_cmd_beacon_report_t(params, dm);
+    tmp = pcmd[num];
+    num++;
     while ((pcmd[num] = tmp->clone_for_next()) != NULL) {
         tmp = pcmd[num];
         num++;
