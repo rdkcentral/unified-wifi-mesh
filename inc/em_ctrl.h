@@ -870,6 +870,25 @@ public:
 	static bus_error_t cmd_unassocstalinkmetricsquery (const char *method_name, const bus_data_prop_t *input_params, bus_data_prop_t **output_params, void *async_handle);
 
 	/**!
+	 * @brief Handles the bus X_AIRTIES_GetCredentials method request.
+	 *
+	 * Reads the cloud credentials of the device on the controller thread, like a parameter
+	 * get, and returns them when the ID input names the device at this instance.
+	 *
+	 * @param[in] method_name Bus method name (...Device.{i}.X_AIRTIES_GetCredentials()).
+	 * @param[in] input_params Input properties: ID.
+	 * @param[out] output_params Status, ClientID and ClientSecret on success.
+	 * @param[in] async_handle Async context handle when the bus call is asynchronous.
+	 *
+	 * @returns bus_error_t
+	 * @retval bus_error_success when the credentials are returned.
+	 * @retval bus_error_invalid_input when ID is missing or names another device.
+	 *
+	 * @note Input property ownership remains with the caller; the caller owns the output list.
+	 */
+	static bus_error_t cmd_getcredentials (const char *method_name, const bus_data_prop_t *input_params, bus_data_prop_t **output_params, void *async_handle);
+
+	/**!
 	 * @brief Handles the bus SteerWiFiBackhaul method request.
 	 *
 	 * Validates SteerWiFiBackhaul input properties, dispatches the request to the EasyMesh
