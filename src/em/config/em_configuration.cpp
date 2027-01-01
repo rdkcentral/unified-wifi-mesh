@@ -6404,7 +6404,7 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     }
     em_printfout("ssid: %s, passphrase: %s, Auth Type: %s\n", net_ssid_info->ssid, net_ssid_info->pass_phrase, net_ssid_info->auth_type);
 
-    auth_type = get_Auth_type_hex(net_ssid_info->auth_type);
+    auth_type = get_Auth_type_hex(net_ssid_info->auth_type, sizeof(net_ssid_info->auth_type));
 
     if((get_band() == em_freq_band_6) && ((auth_type == EM_AUTH_WPA2PSK) ||
                                          (auth_type == EM_AUTH_WPA2) ||
@@ -6538,9 +6538,11 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
     return static_cast<int> (cipher_len) + AES_BLOCK_SIZE;
 }
 
-uint32_t em_configuration_t::get_Auth_type_hex(const char *security_mode) {
+uint32_t em_configuration_t::get_Auth_type_hex(const char *security_mode, size_t max_len) {
+    const size_t mode_len = strnlen(security_mode, max_len);
     for (size_t i = 0; i < sizeof(securityTypeMap)/sizeof(securityTypeMap[0]); i++) {
-        if (strcmp(security_mode, securityTypeMap[i].name) == 0) {
+        if ((strlen(securityTypeMap[i].name) == mode_len) &&
+            (strncmp(security_mode, securityTypeMap[i].name, mode_len) == 0)) {
             return securityTypeMap[i].hex;
         }
     }
