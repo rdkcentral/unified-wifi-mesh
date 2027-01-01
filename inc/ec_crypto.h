@@ -795,6 +795,7 @@ public:
         if (ctx->boot_data.init_priv_boot_key) BN_free(ctx->boot_data.init_priv_boot_key);
         if (ctx->boot_data.responder_boot_key) em_crypto_t::free_key(const_cast<SSL_KEY*>(ctx->boot_data.responder_boot_key));
         if (ctx->boot_data.initiator_boot_key) em_crypto_t::free_key(const_cast<SSL_KEY*>(ctx->boot_data.initiator_boot_key));
+        if (ctx->enrollee_net_access_key) em_crypto_t::free_key(ctx->enrollee_net_access_key);
 
         if (ctx->group) EC_GROUP_free(const_cast<EC_GROUP*>(ctx->group));
         if (ctx->order) BN_free(ctx->order);
