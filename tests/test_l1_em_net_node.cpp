@@ -5087,3 +5087,51 @@ TEST(em_net_node_t, em_net_node_t_successful_cleanup_of_resources_heap) {
     });
     std::cout << "Exiting ~em_net_node_t_successful_cleanup_of_resources_heap test" << std::endl;
 }
+
+TEST(em_net_node_t, get_node_array_value_capacity_boundaries) {
+    em_network_node_t node{};
+    em_network_node_t child{};
+    child.type = em_network_node_data_type_string;
+    node.num_children = 1;
+    node.child[0] = &child;
+    em_network_node_data_type_t out_type = em_network_node_data_type_invalid;
+
+    snprintf(child.value_str, sizeof(child.value_str), "Online");
+    char *res = em_net_node_t::get_node_array_value(&node, &out_type);
+    ASSERT_NE(res, nullptr);
+    EXPECT_STREQ(res, "[Online] ");
+    em_net_node_t::free_node_value(res);
+
+    const size_t exact_len = sizeof(em_long_string_t) - 3;
+    memset(child.value_str, 'a', exact_len);
+    child.value_str[exact_len] = '\0';
+    res = em_net_node_t::get_node_array_value(&node, &out_type);
+    ASSERT_NE(res, nullptr);
+    EXPECT_EQ(res[0], '[');
+    EXPECT_EQ(res[exact_len + 1], ']');
+    EXPECT_EQ(res[exact_len + 2], '\0');
+    em_net_node_t::free_node_value(res);
+
+    const size_t over_len = sizeof(em_long_string_t) - 2;
+    memset(child.value_str, 'b', over_len);
+    child.value_str[over_len] = '\0';
+    res = em_net_node_t::get_node_array_value(&node, &out_type);
+    ASSERT_NE(res, nullptr);
+    EXPECT_STREQ(res, "[]");
+    em_net_node_t::free_node_value(res);
+
+    em_network_node_t second_child{};
+    second_child.type = em_network_node_data_type_string;
+    snprintf(second_child.value_str, sizeof(second_child.value_str), "Online");
+    node.num_children = 2;
+    node.child[1] = &second_child;
+    const size_t first_len = sizeof(em_long_string_t) - 10;
+    memset(child.value_str, 'c', first_len);
+    child.value_str[first_len] = '\0';
+    res = em_net_node_t::get_node_array_value(&node, &out_type);
+    ASSERT_NE(res, nullptr);
+    const std::string expected = "[" + std::string(first_len, 'c') + "] ";
+    EXPECT_STREQ(res, expected.c_str());
+    EXPECT_EQ(res[sizeof(em_long_string_t) - 1], '\0');
+    em_net_node_t::free_node_value(res);
+}
