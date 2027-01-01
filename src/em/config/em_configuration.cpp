@@ -3637,12 +3637,16 @@ uint16_t convert_akm_strings_to_wps_authtype(const em_short_string_t akm_array[]
 uint16_t convert_akm_strings_to_wps_authtype(std::vector<std::string> akm_strings)
 
 {
-    em_short_string_t akms_array[akm_strings.size()];
-    memset(akms_array, 0, sizeof(em_short_string_t)*akm_strings.size());
-    for (size_t i = 0; i < akm_strings.size(); i++) {
-        strncpy(akms_array[i], akm_strings[i].c_str(), sizeof(em_short_string_t)-1);
+    if (akm_strings.empty()) {
+        return 0;
     }
-    return convert_akm_strings_to_wps_authtype(akms_array, akm_strings.size());
+    std::vector<em_short_string_t> akms_array(akm_strings.size());
+    for (size_t i = 0; i < akm_strings.size(); i++) {
+        memset(akms_array[i], 0, sizeof(em_short_string_t));
+        strncpy(akms_array[i], akm_strings[i].c_str(), sizeof(em_short_string_t) - 1);
+        akms_array[i][sizeof(em_short_string_t) - 1] = '\0';
+    }
+    return convert_akm_strings_to_wps_authtype(akms_array.data(), akms_array.size());
 }
 
 std::vector<std::string> convert_wps_authtype_to_akm_strings(uint16_t authtype)
