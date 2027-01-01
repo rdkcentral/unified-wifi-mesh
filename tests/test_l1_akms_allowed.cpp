@@ -365,3 +365,56 @@ TEST_F(akm_suite_store_Test, FallbackKeepsOtherHaulSideEmpty) {
     EXPECT_STREQ(bi->fronthaul_akm[0], "wpa2-psk");
     EXPECT_EQ(bi->num_backhaul_akms, 0);
 }
+
+TEST_F(akm_suite_store_Test, ExactAuthTypeOverridesAdvertisedSuite) {
+    set_profile(same_net, "WPA2 Personal");
+    mgr.dms = { &same_net };
+
+    store();
+
+    em_bss_info_t *bi = target.get_bss_info(0);
+    EXPECT_EQ(bi->num_fronthaul_akms, 1);
+    EXPECT_STREQ(bi->fronthaul_akm[0], "wpa2-psk");
+    EXPECT_EQ(bi->num_backhaul_akms, 0);
+}
+
+TEST_F(akm_suite_store_Test, PrefixAuthTypePreservesFallback) {
+    set_profile(same_net, "WPA2");
+    mgr.dms = { &same_net };
+
+    store();
+
+    em_bss_info_t *bi = target.get_bss_info(0);
+    EXPECT_EQ(bi->num_fronthaul_akms, 1);
+    EXPECT_STREQ(bi->fronthaul_akm[0], "sae");
+    EXPECT_EQ(bi->num_backhaul_akms, 0);
+}
+
+TEST_F(akm_suite_store_Test, EmptyAuthTypePreservesFallback) {
+    set_profile(same_net, "");
+    mgr.dms = { &same_net };
+
+    store();
+
+    em_bss_info_t *bi = target.get_bss_info(0);
+    EXPECT_EQ(bi->num_fronthaul_akms, 1);
+    EXPECT_STREQ(bi->fronthaul_akm[0], "sae");
+    EXPECT_EQ(bi->num_backhaul_akms, 0);
+}
+
+TEST_F(akm_suite_store_Test, UnterminatedAuthTypePreservesFallback) {
+    em_network_ssid_info_t *prof = same_net.get_network_ssid(0)->get_network_ssid_info();
+    memset(prof, 0, sizeof(*prof));
+    memset(prof->auth_type, 'X', sizeof(prof->auth_type));
+    prof->num_hauls = 1;
+    prof->haul_type[0] = em_haul_type_fronthaul;
+    same_net.set_num_network_ssid(1);
+    mgr.dms = { &same_net };
+
+    store();
+
+    em_bss_info_t *bi = target.get_bss_info(0);
+    EXPECT_EQ(bi->num_fronthaul_akms, 1);
+    EXPECT_STREQ(bi->fronthaul_akm[0], "sae");
+    EXPECT_EQ(bi->num_backhaul_akms, 0);
+}
