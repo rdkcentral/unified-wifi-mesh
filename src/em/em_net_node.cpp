@@ -577,7 +577,8 @@ em_network_node_t *em_net_node_t::clone_network_tree(em_network_node_t *node)
     cloned->display_info.orig_node_ctr = node->display_info.orig_node_ctr;
 
     cloned->type = node->type;
-    strncpy(cloned->value_str, node->value_str, sizeof(em_long_string_t));
+    strncpy(cloned->value_str, node->value_str, sizeof(cloned->value_str) - 1);
+    cloned->value_str[sizeof(cloned->value_str) - 1] = '\0';
     cloned->value_int = node->value_int;
 
 	for (i = 0; i < node->num_children; i++) {
@@ -633,7 +634,8 @@ em_network_node_t *em_net_node_t::clone_network_tree_for_display(em_network_node
     cloned->display_info.orig_node_ctr = node->display_info.orig_node_ctr;
 
     cloned->type = node->type;
-    strncpy(cloned->value_str, node->value_str, sizeof(em_long_string_t));
+    strncpy(cloned->value_str, node->value_str, sizeof(cloned->value_str) - 1);
+    cloned->value_str[sizeof(cloned->value_str) - 1] = '\0';
     cloned->value_int = node->value_int;
 
     should_consider = (node->display_info.node_ctr == index);
