@@ -121,7 +121,8 @@ void em_net_node_t::set_node_array_value(em_network_node_t *node, char *fmt)
 		memset(node->child[node->num_children], 0, sizeof(em_network_node_t));
 		node->child[node->num_children]->type = arrType;
 		if (arrType == em_network_node_data_type_string) {
-			strncpy(node->child[node->num_children]->value_str, remain, sizeof(em_long_string_t));
+			strncpy(node->child[node->num_children]->value_str, remain, sizeof(node->child[node->num_children]->value_str) - 1);
+			node->child[node->num_children]->value_str[sizeof(node->child[node->num_children]->value_str) - 1] = '\0';
 		} else if (arrType == em_network_node_data_type_number) {
 			node->child[node->num_children]->value_int = static_cast<unsigned int> (atoi(remain));
 		}
@@ -139,7 +140,8 @@ void em_net_node_t::set_node_array_value(em_network_node_t *node, char *fmt)
 	memset(node->child[node->num_children], 0, sizeof(em_network_node_t));
 	node->child[node->num_children]->type = arrType;
 	if (arrType == em_network_node_data_type_string) {
-		strncpy(node->child[node->num_children]->value_str, remain, sizeof(em_long_string_t));
+		strncpy(node->child[node->num_children]->value_str, remain, sizeof(node->child[node->num_children]->value_str) - 1);
+		node->child[node->num_children]->value_str[sizeof(node->child[node->num_children]->value_str) - 1] = '\0';
 	} else if (arrType == em_network_node_data_type_number) {
 		node->child[node->num_children]->value_int = static_cast<unsigned int> (atoi(remain));
 	}
