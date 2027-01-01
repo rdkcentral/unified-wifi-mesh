@@ -315,10 +315,12 @@ TEST(em_onewifi_t, InvalidMACAddressStringIncorrectLength) {
     std::cout << "Entering InvalidMACAddressStringIncorrectLength test" << std::endl;
     em_onewifi_t obj;
     char key[] = "01:23:45:67";   // Invalid MAC: only 4 bytes (should be 6)
-    mac_address_t bmac = {0};
-    EXPECT_ANY_THROW({
+    mac_address_t bmac = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    mac_address_t expected_zero = {0};
+    EXPECT_NO_THROW({
         em_onewifi_t::string_to_macbytes(key, bmac);
     });
+    EXPECT_EQ(memcmp(bmac, expected_zero, sizeof(mac_address_t)), 0);
     std::cout << "Exiting InvalidMACAddressStringIncorrectLength test" << std::endl;
 }
 
@@ -347,11 +349,43 @@ TEST(em_onewifi_t, EmptyMACAddressString) {
     std::cout << "Entering EmptyMACAddressString test" << std::endl;
     em_onewifi_t obj;
     char key[] = "";
-    mac_address_t bmac = {0};
-    EXPECT_ANY_THROW({
+    mac_address_t bmac = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    mac_address_t expected_zero = {0};
+    EXPECT_NO_THROW({
         em_onewifi_t::string_to_macbytes(key, bmac);
     });
+    EXPECT_EQ(memcmp(bmac, expected_zero, sizeof(mac_address_t)), 0);
     std::cout << "Exiting EmptyMACAddressString test" << std::endl;
+}
+
+TEST(em_onewifi_t, PartialConversionAndNullGuards) {
+    mac_address_t expected_zero = {0};
+
+    char partial_colon[] = "01:23:45:67:ZZ:99";
+    mac_address_t bmac_colon = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    EXPECT_NO_THROW({
+        em_onewifi_t::string_to_macbytes(partial_colon, bmac_colon);
+    });
+    EXPECT_EQ(memcmp(bmac_colon, expected_zero, sizeof(mac_address_t)), 0);
+
+    char partial_compact[] = "012345ZZ";
+    mac_address_t bmac_compact = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    EXPECT_NO_THROW({
+        em_onewifi_t::string_to_macbytes(partial_compact, bmac_compact);
+    });
+    EXPECT_EQ(memcmp(bmac_compact, expected_zero, sizeof(mac_address_t)), 0);
+
+    mac_address_t preserved = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
+    mac_address_t expected_preserved = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC};
+    EXPECT_NO_THROW({
+        em_onewifi_t::string_to_macbytes(nullptr, preserved);
+    });
+    EXPECT_EQ(memcmp(preserved, expected_preserved, sizeof(mac_address_t)), 0);
+
+    char valid_key[] = "01:23:45:67:89:AB";
+    EXPECT_NO_THROW({
+        em_onewifi_t::string_to_macbytes(valid_key, nullptr);
+    });
 }
 
 /**
