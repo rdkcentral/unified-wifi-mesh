@@ -213,7 +213,8 @@ void em_net_node_t::set_node_scalar_value(em_network_node_t *node, char *fmt)
 			break;
 
 		case em_network_node_data_type_string:
-			strncpy(node->value_str, fmt, strlen(fmt) + 1);
+			strncpy(node->value_str, fmt, sizeof(node->value_str) - 1);
+			node->value_str[sizeof(node->value_str) - 1] = '\0';
 			break;
 
         default:
