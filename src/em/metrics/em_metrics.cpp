@@ -1771,7 +1771,8 @@ short em_metrics_t::create_assoc_vendor_sta_link_metrics_tlv(unsigned char *buff
             memcpy(&assoc_sta_metrics->bssid, sta->m_sta_info.bssid, sizeof(bssid_t));
             len += sizeof(bssid_t);
 
-            strncpy(assoc_sta_metrics->sta_client_type, sta->m_sta_info.sta_client_type, sizeof(assoc_sta_metrics->sta_client_type));
+            strncpy(assoc_sta_metrics->sta_client_type, sta->m_sta_info.sta_client_type, sizeof(assoc_sta_metrics->sta_client_type) - 1);
+            assoc_sta_metrics->sta_client_type[sizeof(assoc_sta_metrics->sta_client_type) - 1] = '\0';
             len += sizeof(assoc_sta_metrics->sta_client_type);
         }
     }
