@@ -240,7 +240,7 @@ int em_metrics_t::handle_associated_sta_link_metrics_resp(unsigned char *buff, u
 
     if (em_msg_t(em_msg_type_assoc_sta_link_metrics_rsp, get_profile_type(), buff, len).validate(errors) == 0) {
         printf("%s:%d: associated sta link metrics response msg validation failed\n", __func__, __LINE__);
-        //return -1;
+        return -1;
     }
 
     tlv_start =  reinterpret_cast<em_tlv_t *> (buff + sizeof(em_raw_hdr_t) + sizeof(em_cmdu_t));
@@ -1512,7 +1512,7 @@ int em_metrics_t::send_link_quality_report()
 
     if (em_msg_t(em_msg_type_topo_vendor, em_profile_type_2, msg.get_buff(), msg.get_len()).validate(errors) == 0) {
         em_printfout("Link Stats msg validation failed for %s", mac_str);
-        //return -1;
+        return -1;
     }
 
     if (send_frame(msg.get_buff(), msg.get_len())  < 0) {
@@ -1629,7 +1629,7 @@ int em_metrics_t::send_ap_metrics_response(em_cmd_t *cmd)
     if (em_msg_t(em_msg_type_ap_metrics_rsp, get_profile_type(), msg.get_buff(), msg.get_len()).validate(errors) == 0) {
         em_printfout("AP Metrics Response validation failed for agent:%s, still sending",
             util::mac_to_string(dm->get_agent_al_interface_mac()).c_str());
-        //return -1;
+        return -1;
     }
 
     if (send_frame(msg.get_buff(), msg.get_len())  < 0) {
