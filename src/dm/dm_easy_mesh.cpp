@@ -3873,10 +3873,13 @@ bool dm_easy_mesh_t::is_ap_mld_mac(const mac_address_t mac)
     return false;
 }
 
-bool dm_easy_mesh_t::is_mlo_link_enabled_for_haul(em_haul_type_t haul_type, unsigned int radio_index)
+bool dm_easy_mesh_t::is_mlo_link_enabled_for_haul(em_haul_type_t haul_type, unsigned int radio_index, bool bsta)
 {
     dm_radio_t *radio;
     const em_mlo_policy_t *policy;
+    em_radio_cap_info_t *radio_cap_info;
+    const em_wifi7_mlo_cap_support_tlv_t *mlo_cap;
+    const mac_address_t zero_mac = {0};
     uint8_t band;
     bool link_enabled;
 
@@ -3914,6 +3917,29 @@ bool dm_easy_mesh_t::is_mlo_link_enabled_for_haul(em_haul_type_t haul_type, unsi
 
     em_printfout("MLO link policy for haul=%d radio=%u is %s",
                  haul_type, radio_index, link_enabled ? "enabled" : "disabled");
+    if (link_enabled == false) {
+        return false;
+    }
+
+    // A radio that reports no MLO mode for the role cannot be a link of the MLD, and must not keep the
+    // other radios from forming one. Until its capability is known the band policy alone decides.
+    radio_cap_info = get_radio_cap_info(radio_index);
+    if ((radio_cap_info == NULL) ||
+        (memcmp(radio_cap_info->ruid.mac, zero_mac, sizeof(mac_address_t)) == 0)) {
+        return true;
+    }
+    mlo_cap = &radio_cap_info->wifi7_cap.mlo_cap_support;
+    if (bsta == true) {
+        link_enabled = mlo_cap->bsta_str_support || mlo_cap->bsta_nstr_support ||
+            mlo_cap->bsta_emlsr_support || mlo_cap->bsta_emlmr_support;
+    } else {
+        link_enabled = mlo_cap->ap_str_support || mlo_cap->ap_nstr_support ||
+            mlo_cap->ap_emlsr_support || mlo_cap->ap_emlmr_support;
+    }
+    if (link_enabled == false) {
+        em_printfout("MLO link for haul=%d radio=%u is left out, the radio reports no %s MLO mode",
+                     haul_type, radio_index, bsta ? "backhaul STA" : "AP");
+    }
     return link_enabled;
 }
 
@@ -3926,7 +3952,7 @@ uint8_t dm_easy_mesh_t::get_supported_mlo_modes(em_haul_type_t haul, bool bsta)
     const mac_address_t zero_mac = {0};
 
     for (unsigned int i = 0; i < get_num_radios(); i++) {
-        if (!is_mlo_link_enabled_for_haul(haul, i)) {
+        if (!is_mlo_link_enabled_for_haul(haul, i, bsta)) {
             continue;
         }
 
@@ -3996,7 +4022,40 @@ bool dm_easy_mesh_t::build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t
 
     existing_ap_mld = get_ap_mld_frm_haul_type(haul);
     if (existing_ap_mld != NULL) {
+        unsigned int num_kept = 0;
+
         memcpy(&ap_mld_info, existing_ap_mld, sizeof(em_ap_mld_info_t));
+        // A link whose radio is no longer a link of this MLD leaves it
+        for (k = 0; k < ap_mld_info.num_affiliated_ap; k++) {
+            found = true;
+            for (i = 0; i < get_num_radios(); i++) {
+                dm_radio = get_radio(i);
+                if ((dm_radio != NULL) && (memcmp(ap_mld_info.affiliated_ap[k].ruid.mac,
+                        dm_radio->m_radio_info.intf.mac, sizeof(mac_address_t)) == 0)) {
+                    found = is_mlo_link_enabled_for_haul(haul, i);
+                    break;
+                }
+            }
+            if (found == false) {
+                em_printfout("AP MLD haul=%d drops link ruid=%s", haul,
+                    util::mac_to_string(ap_mld_info.affiliated_ap[k].ruid.mac).c_str());
+                continue;
+            }
+            if (num_kept != k) {
+                ap_mld_info.affiliated_ap[num_kept] = ap_mld_info.affiliated_ap[k];
+            }
+            num_kept++;
+        }
+        if (num_kept != ap_mld_info.num_affiliated_ap) {
+            // The link IDs were given for the old set of links: the agent numbers the remaining ones again
+            for (k = 0; k < num_kept; k++) {
+                ap_mld_info.affiliated_ap[k].link_id_valid = false;
+                ap_mld_info.affiliated_ap[k].link_id = 0;
+            }
+            memset(&ap_mld_info.affiliated_ap[num_kept], 0,
+                (ap_mld_info.num_affiliated_ap - num_kept) * sizeof(em_affiliated_ap_info_t));
+            ap_mld_info.num_affiliated_ap = static_cast<unsigned char>(num_kept);
+        }
     } else {
         supported_modes = get_supported_mlo_modes(haul, false);
         if (supported_modes == 0) {
@@ -4104,7 +4163,7 @@ bool dm_easy_mesh_t::update_bsta_mld_config(em_bsta_mld_info_t& config)
     for (i = 0; i < get_num_radios() &&
             candidate.num_affiliated_bsta < EM_MAX_BSTA_AFFILIATES &&
             candidate.num_affiliated_bsta < device->bstamld_maxlinks; i++) {
-        if (!is_mlo_link_enabled_for_haul(em_haul_type_backhaul, i)) {
+        if (!is_mlo_link_enabled_for_haul(em_haul_type_backhaul, i, true)) {
             continue;
         }
         radio = get_radio(i);

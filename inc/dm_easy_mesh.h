@@ -1733,7 +1733,10 @@ public:
 	void copy_sta_snapshot(std::vector<dm_sta_t> &stations);
 	bool is_ap_mld_mac(const mac_address_t mac);
 	bool resolve_ap_mld_to_fallback_ruid(const mac_address_t ap_mld_mac, mac_address_t fallback_ruid);
-	bool is_mlo_link_enabled_for_haul(em_haul_type_t haul_type, unsigned int radio_index);
+	// A radio is a link of the MLD of a haul type when its band is in the MLO policy and it reports an
+	// MLO mode for the role (AP, or backhaul STA with bsta). Until its Wi-Fi 7 capability is known the
+	// band policy alone decides.
+	bool is_mlo_link_enabled_for_haul(em_haul_type_t haul_type, unsigned int radio_index, bool bsta = false);
 	uint8_t get_supported_mlo_modes(em_haul_type_t haul, bool bsta);
 	// Builds the AP MLD configuration for a haul without updating the data model.
 	bool build_ap_mld_for_haul(em_haul_type_t haul, em_ap_mld_info_t *out_ap_mld_info);
