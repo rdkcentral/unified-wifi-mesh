@@ -416,3 +416,13 @@ TEST(em_onewifi_t, ObjectCreationOnHeapAndProperDeletion)
     std::cout << "em_onewifi_t destructor invoked successfully upon deletion." << std::endl;
     std::cout << "Exiting ObjectCreationOnHeapAndProperDeletion test" << std::endl;
 }
+
+TEST(em_onewifi_t, MacBytesToStringNullGuards) {
+    char out[18] = "UNCHANGED_BUFFER!";
+    EXPECT_EQ(em_onewifi_t::macbytes_to_string(nullptr, out), nullptr);
+    EXPECT_STREQ(out, "UNCHANGED_BUFFER!");
+
+    mac_address_t mac = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB};
+    EXPECT_EQ(em_onewifi_t::macbytes_to_string(mac, nullptr), nullptr);
+    EXPECT_EQ(em_onewifi_t::macbytes_to_string(nullptr, nullptr), nullptr);
+}

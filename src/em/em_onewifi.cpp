@@ -58,14 +58,18 @@ em_onewifi_t::~em_onewifi_t()
 
 char *em_onewifi_t::macbytes_to_string(mac_address_t mac, char* string)
 {
-	sprintf(const_cast<char *> (string), "%02x:%02x:%02x:%02x:%02x:%02x",
+    if ((mac == NULL) || (string == NULL)) {
+        return NULL;
+    }
+    snprintf(string, 18, "%02x:%02x:%02x:%02x:%02x:%02x",
             mac[0] & 0xff,
             mac[1] & 0xff,
             mac[2] & 0xff,
             mac[3] & 0xff,
             mac[4] & 0xff,
             mac[5] & 0xff);
-    return const_cast<char *> (string);
+    string[17] = '\0';
+    return string;
 }
 
 void em_onewifi_t::string_to_macbytes(char *key, mac_address_t bmac) 
