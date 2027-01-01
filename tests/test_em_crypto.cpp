@@ -924,3 +924,11 @@ TEST_F(EmCryptoTests, PlatformHmacHashRFC4231TestCase2) {
     EXPECT_EQ(result, 1) << "HMAC calculation should succeed";
     EXPECT_EQ(memcmp(hmac_result, expected, 32), 0) << "HMAC result should match RFC 4231 test case 2";
 }
+
+TEST_F(EmCryptoTests, HashToHexStringEdgeCases) {
+    EXPECT_EQ(em_crypto_t::hash_to_hex_string(nullptr, 4), std::string());
+    const uint8_t sample[] = { 0x00, 0x0f, 0xff };
+    EXPECT_EQ(em_crypto_t::hash_to_hex_string(sample, 0), std::string());
+    EXPECT_EQ(em_crypto_t::hash_to_hex_string(nullptr, 0), std::string());
+    EXPECT_EQ(em_crypto_t::hash_to_hex_string(sample, sizeof(sample)), "000fff");
+}
