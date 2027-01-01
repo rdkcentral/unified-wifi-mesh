@@ -178,6 +178,9 @@ class em_configuration_t {
 	 *
 	 * @note Ensure that the buffer is properly allocated before calling this function.
 	 */
+	public:
+	static size_t encode_operational_bss_ssid(char *dst, size_t dst_size, const char *src, unsigned char &out_len);
+	private:
 	int	create_operational_bss_tlv(unsigned char *buff);
     
 	/**!
