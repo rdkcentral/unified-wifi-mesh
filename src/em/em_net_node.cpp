@@ -227,7 +227,11 @@ void em_net_node_t::get_network_tree_node_string(char *str, em_network_node_t *n
     em_long_string_t fmt = {0};
     em_3xlong_string_t string = {0};
     em_2xlong_string_t value_str = {0};
-    em_2xlong_string_t tmp_str;
+    em_2xlong_string_t tmp_str = {0};
+
+    if ((str == NULL) || (node == NULL) || (pident == NULL)) {
+        return;
+    }
 
     ident = *pident;
     ident++;
