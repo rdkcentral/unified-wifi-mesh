@@ -526,7 +526,7 @@ TEST(create_encrypted_settings_Test, UnterminatedSsidAndPassphraseAreBounded) {
     int plain_len = 0;
 
     dm.set_num_radios(1);
-    std::memcpy(dm.get_radio(0)->m_radio_info.id.ruid, mac, sizeof(mac_address_t));
+    std::memcpy(dm.get_radio(0u)->m_radio_info.id.ruid, mac, sizeof(mac_address_t));
     std::memset(info.ssid, 'A', sizeof(info.ssid));
     std::memset(info.pass_phrase, 'B', sizeof(info.pass_phrase));
     std::strncpy(info.auth_type, "WPA2-Personal", sizeof(info.auth_type) - 1);
@@ -560,7 +560,7 @@ TEST(create_encrypted_settings_Test, ValidRoundTripPreservesStrings) {
     int plain_len = 0;
 
     dm.set_num_radios(1);
-    std::memcpy(dm.get_radio(0)->m_radio_info.id.ruid, mac, sizeof(mac_address_t));
+    std::memcpy(dm.get_radio(0u)->m_radio_info.id.ruid, mac, sizeof(mac_address_t));
     std::strncpy(info.ssid, "TestMeshSSID", sizeof(info.ssid) - 1);
     std::strncpy(info.pass_phrase, "TestPassphrase123", sizeof(info.pass_phrase) - 1);
     std::strncpy(info.auth_type, "WPA2-Personal", sizeof(info.auth_type) - 1);
