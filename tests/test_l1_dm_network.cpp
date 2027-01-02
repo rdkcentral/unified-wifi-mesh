@@ -1744,3 +1744,54 @@ TEST(dm_network_t_Test, dm_network_t_destructor_default_construction_start) {
 
     std::cout << "Exiting dm_network_t_destructor_default_construction_start test" << std::endl;
 }
+
+TEST(dm_network_t, decode_media_type_non_string_falls_back_to_wireless) {
+    cJSON *invalid_values[] = {
+        cJSON_CreateNull(),
+        cJSON_CreateNumber(42),
+        cJSON_CreateTrue(),
+        cJSON_CreateObject(),
+        cJSON_CreateArray()
+    };
+
+    for (cJSON *val : invalid_values) {
+        ASSERT_NE(val, nullptr);
+        cJSON *obj = cJSON_CreateObject();
+        ASSERT_NE(obj, nullptr);
+        cJSON_AddItemToObject(obj, "MediaType", val);
+
+        dm_network_t net;
+        net.m_net_info.media = em_media_type_ieee8023ab;
+        EXPECT_EQ(net.decode(obj, nullptr), 0);
+        EXPECT_EQ(net.m_net_info.media, em_media_type_ieee80211b_24);
+
+        cJSON_Delete(obj);
+    }
+}
+
+TEST(dm_network_t, decode_media_type_preserves_wireless_and_ethernet) {
+    {
+        cJSON *obj = cJSON_CreateObject();
+        ASSERT_NE(obj, nullptr);
+        cJSON_AddStringToObject(obj, "MediaType", "Wireless");
+
+        dm_network_t net;
+        net.m_net_info.media = em_media_type_ieee8023ab;
+        EXPECT_EQ(net.decode(obj, nullptr), 0);
+        EXPECT_EQ(net.m_net_info.media, em_media_type_ieee80211b_24);
+
+        cJSON_Delete(obj);
+    }
+    {
+        cJSON *obj = cJSON_CreateObject();
+        ASSERT_NE(obj, nullptr);
+        cJSON_AddStringToObject(obj, "MediaType", "Ethernet");
+
+        dm_network_t net;
+        net.m_net_info.media = em_media_type_ieee80211b_24;
+        EXPECT_EQ(net.decode(obj, nullptr), 0);
+        EXPECT_EQ(net.m_net_info.media, em_media_type_ieee8023ab);
+
+        cJSON_Delete(obj);
+    }
+}
