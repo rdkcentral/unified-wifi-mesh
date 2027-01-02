@@ -5216,62 +5216,44 @@ TEST_F(dm_easy_mesh_list_tTEST, update_device_null_device) {
     std::cout << "Exiting update_device_null_device test" << std::endl;
 }
 
-TEST(dm_network_ssid_list_get_config_Test, MatchesOnlyExactNonNullParentId) {
-    class LocalSsidList : public dm_network_ssid_list_t {
-    public:
-        dm_network_ssid_t entry;
+TEST_F(dm_easy_mesh_list_tTEST, network_ssid_get_config_matches_only_exact_non_null_parent_id) {
+    ASSERT_NE(dm1, nullptr);
+    snprintf(dm1->get_network()->m_net_info.id, sizeof(dm1->get_network()->m_net_info.id), "NetworkAlpha");
 
-        dm_network_ssid_t *get_first_network_ssid() override { return &entry; }
-        dm_network_ssid_t *get_next_network_ssid(dm_network_ssid_t *) override { return nullptr; }
-        dm_network_ssid_t *get_network_ssid(const char *) override { return &entry; }
-        void put_network_ssid(const char *, const dm_network_ssid_t *) override {}
-        void remove_network_ssid(const char *) override {}
-        int init_table() override { return 0; }
-        int init_columns() override { return 0; }
-        int sync_db(db_client_t &, void *) override { return 0; }
-        int update_db(db_client_t &, dm_orch_type_t, void *) override { return 0; }
-        bool search_db(db_client_t &, void *, void *) override { return false; }
-        bool operator==(const db_easy_mesh_t &) override { return false; }
-        void set_config(db_client_t &, dm_network_ssid_t &, void *) override {}
-        int update_config(db_client_t &, dm_orch_type_t, void *) override { return 0; }
-        void delete_config(db_client_t &, const char *, void *) override {}
-    };
+    network_ssid_list_test_t ssids(list);
+    db_client_none_t db;
+    ASSERT_EQ(db.init(nullptr), 0);
 
-    LocalSsidList ssid_list;
-    std::memset(&ssid_list.entry.m_network_ssid_info, 0, sizeof(ssid_list.entry.m_network_ssid_info));
-    std::snprintf(ssid_list.entry.m_network_ssid_info.id,
-                  sizeof(ssid_list.entry.m_network_ssid_info.id),
-                  "%s",
-                  "ssid1@NetworkAlpha");
-    std::snprintf(ssid_list.entry.m_network_ssid_info.ssid,
-                  sizeof(ssid_list.entry.m_network_ssid_info.ssid),
-                  "%s",
-                  "AlphaMesh");
+    dm_network_ssid_t ssid;
+    memset(&ssid.m_network_ssid_info, 0, sizeof(ssid.m_network_ssid_info));
+    snprintf(ssid.m_network_ssid_info.id, sizeof(ssid.m_network_ssid_info.id), "ssid1@NetworkAlpha");
+    snprintf(ssid.m_network_ssid_info.ssid, sizeof(ssid.m_network_ssid_info.ssid), "AlphaMesh");
+    char exact_id[] = "NetworkAlpha";
+    ASSERT_EQ(ssids.set_config(db, ssid, exact_id), 0);
 
     cJSON *arr_null = cJSON_CreateArray();
     ASSERT_NE(arr_null, nullptr);
-    ssid_list.get_config(arr_null, nullptr);
+    ssids.get_config(arr_null, nullptr);
     EXPECT_EQ(cJSON_GetArraySize(arr_null), 0);
     cJSON_Delete(arr_null);
 
     char prefix_id[] = "Network";
     cJSON *arr_prefix = cJSON_CreateArray();
     ASSERT_NE(arr_prefix, nullptr);
-    ssid_list.get_config(arr_prefix, prefix_id);
+    ssids.get_config(arr_prefix, prefix_id);
     EXPECT_EQ(cJSON_GetArraySize(arr_prefix), 0);
     cJSON_Delete(arr_prefix);
 
     char empty_id[] = "";
     cJSON *arr_empty = cJSON_CreateArray();
     ASSERT_NE(arr_empty, nullptr);
-    ssid_list.get_config(arr_empty, empty_id);
+    ssids.get_config(arr_empty, empty_id);
     EXPECT_EQ(cJSON_GetArraySize(arr_empty), 0);
     cJSON_Delete(arr_empty);
 
-    char exact_id[] = "NetworkAlpha";
     cJSON *arr_exact = cJSON_CreateArray();
     ASSERT_NE(arr_exact, nullptr);
-    ssid_list.get_config(arr_exact, exact_id);
+    ssids.get_config(arr_exact, exact_id);
     ASSERT_EQ(cJSON_GetArraySize(arr_exact), 1);
     cJSON *item = cJSON_GetArrayItem(arr_exact, 0);
     ASSERT_NE(item, nullptr);
