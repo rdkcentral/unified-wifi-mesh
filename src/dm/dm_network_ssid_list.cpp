@@ -343,7 +343,7 @@ int dm_network_ssid_list_t::update_db(db_client_t& db_client, dm_orch_type_t op,
 	for (i = 0; (i < info->num_bands) && (bands_len < sizeof(bands) - 1); i++) {
 	    int written = snprintf(bands + bands_len, sizeof(bands) - bands_len, "%s%s",
 	        (bands_len > 0) ? "," : "", info->band[i]);
-	    if (written <= 0) {
+	    if (written < 0) {
 	        break;
 	    }
 	    size_t step = static_cast<size_t>(written);
