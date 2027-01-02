@@ -359,13 +359,16 @@ int dm_network_ssid_list_t::update_db(db_client_t& db_client, dm_orch_type_t op,
     //printf("%s:%d: Haul Types: %s\n", __func__, __LINE__, bands);
 
 	memset(akms, 0, sizeof(em_long_string_t));
-    for (i = 0; i < info->num_akms; i++) {
-        snprintf(akms + strlen(akms), sizeof(akms) - strlen(akms), "%s", info->akm[i]);
-        snprintf(akms + strlen(akms), sizeof(akms) - strlen(akms), "%s", ",");
-    }
-    if (akms[0] != '\0') {
-        akms[strlen(akms) - 1] = 0;
-    }
+	size_t akms_len = 0;
+	for (i = 0; (i < info->num_akms) && (akms_len < sizeof(akms) - 1); i++) {
+	    int written = snprintf(akms + akms_len, sizeof(akms) - akms_len, "%s%s",
+	        (akms_len > 0) ? "," : "", info->akm[i]);
+	    if (written < 0) {
+	        break;
+	    }
+	    size_t step = static_cast<size_t>(written);
+	    akms_len = (step >= sizeof(akms) - akms_len) ? (sizeof(akms) - 1) : (akms_len + step);
+	}
     //printf("%s:%d: AKMs: %s\n", __func__, __LINE__, akms);
 
 	switch (op) {
