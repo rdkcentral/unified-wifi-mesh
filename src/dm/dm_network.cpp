@@ -85,9 +85,10 @@ int dm_network_t::decode(const cJSON *obj, void *parent_id)
 	}
 
     if ((tmp = cJSON_GetObjectItem(obj, "MediaType")) != NULL) {
-		if (strncmp(cJSON_GetStringValue(tmp), "Wireless", strlen("Wireless")) == 0) { 
+		const char *media_str = cJSON_GetStringValue(tmp);
+		if ((media_str != NULL) && (strncmp(media_str, "Wireless", strlen("Wireless")) == 0)) {
 			m_net_info.media = em_media_type_ieee80211b_24;
-		} else if (strncmp(cJSON_GetStringValue(tmp), "Ethernet", strlen("Ethernet")) == 0) {
+		} else if ((media_str != NULL) && (strncmp(media_str, "Ethernet", strlen("Ethernet")) == 0)) {
 			m_net_info.media = em_media_type_ieee8023ab;
 		} else {
 			m_net_info.media = em_media_type_ieee80211b_24;
