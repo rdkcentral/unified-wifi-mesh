@@ -135,11 +135,11 @@ void dm_network_t::encode(cJSON *obj, bool summary)
     }
 
 	if (m_net_info.media == em_media_type_ieee8023ab) {
-		strncpy(str, "Ethernet", strlen("Ethernet") + 1);
+		snprintf(str, sizeof(str), "%s", "Ethernet");
 	} else if ((m_net_info.media >= em_media_type_ieee80211b_24) && (m_net_info.media < em_media_type_max)) {
-		strncpy(str, "Wireless", strlen("Wireless") + 1);
+		snprintf(str, sizeof(str), "%s", "Wireless");
 	} else {
-		strncpy(str, "Unknown", strlen("Unknown") + 1);
+		snprintf(str, sizeof(str), "%s", "Unknown");
 
 	}
     cJSON_AddStringToObject(obj, "MediaType", str);
