@@ -349,13 +349,17 @@ int dm_network_ssid_list_t::update_db(db_client_t& db_client, dm_orch_type_t op,
 	//printf("%s:%d: Bands: %s\n", __func__, __LINE__, bands);
 
 	memset(hauls, 0, sizeof(em_long_string_t));
-    for (i = 0; i < info->num_hauls; i++) {
-        dm_network_ssid_t::haul_type_to_string(info->haul_type[i], haul_str);
-        snprintf(hauls + strlen(hauls), sizeof(hauls) - strlen(hauls) - 1, "%s,", haul_str);
-    }
-    if (hauls[0] != '\0') {
-        hauls[strlen(hauls) - 1] = 0;
-    }
+	size_t hauls_len = 0;
+	for (i = 0; (i < info->num_hauls) && (hauls_len < sizeof(hauls) - 1); i++) {
+	    dm_network_ssid_t::haul_type_to_string(info->haul_type[i], haul_str);
+	    int written = snprintf(hauls + hauls_len, sizeof(hauls) - hauls_len, "%s%s",
+	        (hauls_len > 0) ? "," : "", haul_str);
+	    if (written < 0) {
+	        break;
+	    }
+	    size_t step = static_cast<size_t>(written);
+	    hauls_len = (step >= sizeof(hauls) - hauls_len) ? (sizeof(hauls) - 1) : (hauls_len + step);
+	}
     //printf("%s:%d: Haul Types: %s\n", __func__, __LINE__, bands);
 
 	memset(akms, 0, sizeof(em_long_string_t));
