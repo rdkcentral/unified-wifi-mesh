@@ -5215,3 +5215,48 @@ TEST_F(dm_easy_mesh_list_tTEST, update_device_null_device) {
     std::cout << "update_device invoked with key: " << key << " and NULL device pointer" << std::endl;
     std::cout << "Exiting update_device_null_device test" << std::endl;
 }
+
+TEST_F(dm_easy_mesh_list_tTEST, network_ssid_get_config_matches_only_exact_non_null_parent_id) {
+    ASSERT_NE(dm1, nullptr);
+    snprintf(dm1->get_network()->m_net_info.id, sizeof(dm1->get_network()->m_net_info.id), "NetworkAlpha");
+
+    network_ssid_list_test_t ssids(list);
+    db_client_none_t db;
+    ASSERT_EQ(db.init(nullptr), 0);
+
+    dm_network_ssid_t ssid;
+    memset(&ssid.m_network_ssid_info, 0, sizeof(ssid.m_network_ssid_info));
+    snprintf(ssid.m_network_ssid_info.id, sizeof(ssid.m_network_ssid_info.id), "ssid1@NetworkAlpha");
+    snprintf(ssid.m_network_ssid_info.ssid, sizeof(ssid.m_network_ssid_info.ssid), "AlphaMesh");
+    char exact_id[] = "NetworkAlpha";
+    ASSERT_EQ(ssids.set_config(db, ssid, exact_id), 0);
+
+    cJSON *arr_null = cJSON_CreateArray();
+    ASSERT_NE(arr_null, nullptr);
+    ssids.get_config(arr_null, nullptr);
+    EXPECT_EQ(cJSON_GetArraySize(arr_null), 0);
+    cJSON_Delete(arr_null);
+
+    char prefix_id[] = "Network";
+    cJSON *arr_prefix = cJSON_CreateArray();
+    ASSERT_NE(arr_prefix, nullptr);
+    ssids.get_config(arr_prefix, prefix_id);
+    EXPECT_EQ(cJSON_GetArraySize(arr_prefix), 0);
+    cJSON_Delete(arr_prefix);
+
+    char empty_id[] = "";
+    cJSON *arr_empty = cJSON_CreateArray();
+    ASSERT_NE(arr_empty, nullptr);
+    ssids.get_config(arr_empty, empty_id);
+    EXPECT_EQ(cJSON_GetArraySize(arr_empty), 0);
+    cJSON_Delete(arr_empty);
+
+    cJSON *arr_exact = cJSON_CreateArray();
+    ASSERT_NE(arr_exact, nullptr);
+    ssids.get_config(arr_exact, exact_id);
+    ASSERT_EQ(cJSON_GetArraySize(arr_exact), 1);
+    cJSON *item = cJSON_GetArrayItem(arr_exact, 0);
+    ASSERT_NE(item, nullptr);
+    EXPECT_STREQ(cJSON_GetStringValue(cJSON_GetObjectItem(item, "SSID")), "AlphaMesh");
+    cJSON_Delete(arr_exact);
+}
