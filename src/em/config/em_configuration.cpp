@@ -5671,7 +5671,10 @@ int em_configuration_t::create_encrypted_settings(unsigned char *buff, em_haul_t
         em_printfout("Could not find network ssid information for haul type %d", haul_type);
         return 0;
     }
-    em_printfout("ssid: %s, passphrase: %s, Auth Type: %s\n", net_ssid_info->ssid, net_ssid_info->pass_phrase, net_ssid_info->auth_type);
+    em_printfout("ssid: %.*s, passphrase: %.*s, Auth Type: %s\n",
+        static_cast<int>(sizeof(net_ssid_info->ssid) - 1), net_ssid_info->ssid,
+        static_cast<int>(sizeof(net_ssid_info->pass_phrase) - 1), net_ssid_info->pass_phrase,
+        net_ssid_info->auth_type);
 
     auth_type = get_Auth_type_hex(net_ssid_info->auth_type);
 
