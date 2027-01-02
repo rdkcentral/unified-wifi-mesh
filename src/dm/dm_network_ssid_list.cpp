@@ -52,12 +52,16 @@ int dm_network_ssid_list_t::get_config(cJSON *obj_arr, void *parent_id, bool sum
 	pnet_ssid = get_first_network_ssid();
 	while (pnet_ssid != NULL) {
         info = pnet_ssid->get_network_ssid_info();
+        if (info == NULL) {
+            pnet_ssid = get_next_network_ssid(pnet_ssid);
+            continue;
+        }
 		if ((tmp = strchr(info->id, '@')) == NULL) {
 			pnet_ssid = get_next_network_ssid(pnet_ssid);
 			continue;
 		}
 
-		if ((strncmp(tmp + 1, net_id, strlen(net_id))) != 0) {
+		if ((net_id == NULL) || (strcmp(tmp + 1, net_id) != 0)) {
 			pnet_ssid = get_next_network_ssid(pnet_ssid);
 			continue;
 		}
