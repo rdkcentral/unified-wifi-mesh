@@ -80,8 +80,11 @@ int dm_network_t::decode(const cJSON *obj, void *parent_id)
 #endif
 
     if ((tmp = cJSON_GetObjectItem(obj, "CollocatedAgentID")) != NULL) {
-        snprintf(mac_str, sizeof(mac_str), "%s", cJSON_GetStringValue(tmp));
-        dm_easy_mesh_t::string_to_macbytes(mac_str, m_net_info.colocated_agent_id.mac);
+        const char *agent_id_str = cJSON_GetStringValue(tmp);
+        if (agent_id_str != NULL) {
+            snprintf(mac_str, sizeof(mac_str), "%s", agent_id_str);
+            dm_easy_mesh_t::string_to_macbytes(mac_str, m_net_info.colocated_agent_id.mac);
+        }
 	}
 
     if ((tmp = cJSON_GetObjectItem(obj, "MediaType")) != NULL) {
