@@ -1744,3 +1744,42 @@ TEST(dm_network_t_Test, dm_network_t_destructor_default_construction_start) {
 
     std::cout << "Exiting dm_network_t_destructor_default_construction_start test" << std::endl;
 }
+
+TEST(dm_network_t, decode_collocated_agent_id_non_string_preserves_mac) {
+    const mac_address_t expected_mac = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    cJSON *invalid_values[] = {
+        cJSON_CreateNull(),
+        cJSON_CreateNumber(42),
+        cJSON_CreateTrue(),
+        cJSON_CreateObject(),
+        cJSON_CreateArray()
+    };
+
+    for (cJSON *val : invalid_values) {
+        ASSERT_NE(val, nullptr);
+        cJSON *obj = cJSON_CreateObject();
+        ASSERT_NE(obj, nullptr);
+        cJSON_AddItemToObject(obj, "CollocatedAgentID", val);
+
+        dm_network_t net;
+        memcpy(net.m_net_info.colocated_agent_id.mac, expected_mac, sizeof(mac_address_t));
+        EXPECT_EQ(net.decode(obj, nullptr), 0);
+        EXPECT_EQ(memcmp(net.m_net_info.colocated_agent_id.mac, expected_mac, sizeof(mac_address_t)), 0);
+
+        cJSON_Delete(obj);
+    }
+}
+
+TEST(dm_network_t, decode_collocated_agent_id_valid_string_updates_mac) {
+    const mac_address_t expected_mac = { 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff };
+    cJSON *obj = cJSON_CreateObject();
+    ASSERT_NE(obj, nullptr);
+    cJSON_AddStringToObject(obj, "CollocatedAgentID", "aa:bb:cc:dd:ee:ff");
+
+    dm_network_t net;
+    memset(net.m_net_info.colocated_agent_id.mac, 0, sizeof(mac_address_t));
+    EXPECT_EQ(net.decode(obj, nullptr), 0);
+    EXPECT_EQ(memcmp(net.m_net_info.colocated_agent_id.mac, expected_mac, sizeof(mac_address_t)), 0);
+
+    cJSON_Delete(obj);
+}
