@@ -339,12 +339,15 @@ int dm_network_ssid_list_t::update_db(db_client_t& db_client, dm_orch_type_t op,
 	//printf("%s:%d: Opeartion:%d\n", __func__, __LINE__, op);
 	
 	memset(bands, 0, sizeof(em_long_string_t));
-	for (i = 0; i < info->num_bands; i++) {
-		snprintf(bands + strlen(bands), sizeof(bands) - strlen(bands), "%s", info->band[i]);
-        snprintf(bands + strlen(bands), sizeof(bands) - strlen(bands), "%s", ",");
-	}
-	if (bands[0] != '\0') {
-		bands[strlen(bands) - 1] = 0;
+	size_t bands_len = 0;
+	for (i = 0; (i < info->num_bands) && (bands_len < sizeof(bands) - 1); i++) {
+	    int written = snprintf(bands + bands_len, sizeof(bands) - bands_len, "%s%s",
+	        (bands_len > 0) ? "," : "", info->band[i]);
+	    if (written < 0) {
+	        break;
+	    }
+	    size_t step = static_cast<size_t>(written);
+	    bands_len = (step >= sizeof(bands) - bands_len) ? (sizeof(bands) - 1) : (bands_len + step);
 	}
 	//printf("%s:%d: Bands: %s\n", __func__, __LINE__, bands);
 
