@@ -245,9 +245,12 @@ int dm_sta_list_t::update_row(db_client_t& db_client, ...)
     /* Extending query with extra BSSID check only for STAList table updation */
     if(strncmp(m_table_name, "STAList", sizeof(m_table_name)) == 0) {
         snprintf(tmp, sizeof(db_query_t), " and %s = ", m_columns[1].m_name);
-        snprintf(format + strlen(format), sizeof(format) - strlen(format), "%s", tmp);
-        snprintf(format + strlen(format), sizeof(format) - strlen(format), "%s", get_column_format(col_fmt, 1));
-        format[strlen(format) - 2] = 0;
+        append_format(tmp);
+        append_format(get_column_format(col_fmt, 1));
+        if (format_len >= 2) {
+            format_len -= 2;
+            format[format_len] = '\0';
+        }
     }
     else
     {
