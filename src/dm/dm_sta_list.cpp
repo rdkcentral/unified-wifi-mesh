@@ -209,20 +209,38 @@ int dm_sta_list_t::update_row(db_client_t& db_client, ...)
     db_fmt_t    col_fmt;
     void *ctx;
 
-    snprintf(format, sizeof(db_query_t), "update %s set ", m_table_name);
-
+    size_t format_len = 0;
+    auto append_format = [&](const char *part) {
+        if ((part == NULL) || (format_len >= sizeof(format) - 1)) {
+            return;
+        }
+        int written = snprintf(format + format_len, sizeof(format) - format_len, "%s", part);
+        if (written < 0) {
+            return;
+        }
+        size_t step = static_cast<size_t>(written);
+        format_len = (step >= sizeof(format) - format_len) ? (sizeof(format) - 1) : (format_len + step);
+    };
+    format[0] = '\0';
+    snprintf(tmp, sizeof(db_query_t), "update %s set ", m_table_name);
+    append_format(tmp);
     for (i = 1; i < m_num_cols; i++) {
         memset(tmp, 0, sizeof(db_query_t));
         snprintf(tmp, sizeof(db_query_t), "%s = ", m_columns[i].m_name);
-        snprintf(format + strlen(format), sizeof(format) - strlen(format), "%s", tmp);
-        snprintf(format + strlen(format), sizeof(format) - strlen(format), "%s", get_column_format(col_fmt, i));
+        append_format(tmp);
+        append_format(get_column_format(col_fmt, i));
     }
-
-    format[strlen(format) - 2] = 0;
+    if (format_len >= 2) {
+        format_len -= 2;
+        format[format_len] = '\0';
+    }
     snprintf(tmp, sizeof(db_query_t), " where %s = ", m_columns[0].m_name);
-    snprintf(format + strlen(format), sizeof(format) - strlen(format), "%s", tmp);
-    snprintf(format + strlen(format), sizeof(format) - strlen(format), "%s", get_column_format(col_fmt, 0));
-    format[strlen(format) - 2] = 0;
+    append_format(tmp);
+    append_format(get_column_format(col_fmt, 0));
+    if (format_len >= 2) {
+        format_len -= 2;
+        format[format_len] = '\0';
+    }
 
     /* Extending query with extra BSSID check only for STAList table updation */
     if(strncmp(m_table_name, "STAList", sizeof(m_table_name)) == 0) {
