@@ -396,7 +396,8 @@ bool dm_network_ssid_list_t::search_db(db_client_t& db_client, void *ctx, void *
     while (db_client.next_result(ctx)) {
         db_client.get_string(ctx, id, 1);
 
-        if (strncmp(id, static_cast<char *> (key), strlen(static_cast<char *> (key))) == 0) {
+        const char *key_str = static_cast<const char *>(key);
+        if ((key_str != NULL) && (strcmp(id, key_str) == 0)) {
             db_client.free_result(ctx);
             return true;
         }
